@@ -9,15 +9,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 /**
- * What the engine is downloading from linked engines (`DownloadStatus`), shown by [MediaPlugin].
- * Runs on the main thread. While songs are waiting, [DownloadService] runs in the foreground, so
+ * What the engine is downloading from linked engines (`DownloadStatus`), told by `apps/desktop/src/media.rs`
+ * straight over JNI: a plugin call would hang once the activity is gone (the app swiped away). While songs are waiting, [DownloadService] runs in the foreground, so
  * Android keeps the app (and the engine, which does the downloading) going with it closed and the
  * screen off. When the network is metered and mobile data isn't allowed, the engine pauses and the
  * notification says so.
@@ -35,11 +37,18 @@ object Downloads {
   private const val CHANNEL = "downloads"
   const val NOTIFICATION = 2
 
+  private val main = Handler(Looper.getMainLooper())
+
+  /** Called from any thread. */
+  @JvmStatic
   fun show(context: Context, waiting: Int, percent: Int, paused: Boolean) {
-    this.waiting = waiting
-    this.percent = percent
-    this.paused = paused
-    sync(context)
+    val app = context.applicationContext
+    main.post {
+      this.waiting = waiting
+      this.percent = percent
+      this.paused = paused
+      sync(app)
+    }
   }
 
   private fun sync(context: Context) {

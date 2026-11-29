@@ -73,7 +73,7 @@ pub fn start<R: Runtime>(
     });
     start_volume(kotlin.clone(), engine.clone());
     if let Some(library) = library.clone() {
-        start_downloads(kotlin.clone(), library, pairing.clone());
+        start_downloads(library, pairing.clone());
     }
     let background = library.clone().map(|library| {
         Channel::<serde_json::Value>::new(move |body| {
@@ -160,19 +160,17 @@ pub fn start<R: Runtime>(
 
 /// Shows the downloads in a notification that keeps the app going, and
 /// whether they wait for Wi-Fi (`DownloadService.kt`).
-fn start_downloads<R: Runtime>(
-    kotlin: PluginHandle<R>,
-    library: Library,
-    pairing: server::Pairing,
-) {
+fn start_downloads(library: Library, pairing: server::Pairing) {
     let (notices, rx) = std::sync::mpsc::channel::<serde_json::Value>();
-    // Its own thread: plugin calls block until Kotlin answers.
+    // Its own thread, as JNI calls block. Not a plugin call: those hang once the activity is gone.
     let spawned = std::thread::Builder::new()
         .name("media-downloads".into())
         .spawn(move || {
             for notice in rx {
+                let field = |key: &str| notice[key].as_i64().unwrap_or_default() as i32;
+                let paused = notice["paused"].as_bool().unwrap_or_default();
                 if let Err(err) =
-                    kotlin.run_mobile_plugin::<serde_json::Value>("showDownloads", notice)
+                    android_jni::show_downloads(field("waiting"), field("percent"), paused)
                 {
                     tracing::warn!(%err, "download notification failed");
                 }

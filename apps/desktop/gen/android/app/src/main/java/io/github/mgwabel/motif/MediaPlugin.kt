@@ -34,13 +34,6 @@ class ListenArgs {
 }
 
 @InvokeArg
-class DownloadArgs {
-  var waiting: Int = 0
-  var percent: Int = -1
-  var paused: Boolean = false
-}
-
-@InvokeArg
 class VolumeArgs {
   var index: Int = 0
 }
@@ -105,15 +98,6 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun listenNetwork(invoke: Invoke) {
     Metered.listen(activity.applicationContext, invoke.parseArgs(ListenArgs::class.java).channel)
-    invoke.resolve()
-  }
-
-  /** The downloads' progress for the notification (`apps/desktop/src/media.rs`); `percent` is -1 before the first bytes. */
-  @Command
-  fun showDownloads(invoke: Invoke) {
-    val args = invoke.parseArgs(DownloadArgs::class.java)
-    val context = activity.applicationContext
-    main.post { Downloads.show(context, args.waiting, args.percent, args.paused) }
     invoke.resolve()
   }
 

@@ -980,6 +980,12 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   12+ refuses to start the service from the background, so downloads that
   begin there (a playlist edit synced in) run unprotected until the app is
   next opened; Android 15 ends a `dataSync` service after about 6 hours a day: `DownloadService.onTimeout` stops it (or the app would crash), and the refused restart waits for the app to be opened.
+  The notification is updated over JNI (`crates/android-jni`, the one place
+  `unsafe` is allowed: the user chose it over polling a file): wry's plugin
+  calls (`run_mobile_plugin`) are dropped once the activity is gone and their
+  caller waits forever, which froze the notification after a swipe-away.
+  Still affected, and to move to that path: the playback notification
+  (`show`) and `setVolume`, which hang after a swipe-away.
 
 - **Measured** (`slow_link_buffering`, as for #243 above, one run, debug
   build, desktop):
