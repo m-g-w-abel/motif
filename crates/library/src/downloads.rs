@@ -44,6 +44,27 @@ pub struct Wanted {
     pub length: Option<std::time::Duration>,
 }
 
+/// Saves `image` as the folder image next to the downloaded `file`, unless
+/// its folder has one: a copy of a file with no picture of its own then
+/// shows the album's art (#303).
+pub fn put_cover(file: &Path, image: &[u8]) -> std::io::Result<()> {
+    let Some(dir) = file.parent() else {
+        return Ok(());
+    };
+    let has_image = std::fs::read_dir(dir)?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .any(|p| crate::tags::is_image(&p));
+    if has_image {
+        return Ok(());
+    }
+    let ext = if image.starts_with(b"\x89PNG") {
+        "png"
+    } else {
+        "jpg"
+    };
+    std::fs::write(dir.join(format!("cover.{ext}")), image)
+}
+
 impl Wanted {
     /// The extension of a copy of the original file.
     pub fn extension(&self) -> String {
@@ -479,6 +500,16 @@ impl Library {
             }
         }
         Ok(plan)
+    }
+
+    /// The artwork key of the catalog row `source`, if it shows any.
+    pub fn download_art(&self, source: &str) -> Option<String> {
+        self.db()
+            .query_row("SELECT art FROM tracks WHERE path = ?1", [source], |r| {
+                r.get(0)
+            })
+            .ok()
+            .flatten()
     }
 
     /// Vorbis comments for an encoded copy of the catalog row `source`:

@@ -15,10 +15,14 @@ use protocol::{Fetching, Quality, TrackKeys, TrackRef};
 
 use crate::{Pairing, files};
 
+/// The biggest cover embedded in an encoded copy.
+const COVER_SIZE: u32 = 500;
+
 /// How long a failed download waits to be tried again.
 const RETRY: Duration = Duration::from_secs(60);
 
 pub(crate) async fn run(library: Library, pairing: Pairing) {
+    let remote = crate::art::Remote::new();
     let mut status = library.subscribe();
     let mut pruned = false;
     loop {
@@ -57,7 +61,7 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
         for (done, wanted) in plan.fetch.iter().enumerate() {
             let waiting = (plan.fetch.len() - done) as u32;
             library.set_download_status(waiting, error.clone());
-            match download(&library, &pairing, wanted).await {
+            match download(&library, &pairing, &remote, wanted).await {
                 Ok(path) => tracing::info!(path = %path.display(), "downloaded"),
                 Err(err) => {
                     tracing::info!(%err, source = wanted.source, "not downloaded");
@@ -95,6 +99,7 @@ fn source(source: &str) -> Option<(String, i64)> {
 async fn download(
     library: &Library,
     pairing: &Pairing,
+    remote: &crate::art::Remote,
     wanted: &Wanted,
 ) -> Result<PathBuf, String> {
     let track = TrackRef {
@@ -121,7 +126,13 @@ async fn download(
         Some(_) => pairing.download_quality(),
         None => Quality::Original,
     };
-    let tags = library.download_tags(&wanted.source);
+    let mut tags = library.download_tags(&wanted.source);
+    // The album's art as its owner shows it (embedded or a folder image),
+    // so the copy has it whatever it was encoded as; without it, no cover.
+    let cover = cover(library, pairing, remote, &wanted.source).await;
+    if let Some(cover) = &cover {
+        tags.push(transcode::picture_tag(&cover.0, cover.1));
+    }
     let (source, told) = (wanted.source.clone(), library.clone());
     let tell = move |share: f32| {
         let percent = (share * 100.0) as u8;
@@ -154,6 +165,11 @@ async fn download(
             }
             false => store.release(&fetched),
         }
+        if let (false, Some((image, _))) = (encoded, &cover)
+            && let Err(err) = library::downloads::put_cover(&to, image)
+        {
+            tracing::debug!(%err, "can't save the cover");
+        }
         library
             .add_download(&to, &wanted)
             .map_err(|e| e.to_string())?;
@@ -161,6 +177,25 @@ async fn download(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The cover of the catalog row `source` at a size fit to embed, with its
+/// media type: fetched from its owner if not here yet.
+async fn cover(
+    library: &Library,
+    pairing: &Pairing,
+    remote: &crate::art::Remote,
+    source: &str,
+) -> Option<(Vec<u8>, &'static str)> {
+    let key = library.download_art(source)?;
+    if let Err(err) = remote.cover(pairing, library, &key).await {
+        tracing::debug!(%err, "no cover for a download");
+    }
+    let library = library.clone();
+    tokio::task::spawn_blocking(move || library.art_image(&key, Some(COVER_SIZE)).ok())
+        .await
+        .ok()
+        .flatten()
 }
 
 /// `name.ext`, or `name (2).ext` and so on if that is taken.

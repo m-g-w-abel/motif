@@ -145,6 +145,23 @@ impl Encode {
     }
 }
 
+/// The Vorbis comment that carries a front cover in an Ogg file (a FLAC
+/// picture block, in base64): [`OggOpus::new`] takes it among its tags.
+pub fn picture_tag(image: &[u8], mime: &str) -> (String, String) {
+    let mut block = 3u32.to_be_bytes().to_vec(); // front cover
+    block.extend_from_slice(&(mime.len() as u32).to_be_bytes());
+    block.extend_from_slice(mime.as_bytes());
+    // No description; width, height, depth and colours unknown (0).
+    block.extend_from_slice(&[0; 4 + 16]);
+    block.extend_from_slice(&(image.len() as u32).to_be_bytes());
+    block.extend_from_slice(image);
+    use base64::Engine as _;
+    (
+        "METADATA_BLOCK_PICTURE".into(),
+        base64::engine::general_purpose::STANDARD.encode(block),
+    )
+}
+
 /// Writes Opus packets as an Ogg Opus file (RFC 7845), for downloads:
 /// pages of about a second each.
 pub struct OggOpus<W: Write> {
@@ -385,6 +402,28 @@ mod tests {
         assert_eq!(decoder.sample_rate(), RATE);
         assert!(frames.abs_diff(3 * 48_000) <= 2, "{frames} frames");
         assert_eq!(read.title.as_deref(), Some("Tone"));
+    }
+
+    #[test]
+    fn an_encoded_copy_carries_the_cover_the_scan_reads_back() {
+        let dir = temp("cover");
+        let path = dir.join("tone.wav");
+        tone(&path, 1);
+        let mut cover = Vec::new();
+        image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([x as u8 * 30, y as u8 * 30, 99]))
+            .write_to(&mut io::Cursor::new(&mut cover), image::ImageFormat::Jpeg)
+            .unwrap();
+        let mut encode = Encode::open(&path, Duration::ZERO, 256).unwrap();
+        let tags = [picture_tag(&cover, "image/jpeg")];
+        let mut ogg = OggOpus::new(Vec::new(), 2, encode.pre_skip(), &tags).unwrap();
+        while let Some(packet) = encode.packet().unwrap() {
+            ogg.packet(&packet.data, packet.frames).unwrap();
+        }
+        let copy = dir.join("tone.opus");
+        std::fs::write(&copy, ogg.finish().unwrap()).unwrap();
+        let read = crate::tags::read(&copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.picture, Some((cover, "jpg")));
     }
 
     #[test]

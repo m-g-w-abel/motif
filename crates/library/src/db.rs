@@ -83,11 +83,13 @@ pub const ALBUM_KEY: &str = "coalesce(album_artist, artist, '') || char(31) || c
 
 /// An album's cover, in a query grouping `tracks` by [`ALBUM_KEY`]: the first track's that
 /// has one, in the order the album page lists its tracks (disc, track, path), so
-/// the card and the page agree even when the tracks carry different covers.
-pub const ALBUM_ART: &str = "(SELECT f.art FROM tracks f WHERE f.art IS NOT NULL AND f.shadowed = 0
+/// the card and the page agree even when the tracks carry different covers. The
+/// hidden duplicates (another device's copies) only count when no shown track
+/// has one, as a download that lost its cover would show none (#303).
+pub const ALBUM_ART: &str = "(SELECT f.art FROM tracks f WHERE f.art IS NOT NULL
          AND coalesce(f.album_artist, f.artist, '') || char(31) || coalesce(f.album, '')
              = coalesce(tracks.album_artist, tracks.artist, '') || char(31) || coalesce(tracks.album, '')
-         ORDER BY coalesce(f.disc_no, 1), coalesce(f.track_no, 0), f.path LIMIT 1)";
+         ORDER BY f.shadowed, coalesce(f.disc_no, 1), coalesce(f.track_no, 0), f.path LIMIT 1)";
 
 // Immediate: a deferred read-to-write upgrade fails at once with SQLITE_BUSY (the busy timeout
 // is skipped) when the scanner holds the write lock; BEGIN IMMEDIATE waits for it instead.
@@ -429,6 +431,19 @@ mod tests {
             .unwrap();
         // max(art) would say "zzz".
         assert_eq!(art.as_deref(), Some("mmm"));
+        // With no cover among the shown tracks, the hidden copy's is used.
+        conn.execute("UPDATE tracks SET art = NULL WHERE shadowed = 0", [])
+            .unwrap();
+        let art: Option<String> = conn
+            .query_row(
+                &format!(
+                    "SELECT {ALBUM_KEY} AS k, {ALBUM_ART} FROM tracks WHERE shadowed = 0 GROUP BY k"
+                ),
+                [],
+                |r| r.get(1),
+            )
+            .unwrap();
+        assert_eq!(art.as_deref(), Some("hidden"));
         drop(conn);
         for end in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{end}", file.display()));
