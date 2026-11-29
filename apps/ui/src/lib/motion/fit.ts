@@ -126,6 +126,15 @@ export function textFlight({
   };
 }
 
+/**
+ * Whether inline words keep a space at an end that a copy, a block, would drop: the " · " between artist and album
+ * is drawn with its spaces (they follow words), but alone on a line its first would collapse and the dot hop left.
+ */
+export const spaced = (text: string, display: string, whiteSpace: string) => display === 'inline' && /^(normal|nowrap)$/.test(whiteSpace) && /^\s|\s$/.test(text);
+
+/** `text` as a line draws it: each run of white space a single space. */
+export const squeezed = (text: string) => text.replace(/\s+/g, ' ');
+
 /** How a shared element's old box maps onto its new one (`data-fit`). */
 export type Fit = 'box' | 'even' | 'text' | 'line';
 

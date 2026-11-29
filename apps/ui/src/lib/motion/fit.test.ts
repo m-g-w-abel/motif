@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { apply, boxFlight, compose, fitted, ID, invert, textFlight, type Box, type Map2 } from './fit';
+import { apply, boxFlight, compose, fitted, ID, invert, spaced, squeezed, textFlight, type Box, type Map2 } from './fit';
 
 const box = (left: number, top: number, width: number, height: number): Box => ({ left, top, width, height });
 const near = (a: Box, b: Box) => {
@@ -156,5 +156,23 @@ describe('textFlight in clipping boxes', () => {
       near(onScreen(toView, seen.clip[i], d, seen.dest[i], box(0, 0, 10, 10)), onScreen(to, plain.clip[i], { x: 0, y: 0 }, plain.dest[i], box(0, 0, 10, 10)));
       near(onScreen(toView, seen.clip[i], a, seen.source[i], box(0, 0, 10, 10)), onScreen(to, plain.clip[i], { x: from.left - to.left, y: from.top - to.top }, plain.source[i], box(0, 0, 10, 10)));
     }
+  });
+});
+
+describe('spaced', () => {
+  it('is true for inline words that start or end in a space (the " · " between artist and album)', () => {
+    expect(spaced(' · ', 'inline', 'normal')).toBe(true);
+    expect(spaced('Night ', 'inline', 'nowrap')).toBe(true);
+  });
+  it('is false where the space would not draw anyway, or where the rules already keep it', () => {
+    expect(spaced('Night', 'inline', 'normal')).toBe(false);
+    expect(spaced(' · ', 'block', 'normal')).toBe(false);
+    expect(spaced(' · ', 'inline', 'pre')).toBe(false);
+  });
+});
+
+describe('squeezed', () => {
+  it('collapses each run of white space to one space, as a line draws it', () => {
+    expect(squeezed(' \n  ·\t ')).toBe(' · ');
   });
 });
