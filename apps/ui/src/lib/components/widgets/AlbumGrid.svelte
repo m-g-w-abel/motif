@@ -574,7 +574,7 @@
               onpointerdown={(e) => press(e, i, album)}
               onclick={(e) => release(e, i)}
               onauxclick={(e) => e.button === 1 && queueAlbum(i, album)}
-              ondblclick={() => play(album)}
+              ondblclick={() => selecting || play(album)}
             >
               {#if mode !== 'list'}
                 <span class="cover" data-move={`cover:${kind}:${album.key}`}>
@@ -623,7 +623,7 @@
     {/if}
   </div>
   <Scrollbar target={scroller} {snaps} label={topLabel} />
-  {#if picked.size > 1}<div class="count">{picked.size} selected</div>{/if}
+  {#if picked.size > 1 && !selecting}<div class="count">{picked.size} selected</div>{/if}
 </section>
 
 <style>
