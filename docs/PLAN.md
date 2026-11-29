@@ -984,8 +984,9 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   `unsafe` is allowed: the user chose it over polling a file): wry's plugin
   calls (`run_mobile_plugin`) are dropped once the activity is gone and their
   caller waits forever, which froze the notification after a swipe-away.
-  Still affected, and to move to that path: the playback notification
-  (`show`) and `setVolume`, which hang after a swipe-away.
+  The playback notification (`Media.show`), `setVolume` and the Keystore
+  secrets (the scrobbler reads them) go that way too. Plugin calls remain
+  only for the one-time `listen*` and `model` setup, made while the activity exists.
 
 - **Measured** (`slow_link_buffering`, as for #243 above, one run, debug
   build, desktop):

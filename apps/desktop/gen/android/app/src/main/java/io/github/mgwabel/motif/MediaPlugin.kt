@@ -100,19 +100,26 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
     Metered.listen(activity.applicationContext, invoke.parseArgs(ListenArgs::class.java).channel)
     invoke.resolve()
   }
+}
+
+/**
+ * The media session's updates and the volume, called over JNI from `apps/desktop/src/media.rs`
+ * (`crates/android-jni`): plugin commands hang with no activity (a swiped-away app).
+ */
+object Media {
+  private val main = Handler(Looper.getMainLooper())
 
   /** Sets the media volume step, without showing the system volume panel. */
-  @Command
-  fun setVolume(invoke: Invoke) {
-    val index = invoke.parseArgs(VolumeArgs::class.java).index
-    Volume.audio(activity.applicationContext).setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
-    invoke.resolve()
+  @JvmStatic
+  fun setVolume(context: Context, index: Int) {
+    Volume.audio(context).setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
   }
 
-  @Command
-  fun show(invoke: Invoke) {
-    val update = invoke.getArgs()
-    val context = activity.applicationContext
+  /** Shows an `integrations::media_controls::Update`, given as JSON. Called from any thread. */
+  @JvmStatic
+  fun show(context: Context, json: String) {
+    val update = org.json.JSONObject(json)
+    val app = context.applicationContext
     if (update.getString("type") == "metadata") {
       // Decoded here, off the main thread.
       val art = update.optStringOrNull("cover")
@@ -122,13 +129,12 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
       val artist = update.optStringOrNull("artist")
       val album = update.optStringOrNull("album")
       val duration = if (update.isNull("duration_ms")) -1L else update.getLong("duration_ms")
-      main.post { Playback.showTrack(context, title, artist, album, duration, art) }
+      main.post { Playback.showTrack(app, title, artist, album, duration, art) }
     } else {
       val status = update.getString("status")
       val position = update.getLong("position_ms")
-      main.post { Playback.showStatus(context, status, position) }
+      main.post { Playback.showStatus(app, status, position) }
     }
-    invoke.resolve()
   }
 
   private fun org.json.JSONObject.optStringOrNull(key: String): String? =

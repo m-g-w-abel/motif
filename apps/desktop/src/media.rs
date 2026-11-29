@@ -112,7 +112,7 @@ pub fn start<R: Runtime>(
         }
         Ok(())
     });
-    let (updates, rx) = std::sync::mpsc::channel();
+    let (updates, rx) = std::sync::mpsc::channel::<integrations::media_controls::Update>();
     // Plugin calls block until Kotlin answers, so they get a thread of their own.
     let spawned = std::thread::Builder::new()
         .name("media-session".into())
@@ -144,8 +144,10 @@ pub fn start<R: Runtime>(
                     tracing::warn!(%err, "library work won't pause in the background");
                 }
             }
+            // Not a plugin call: those hang once the activity is gone (a swiped-away app).
             for update in rx {
-                if let Err(err) = kotlin.run_mobile_plugin::<serde_json::Value>("show", update) {
+                let json = serde_json::to_string(&update).unwrap_or_default();
+                if let Err(err) = android_jni::show_media(&json) {
                     tracing::warn!(%err, "media session update failed");
                 }
             }
@@ -254,8 +256,7 @@ fn start_volume<R: Runtime>(kotlin: PluginHandle<R>, engine: Engine) {
                 tracing::warn!(%err, "volume keys won't reach the engine");
             }
             for index in rx {
-                let set = serde_json::json!({ "index": index });
-                if let Err(err) = kotlin.run_mobile_plugin::<serde_json::Value>("setVolume", set) {
+                if let Err(err) = android_jni::set_media_volume(index) {
                     tracing::warn!(%err, "can't set the media volume");
                 }
             }
