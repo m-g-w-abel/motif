@@ -623,7 +623,7 @@
     {/if}
   </div>
   <Scrollbar target={scroller} {snaps} label={topLabel} />
-  {#if picked.size > 1}<div class="count">{picked.size} selected</div>{/if}
+  {#if picked.size > 1 && !selecting}<div class="count">{picked.size} selected</div>{/if}
 </section>
 
 <style>
