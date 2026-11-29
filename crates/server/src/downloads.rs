@@ -21,8 +21,10 @@ const RETRY: Duration = Duration::from_secs(60);
 
 pub(crate) async fn run(library: Library, pairing: Pairing) {
     let mut status = library.subscribe();
+    let mut links = pairing.subscribe();
     let mut pruned = false;
     loop {
+        links.borrow_and_update();
         // Play counts and the cap move what the auto-fill takes.
         let changes =
             |s: &protocol::LibraryStatus| (s.revision, s.playlists, s.plays, s.downloads.auto_mb);
@@ -71,6 +73,10 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
                 Err(err) => {
                     tracing::info!(%err, source = wanted.source, "not downloaded");
                     error = Some(err);
+                    // Every other one fails the same way; a link coming up plans again.
+                    if pairing.net().is_none() {
+                        break;
+                    }
                 }
             }
             // Its members changed meanwhile (or it was scanned in): plan again.
@@ -78,17 +84,23 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
                 break;
             }
         }
-        let waiting = match error {
-            Some(_) => plan.fetch.len() as u32,
-            None => 0,
-        };
-        library.set_download_status(waiting, error);
+        // Changed meanwhile: the count stands until the new plan sets it, as Android
+        // stops the app's download service at 0 and can't always start it again.
+        if error.is_some() || changes(&status.borrow()) == seen {
+            let waiting = match error {
+                Some(_) => plan.fetch.len() as u32,
+                None => 0,
+            };
+            library.set_download_status(waiting, error);
+        }
         tokio::select! {
             changed = status.wait_for(|s| changes(s) != seen) => {
                 if changed.is_err() {
                     return;
                 }
             }
+            // A link coming up (just after starting) is worth trying again for.
+            _ = links.changed() => {}
             () = tokio::time::sleep(RETRY) => {}
         }
     }
@@ -454,6 +466,64 @@ mod tests {
             downloaded(&library).len() == 1
         })
         .await;
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_that_failed_for_want_of_a_connection_goes_ahead_when_one_comes() {
+        let (library, pairing, dirs) = linked("startup", &[("a.wav", wav(3))]).await;
+        // As just after starting: the links aren't up yet.
+        let net = pairing.net().unwrap();
+        pairing.set_net(None);
+        let remote = crate::files::tests::tracks(&library).remove(0);
+        library
+            .query(LibraryQuery::SetDownloaded {
+                member: Downloadable::Track { path: remote.id },
+                downloaded: true,
+            })
+            .unwrap();
+        until("failed", || library.status().downloads.error.is_some()).await;
+        pairing.set_net(Some(&net));
+        // Well under the minute a failure waits to be tried again.
+        until("downloaded once connected", || {
+            downloaded(&library).len() == 1
+        })
+        .await;
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn songs_stay_waiting_while_the_plan_is_made_again_between_them() {
+        let files = [("a.wav", wav(3)), ("b.wav", wav(4))];
+        let (library, _pairing, dirs) = linked("waiting", &files).await;
+        let mut status = library.subscribe();
+        for remote in crate::files::tests::tracks(&library) {
+            library
+                .query(LibraryQuery::SetDownloaded {
+                    member: Downloadable::Track { path: remote.id },
+                    downloaded: true,
+                })
+                .unwrap();
+        }
+        // Nothing waits (the app's service would stop) before both are here.
+        let mut seen = false;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let waiting = status.borrow_and_update().downloads.waiting;
+                seen |= waiting > 0;
+                if seen && waiting == 0 {
+                    break;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("downloaded");
+        assert_eq!(downloaded(&library).len(), 2);
         for dir in dirs {
             let _ = std::fs::remove_dir_all(dir);
         }
