@@ -105,6 +105,9 @@ class DownloadService : Service() {
     return START_NOT_STICKY
   }
 
+  /** Android 15 gives dataSync 6 hours a day, then needs it stopped within seconds; it may not start again until the app is opened (see [Downloads.sync]). */
+  override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
+
   override fun onDestroy() {
     Downloads.running = false
     Background.report()

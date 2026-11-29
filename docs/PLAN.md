@@ -970,7 +970,7 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   reachable) takes the notification down until its retry. Limits: Android
   12+ refuses to start the service from the background, so downloads that
   begin there (a playlist edit synced in) run unprotected until the app is
-  next opened; Android 15 ends a `dataSync` service after about 6 hours a day.
+  next opened; Android 15 ends a `dataSync` service after about 6 hours a day: `DownloadService.onTimeout` stops it (or the app would crash), and the refused restart waits for the app to be opened.
 
 - **Measured** (`slow_link_buffering`, as for #243 above, one run, debug
   build, desktop):
