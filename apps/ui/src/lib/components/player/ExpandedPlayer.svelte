@@ -305,7 +305,7 @@
         <div class="keep" hidden={sheet.lyrics}><ArtworkWidget expands={false} playing hidden={sheet.step !== 'now'} /></div>
       </div>
       <div class="details" data-enter="rise">
-        <p class="album-title" data-enter="fade" use:marquee={sheet.rest ? (engine.current?.track.id ?? null) : sheet.moving ? false : null}>
+        <p class="album-title" data-enter="lift" use:marquee={sheet.rest ? (engine.current?.track.id ?? null) : sheet.moving ? false : null}>
           <span class="marquee" data-move="album:now">{album}</span>
         </p>
         <TrackInfo style="hero" playing>
