@@ -232,6 +232,9 @@ fn scan(shared: &Shared, conn: &mut Connection) -> rusqlite::Result<()> {
             batch.execute("UPDATE tracks SET missing = 1 WHERE path = ?1", [path])?;
             changes += 1;
         }
+        // Copies the user deleted by hand: the linked engine's tracks stand in for them.
+        changes += crate::downloads::forget_vanished(&batch)?;
+        changes += crate::downloads::adopt_source_hashes(&batch)?;
         batch.commit()?;
     }
     let tracks = db::track_count(conn)?;

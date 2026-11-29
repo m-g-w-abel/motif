@@ -901,6 +901,14 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   flow control paces the encoder) and the stream's end; an encode that fails
   resets the stream, so it never reads as the end. These streams hold no
   range slot and no 8 s limit (a paused track holds one open).
+- **Copies and their sources:** a downloaded copy lists its source's engine in
+  `devices` whatever the two are hashed as (the Remove download warning
+  "only on this device" counts on it), and a scan gives copies hashed on
+  their own by older versions their source's hash. A copy whose file the
+  user deleted is dropped by the scan (its `tracks` and `downloads` rows),
+  not left marked missing: that row shadowed the linked engine's, and the
+  plan thought the song downloaded. A member still wanting it fetches it
+  again.
 - **Reader:** off the LAN it asks for Opus first; `Original` falls back to
   ranges. The engine gets the track decoded already (`engine::Opened::Decoded`)
   and a seek asks again from there. A packet lost because the connection
