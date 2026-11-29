@@ -957,6 +957,21 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   engine's, plays from here and is never streamed. `LibraryStatus.downloads`
   says how many wait and why the last failed ("the disk is full", "no linked
   engine has it").
+- **Background downloads** (#248, Android): while songs wait, `media.rs`
+  tells `DownloadService` (a `dataSync` foreground service, like
+  `PlaybackService`) how many wait and how far the one coming is, and the
+  notification shows it; the app keeps going with it swiped away and the
+  screen off. The downloader waits for a network that isn't metered
+  (`NetState::metered`, from the `NetworkCallback` that already serves
+  stream quality) unless Settings → Library → Download on mobile data
+  (`NetState::downloads_on_metered`, off by default) is on: a download in
+  flight is dropped when the network turns metered (it keeps its chunks) and
+  carries on from them when Wi-Fi is back. A failed song (no engine
+  reachable) takes the notification down until its retry. Limits: Android
+  12+ refuses to start the service from the background, so downloads that
+  begin there (a playlist edit synced in) run unprotected until the app is
+  next opened; Android 15 ends a `dataSync` service after about 6 hours a day.
+
 - **Measured** (`slow_link_buffering`, as for #243 above, one run, debug
   build, desktop):
 

@@ -5,6 +5,10 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 6: Sync
 
+- **Downloads in the background on Android**: downloads carry on with the
+  app closed and the screen off, with a progress notification. They wait for
+  Wi-Fi (a metered network pauses them, Wi-Fi resumes them) unless you turn
+  on Download on mobile data in Settings → Library.
 - **Keep your most played songs offline**: an optional setting (off by
   default) fills the Downloaded group up to a size you choose with your most
   played songs across your devices, swapping them as your listening changes.

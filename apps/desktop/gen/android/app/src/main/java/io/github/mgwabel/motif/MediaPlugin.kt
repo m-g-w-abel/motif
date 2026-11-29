@@ -34,6 +34,13 @@ class ListenArgs {
 }
 
 @InvokeArg
+class DownloadArgs {
+  var waiting: Int = 0
+  var percent: Int = -1
+  var paused: Boolean = false
+}
+
+@InvokeArg
 class VolumeArgs {
   var index: Int = 0
 }
@@ -46,6 +53,7 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
   override fun onResume(activity: AppCompatActivity) {
     Background.visible(true)
     Playback.sync(activity.applicationContext)
+    Downloads.resume(activity.applicationContext)
   }
 
   override fun onStop(activity: AppCompatActivity) = Background.visible(false)
@@ -90,6 +98,15 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun listenNetwork(invoke: Invoke) {
     Metered.listen(activity.applicationContext, invoke.parseArgs(ListenArgs::class.java).channel)
+    invoke.resolve()
+  }
+
+  /** The downloads' progress for the notification (`apps/desktop/src/media.rs`); `percent` is -1 before the first bytes. */
+  @Command
+  fun showDownloads(invoke: Invoke) {
+    val args = invoke.parseArgs(DownloadArgs::class.java)
+    val context = activity.applicationContext
+    main.post { Downloads.show(context, args.waiting, args.percent, args.paused) }
     invoke.resolve()
   }
 
@@ -232,8 +249,8 @@ object Focus {
 
 /**
  * Whether the library should hold its background work (hashing, thumbnails):
- * while the app is out of sight and [PlaybackService] isn't keeping it in the
- * foreground, Android kills it for using the CPU. The Rust side is `apps/desktop/src/media.rs`.
+ * while the app is out of sight and neither [PlaybackService] nor [DownloadService] is keeping it
+ * in the foreground, Android kills it for using the CPU. The Rust side is `apps/desktop/src/media.rs`.
  */
 object Background {
   private var channel: Channel? = null
@@ -251,9 +268,9 @@ object Background {
     report()
   }
 
-  /** Call when [visible] or [Playback.running] changes. */
+  /** Call when [visible], [Playback.running] or [Downloads.running] changes. */
   @Synchronized fun report() {
-    val held = !visible && !Playback.running
+    val held = !visible && !Playback.running && !Downloads.running
     val channel = channel ?: return
     if (held == sent) return
     sent = held

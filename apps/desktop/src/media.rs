@@ -60,16 +60,20 @@ pub fn start<R: Runtime>(
     pairing: server::Pairing,
 ) {
     let kotlin = kotlin.0.clone();
+    let net = pairing.clone();
     let metered = Channel::<serde_json::Value>::new(move |body| {
         if let InvokeResponseBody::Json(json) = body {
             match serde_json::from_str::<serde_json::Value>(&json).map(|v| v["metered"].as_bool()) {
-                Ok(Some(metered)) => pairing.set_metered(metered),
+                Ok(Some(metered)) => net.set_metered(metered),
                 _ => tracing::warn!(json, "unknown network change"),
             }
         }
         Ok(())
     });
     start_volume(kotlin.clone(), engine.clone());
+    if let Some(library) = library.clone() {
+        start_downloads(kotlin.clone(), library, pairing.clone());
+    }
     let background = library.clone().map(|library| {
         Channel::<serde_json::Value>::new(move |body| {
             if let InvokeResponseBody::Json(json) = body {
@@ -141,6 +145,65 @@ pub fn start<R: Runtime>(
     tokio::spawn(integrations::media_controls::follow(
         engine, library, updates,
     ));
+}
+
+/// Shows the downloads in a notification that keeps the app going, and
+/// whether they wait for Wi-Fi (`DownloadService.kt`).
+fn start_downloads<R: Runtime>(
+    kotlin: PluginHandle<R>,
+    library: Library,
+    pairing: server::Pairing,
+) {
+    let (notices, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    // Its own thread: plugin calls block until Kotlin answers.
+    let spawned = std::thread::Builder::new()
+        .name("media-downloads".into())
+        .spawn(move || {
+            for notice in rx {
+                if let Err(err) =
+                    kotlin.run_mobile_plugin::<serde_json::Value>("showDownloads", notice)
+                {
+                    tracing::warn!(%err, "download notification failed");
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, "downloads won't show a notification");
+        return;
+    }
+    tokio::spawn(async move {
+        let (mut status, mut net) = (library.subscribe(), pairing.subscribe());
+        let mut sent = None;
+        loop {
+            let notice = {
+                let downloads = &status.borrow_and_update().downloads;
+                let net = &net.borrow_and_update().net;
+                // A failed one waits for its retry without keeping the app in the foreground.
+                let waiting = if downloads.error.is_some() {
+                    0
+                } else {
+                    downloads.waiting
+                };
+                let percent = downloads
+                    .fetching
+                    .as_ref()
+                    .map_or(-1, |f| i32::from(f.percent));
+                let paused = net.metered && !net.downloads_on_metered;
+                (waiting, percent, paused)
+            };
+            if sent != Some(notice) {
+                sent = Some(notice);
+                let (waiting, percent, paused) = notice;
+                let _ = notices.send(
+                    serde_json::json!({ "waiting": waiting, "percent": percent, "paused": paused }),
+                );
+            }
+            tokio::select! {
+                changed = status.changed() => if changed.is_err() { return },
+                changed = net.changed() => if changed.is_err() { return },
+            }
+        }
+    });
 }
 
 /// Where `MediaPlugin.kt` reports audio focus and unplugged headphones.

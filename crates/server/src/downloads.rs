@@ -2,7 +2,8 @@
 //! tracks its members take in ([`Library::download_plan`]) whole into the
 //! [`files::Store`] at the download quality, moves each into the download
 //! folder, where the library scans it in, and deletes the copies no member
-//! needs any more. Follows the library as it changes; what failed is tried
+//! needs any more. Waits for an unmetered network unless mobile data is
+//! allowed. Follows the library as it changes; what failed is tried
 //! again later. Safe to stop at any point: it carries on where it was.
 
 use std::{
@@ -57,7 +58,15 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
         for (done, wanted) in plan.fetch.iter().enumerate() {
             let waiting = (plan.fetch.len() - done) as u32;
             library.set_download_status(waiting, error.clone());
-            match download(&library, &pairing, wanted).await {
+            // A metered network pauses it, and it carries on from what it has when that ends.
+            let downloaded = loop {
+                network(&pairing, true).await;
+                tokio::select! {
+                    result = download(&library, &pairing, wanted) => break result,
+                    () = network(&pairing, false) => library.set_download_fetching(None),
+                }
+            };
+            match downloaded {
                 Ok(path) => tracing::info!(path = %path.display(), "downloaded"),
                 Err(err) => {
                     tracing::info!(%err, source = wanted.source, "not downloaded");
@@ -83,6 +92,15 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
             () = tokio::time::sleep(RETRY) => {}
         }
     }
+}
+
+/// Waits until downloads are `allowed` on this network: not metered, or
+/// mobile data is allowed ([`protocol::NetState::downloads_on_metered`]).
+async fn network(pairing: &Pairing, allowed: bool) {
+    let mut state = pairing.subscribe();
+    let _ = state
+        .wait_for(|p| (!p.net.metered || p.net.downloads_on_metered) == allowed)
+        .await;
 }
 
 /// The linked engine and its id for the catalog row `source`.
@@ -410,6 +428,32 @@ mod tests {
         assert!(remote.keys.audio_hash.is_some());
         assert_eq!(hash(), remote.keys.audio_hash);
         assert_eq!(library.find(&remote).unwrap().to_string_lossy(), copy);
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn downloads_wait_on_a_metered_network_until_it_is_allowed_or_unmetered() {
+        let (library, pairing, dirs) = linked("metered", &[("a.wav", wav(3))]).await;
+        pairing.set_metered(true);
+        let remote = crate::files::tests::tracks(&library).remove(0);
+        library
+            .query(LibraryQuery::SetDownloaded {
+                member: Downloadable::Track { path: remote.id },
+                downloaded: true,
+            })
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(downloaded(&library).is_empty());
+        assert_eq!(library.status().downloads.waiting, 1);
+        pairing
+            .command(PairingCommand::SetDownloadsOnMetered { allowed: true })
+            .unwrap();
+        until("downloaded on mobile data", || {
+            downloaded(&library).len() == 1
+        })
+        .await;
         for dir in dirs {
             let _ = std::fs::remove_dir_all(dir);
         }
