@@ -904,7 +904,8 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
 - **Copies and their sources:** a downloaded copy lists its source's engine in
   `devices` whatever the two are hashed as (the Remove download warning
   "only on this device" counts on it), and a scan gives copies hashed on
-  their own by older versions their source's hash. A copy whose file the
+  their own (older versions, or a source hashed after the download) their
+  source's current hash, which the copy then publishes. A copy whose file the
   user deleted is dropped by the scan (its `tracks` and `downloads` rows),
   not left marked missing: that row shadowed the linked engine's, and the
   plan thought the song downloaded. A member still wanting it fetches it

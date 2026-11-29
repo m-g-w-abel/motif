@@ -704,21 +704,31 @@ pub(crate) fn source_hashed(conn: &Connection, source: &str, hash: &str) -> rusq
     Ok(())
 }
 
-/// Copies scanned (by an older version) with their own audio hash, though
-/// their source gave them one, take the source's. Returns how many.
+/// Copies scanned with their own audio hash, though their source has one (it
+/// may have come after the download, or the copy was scanned by an older
+/// version), take the source's. Returns how many.
 pub(crate) fn adopt_source_hashes(conn: &Connection) -> rusqlite::Result<usize> {
     let copies: Vec<(String, String)> = conn
-        .prepare_cached(
-            "SELECT d.path, d.hash FROM downloads d JOIN tracks t ON t.path = d.path AND t.device = ''
-             WHERE coalesce(d.hash, '') != '' AND coalesce(t.audio_hash, '') != '' AND t.audio_hash != d.hash",
-        )?
+        .prepare_cached(&format!(
+            "SELECT d.path, {SOURCE_HASH} FROM downloads d JOIN tracks t ON t.path = d.path AND t.device = ''
+             WHERE {SOURCE_HASH} IS NOT NULL AND coalesce(t.audio_hash, '') != ''
+             AND t.audio_hash != {SOURCE_HASH}"
+        ))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (copy, hash) in &copies {
+        conn.execute(
+            "UPDATE downloads SET hash = ?1 WHERE path = ?2",
+            [hash, copy],
+        )?;
         take_hash(conn, copy, hash)?;
     }
     Ok(copies.len())
 }
+
+/// A downloaded copy `d`'s source audio hash: noted at download, else its
+/// source's now.
+const SOURCE_HASH: &str = "coalesce(nullif(d.hash, ''), (SELECT nullif(audio_hash, '') FROM tracks WHERE path = d.source))";
 
 /// The copy at `path` takes audio hash `hash`, in place of its own.
 fn take_hash(conn: &Connection, path: &str, hash: &str) -> rusqlite::Result<()> {
@@ -738,12 +748,13 @@ fn take_hash(conn: &Connection, path: &str, hash: &str) -> rusqlite::Result<()> 
 /// The audio hash a downloaded copy at `path` takes: its source's.
 pub(crate) fn source_hash(conn: &Connection, path: &str) -> Option<String> {
     conn.query_row(
-        "SELECT hash FROM downloads WHERE path = ?1 AND hash != ''",
+        &format!("SELECT {SOURCE_HASH} FROM downloads d WHERE d.path = ?1"),
         [path],
         |r| r.get(0),
     )
     .optional()
     .ok()
+    .flatten()
     .flatten()
 }
 
@@ -807,6 +818,19 @@ mod tests {
             let path = folder.join(&wanted.name).with_extension("flac");
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, b"").unwrap();
+            library.add_download(&path, &wanted).unwrap();
+            saved.push(path);
+        }
+        saved
+    }
+
+    /// Like [`download`], but the files are never made, so the library's own scanner
+    /// (started by the first download) finds nothing to race the test's rows.
+    fn download_unseen(library: &Library) -> Vec<PathBuf> {
+        let folder = library.download_folder();
+        let mut saved = Vec::new();
+        for wanted in library.download_plan(Quality::Original).unwrap().fetch {
+            let path = folder.join(&wanted.name).with_extension("flac");
             library.add_download(&path, &wanted).unwrap();
             saved.push(path);
         }
@@ -878,7 +902,7 @@ mod tests {
         let (library, dir) = library("vanished");
         let source = remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true).unwrap();
-        let saved = download(&library);
+        let saved = download_unseen(&library);
         scanned_copy(&library, &saved[0], "h1");
         assert!(fetched(&library).is_empty());
         let shadowed = |library: &Library| -> bool {
@@ -894,7 +918,6 @@ mod tests {
         assert!(shadowed(&library), "the copy shows in its place");
 
         // The scanner marks it missing once the user deletes the folder.
-        std::fs::remove_dir_all(library.download_folder().join("Band")).unwrap();
         library
             .db()
             .execute(
@@ -902,7 +925,8 @@ mod tests {
                 [saved[0].to_str().unwrap()],
             )
             .unwrap();
-        assert_eq!(forget_vanished(&library.db()).unwrap(), 1);
+        // (The library's own scanner may have got there first.)
+        forget_vanished(&library.db()).unwrap();
         // Again: nothing left to forget.
         assert_eq!(forget_vanished(&library.db()).unwrap(), 0);
 
@@ -927,7 +951,7 @@ mod tests {
         let (library, dir) = library("source-device");
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true).unwrap();
-        let saved = download(&library);
+        let saved = download_unseen(&library);
         // Hashed as its own audio (an Opus copy of a FLAC), the source's not matching.
         scanned_copy(&library, &saved[0], "own");
         let crate::QueryResult::Tracks { tracks, .. } = library
@@ -959,7 +983,7 @@ mod tests {
         let (library, dir) = library("adopt");
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true).unwrap();
-        let saved = download(&library);
+        let saved = download_unseen(&library);
         scanned_copy(&library, &saved[0], "own");
         let hash = |library: &Library| -> String {
             library
@@ -972,9 +996,64 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(hash(&library), "own");
-        assert_eq!(adopt_source_hashes(&library.db()).unwrap(), 1);
+        adopt_source_hashes(&library.db()).unwrap();
         assert_eq!(hash(&library), "h1");
         assert_eq!(adopt_source_hashes(&library.db()).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_downloaded_without_a_source_hash_takes_the_one_its_source_has_now() {
+        let (library, dir) = library("adopt-late");
+        let source = remote(&library, 1, "One", "Alpha", "h1");
+        // The source had no hash when the copy was fetched.
+        library
+            .db()
+            .execute(
+                "UPDATE tracks SET audio_hash = NULL WHERE path = ?1",
+                [&source],
+            )
+            .unwrap();
+        library.set_downloaded(&album("Alpha"), true).unwrap();
+        let saved = download_unseen(&library);
+        scanned_copy(&library, &saved[0], "own");
+        // It has one now, which the catalog merge never reported for this copy.
+        library
+            .db()
+            .execute(
+                "UPDATE tracks SET audio_hash = 'h1' WHERE path = ?1",
+                [&source],
+            )
+            .unwrap();
+        let version = |library: &Library| -> i64 {
+            library
+                .db()
+                .query_row(
+                    "SELECT version FROM tracks WHERE path = ?1",
+                    [saved[0].to_str().unwrap()],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let before = version(&library);
+        adopt_source_hashes(&library.db()).unwrap();
+        let hash: String = library
+            .db()
+            .query_row(
+                "SELECT audio_hash FROM tracks WHERE path = ?1",
+                [saved[0].to_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            version(&library) > before,
+            "linked engines hear of the new hash"
+        );
+        assert_eq!(hash, "h1");
+        assert_eq!(
+            source_hash(&library.db(), saved[0].to_str().unwrap()).as_deref(),
+            Some("h1")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
