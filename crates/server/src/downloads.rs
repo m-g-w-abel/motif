@@ -19,11 +19,6 @@ use crate::{Pairing, files};
 /// them whole.
 const COVER_SIZE: u32 = 500;
 
-/// The size to read covers at for downloads: `None` is the original.
-fn cover_size(pairing: &Pairing) -> Option<u32> {
-    (!pairing.full_size_covers()).then_some(COVER_SIZE)
-}
-
 /// How long a failed download waits to be tried again.
 const RETRY: Duration = Duration::from_secs(60);
 
@@ -194,14 +189,30 @@ async fn cover(
     source: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
     let key = library.download_art(source)?;
-    if let Err(err) = remote.cover(pairing, library, &key).await {
-        tracing::debug!(%err, "no cover for a download");
-    }
-    let (library, size) = (library.clone(), cover_size(pairing));
-    tokio::task::spawn_blocking(move || library.art_image(&key, size).ok())
-        .await
-        .ok()
-        .flatten()
+    let image = match pairing.full_size_covers() {
+        // The original (the art route's copy is the small one); the small
+        // one below if the owner can't send it.
+        true => remote.full_cover(pairing, library, &key).await.ok(),
+        false => None,
+    };
+    let image = match image {
+        Some(image) => image,
+        None => {
+            if let Err(err) = remote.cover(pairing, library, &key).await {
+                tracing::debug!(%err, "no cover for a download");
+            }
+            let library = library.clone();
+            let small =
+                tokio::task::spawn_blocking(move || library.art_image(&key, Some(COVER_SIZE)).ok());
+            small.await.ok().flatten()?.0
+        }
+    };
+    let mime = if image.starts_with(b"\x89PNG") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
+    Some((image, mime))
 }
 
 /// `name.ext`, or `name (2).ext` and so on if that is taken.
@@ -257,16 +268,6 @@ fn place(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::files::tests::{library, until, wav};
-    #[test]
-    fn covers_are_small_unless_the_setting_wants_them_whole() {
-        let pairing = Pairing::in_memory();
-        assert_eq!(cover_size(&pairing), Some(COVER_SIZE));
-        pairing
-            .command(PairingCommand::SetFullSizeCovers { allowed: true })
-            .unwrap();
-        assert_eq!(cover_size(&pairing), None);
-    }
-
     use protocol::{Downloadable, LibraryQuery, PairingCommand, QualityFor};
 
     /// A, holding `files`, and B, linked to it with A's catalog and B's

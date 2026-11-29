@@ -25,8 +25,16 @@ use crate::{
 
 #[derive(Debug, Serialize, Deserialize)]
 enum Ask {
-    Art { key: String },
-    Waveform { id: i64 },
+    /// `full`: the original, not [`COVER_SIZE`] at most; an owner that
+    /// doesn't know it sends the smaller one.
+    Art {
+        key: String,
+        #[serde(default)]
+        full: bool,
+    },
+    Waveform {
+        id: i64,
+    },
 }
 
 /// The biggest cover sent: [`library::Library::art_image`]'s largest size,
@@ -68,6 +76,17 @@ pub(crate) async fn serve(library: Library, conn: Connection, linked: net::Linke
     }
 }
 
+/// The cover `key` as sent: at most [`COVER_SIZE`], or the original if `full`.
+fn cover_of(library: &Library, key: &str, full: bool) -> Result<Vec<u8>, String> {
+    if !valid_art_key(key) {
+        return Err("not an artwork key".into());
+    }
+    library
+        .art_image(key, (!full).then_some(COVER_SIZE))
+        .map(|(bytes, _)| bytes)
+        .map_err(|e| e.to_string())
+}
+
 async fn answer(
     library: &Library,
     allowed: bool,
@@ -79,11 +98,7 @@ async fn answer(
         let library = library.clone();
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
             match ask {
-                Ask::Art { key } if !valid_art_key(&key) => Err("not an artwork key".into()),
-                Ask::Art { key } => library
-                    .art_image(&key, Some(COVER_SIZE))
-                    .map(|(bytes, _)| bytes)
-                    .map_err(|e| e.to_string()),
+                Ask::Art { key, full } => cover_of(&library, &key, full),
                 Ask::Waveform { id } => {
                     let own = library.own_file(id).ok_or("not on this engine")?;
                     library
@@ -144,13 +159,41 @@ impl Remote {
         };
         let Some(owner) = owner else { return Ok(()) };
         let bytes = self
-            .ask(pairing, &owner, &Ask::Art { key: key.into() })
+            .ask(
+                pairing,
+                &owner,
+                &Ask::Art {
+                    key: key.into(),
+                    full: false,
+                },
+            )
             .await?;
         let (library, key) = (library.clone(), key.to_string());
         tokio::task::spawn_blocking(move || library.save_remote_art(&key, &bytes))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())
+    }
+
+    /// The original of cover `key` from its owner, for a download to keep:
+    /// not stored here, as the art route's copy of a key is the small one.
+    pub(crate) async fn full_cover(
+        &self,
+        pairing: &Pairing,
+        library: &Library,
+        key: &str,
+    ) -> Result<Vec<u8>, String> {
+        let _turn = self.gate.acquire().await.map_err(|e| e.to_string())?;
+        let (library, key) = (library.clone(), key.to_string());
+        let owner = {
+            let (library, key) = (library.clone(), key.clone());
+            tokio::task::spawn_blocking(move || library.art_owner(&key))
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        let owner = owner.ok_or("no linked engine shows it")?;
+        self.ask(pairing, &owner, &Ask::Art { key, full: true })
+            .await
     }
 
     /// The waveform of the linked engine's track at `path` (`remote:…`),
@@ -222,5 +265,48 @@ impl Remote {
             dialled.clone().map_err(|err| (err, Instant::now())),
         );
         dialled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::{ids, library};
+
+    #[tokio::test]
+    async fn an_owner_sends_covers_small_unless_asked_for_the_original() {
+        let mut cover = Vec::new();
+        image::RgbImage::from_fn(2000, 1500, |x, y| {
+            image::Rgb([(x / 8) as u8, (y / 6) as u8, 7])
+        })
+        .write_to(
+            &mut std::io::Cursor::new(&mut cover),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+        let wav = crate::files::tests::wav(1);
+        let (library, dir) = library("cover-size", &[("a.wav", wav)]).await;
+        std::fs::write(dir.join("music/cover.jpg"), &cover).unwrap();
+        // A scan re-reads changed files only: a newer one sees the folder image.
+        std::fs::write(dir.join("music/a.wav"), crate::files::tests::wav(2)).unwrap();
+        library.query(protocol::LibraryQuery::Rescan).unwrap();
+        let track = library.own_file(ids(&library)[0]).unwrap();
+        let path = track.path.to_string_lossy().into_owned();
+        // The rescan runs on its own; wait for it to show the image.
+        let mut key = None;
+        for _ in 0..200 {
+            key = library.download_art(&path);
+            if key.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let key = key.expect("the folder image is its art");
+        let small = cover_of(&library, &key, false).unwrap();
+        let full = cover_of(&library, &key, true).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let widest = |b: &[u8]| image::load_from_memory(b).unwrap().width();
+        assert_eq!(widest(&small), COVER_SIZE);
+        assert_eq!(full, cover);
     }
 }

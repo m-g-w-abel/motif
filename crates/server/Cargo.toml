@@ -27,6 +27,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 tokio-tungstenite = "0.29.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 
 [lints]
 workspace = true
