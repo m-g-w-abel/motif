@@ -9,7 +9,7 @@ import type { Span } from './transition';
  */
 
 /** How a part with no counterpart comes in, and (mirrored) goes. */
-export type Enter = 'right' | 'left' | 'below' | 'above' | 'rise' | 'fade' | 'grow';
+export type Enter = 'right' | 'left' | 'below' | 'above' | 'rise' | 'lift' | 'fade' | 'grow';
 
 /** A part of a stage as a snapshot saw it: an element with `data-move` or `data-enter`. */
 export interface Part {
@@ -51,7 +51,7 @@ export interface Plan {
   distance: number;
 }
 
-/** How far `rise` lifts. */
+/** How far `rise` lifts (and `lift` goes up). */
 export const RISE_BY = 40;
 const LEAST_DISTANCE = 100;
 
@@ -74,6 +74,8 @@ function away(enter: Enter, b: Box, stage: Box): Frame {
       return { map: shift(stage.left - b.left - b.width, 0) };
     case 'rise':
       return { map: shift(0, RISE_BY), opacity: 0 };
+    case 'lift':
+      return { map: shift(0, -RISE_BY), opacity: 0 };
     case 'fade':
       return { map: ID, opacity: 0 };
     case 'grow': {

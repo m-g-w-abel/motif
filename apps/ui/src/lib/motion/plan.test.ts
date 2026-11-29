@@ -30,6 +30,12 @@ describe('plan', () => {
     expect(p.leave).toEqual([{ before: 0, frames: [{ map: { sx: 1, sy: 1, x: 0, y: 0 }, opacity: 1 }, { map: { sx: 1, sy: 1, x: 0, y: 40 }, opacity: 0 }], span: [0, 1] }]);
   });
 
+  it('lifts: goes out a little above its place and comes back from there, fading both ways', () => {
+    const p = plan([part('badge', box(0, 400), { enter: 'lift' })], [part('other', box(0, 100), { enter: 'lift' })], STAGE);
+    expect(p.leave[0].frames).toEqual([{ map: { sx: 1, sy: 1, x: 0, y: 0 }, opacity: 1 }, { map: { sx: 1, sy: 1, x: 0, y: -40 }, opacity: 0 }]);
+    expect(p.enter[0].frames).toEqual([{ map: { sx: 1, sy: 1, x: 0, y: -40 }, opacity: 0 }, { map: { sx: 1, sy: 1, x: 0, y: 0 }, opacity: 1 }]);
+  });
+
   it('enters from each side of the stage, fades, and grows about its centre', () => {
     const at = box(100, 200, 200, 100);
     const away = (enter: Part['enter']) => plan([], [part('x', at, { enter })], STAGE).enter[0].frames[0];

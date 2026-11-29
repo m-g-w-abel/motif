@@ -105,7 +105,7 @@
       {@render aside?.()}
     </div>
     {#if track}
-      <p class="hero-album" data-enter="fade">
+      <p class="hero-album" data-enter={playing ? 'lift' : 'fade'}>
         <span class="album-name" data-move={playing ? 'album:now' : undefined}>{track.album ?? ''}</span>
         {#if badge.format || unseen}<span class="format" class:unseen class:fades={remote}>{#if unseen}{'\u00a0'}{:else}<span class="rates">{badge.rates}</span>{badge.format}{/if}</span>{/if}
       </p>

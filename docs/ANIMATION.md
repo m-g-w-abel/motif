@@ -222,7 +222,7 @@ Elements opt in with attributes; no per-element code.
 | Attribute | Means | Replaces |
 |---|---|---|
 | `data-move="name"` | A shared element: anything with the same name on the other side is the same thing, and it moves there. Names are unique per side (`cover:album:<key>`, `title:album:<key>`, `title:now`). | `use:shared`, `MORPH` pairs, `ROLES` |
-| `data-enter="right\|left\|below\|above\|rise\|fade\|grow"` | How it comes in when it has no counterpart, and (mirrored) how it goes. `rise` is a short lift (40 px) with a fade; `below` is from beyond the stage's bottom edge; `grow` is the dialog's scale-and-fade. | `FADE`, `rising`, `STEPPED` fresh/gone, `LEAVE`, `FADING`, `rise`, `pop` |
+| `data-enter="right\|left\|below\|above\|rise\|lift\|fade\|grow"` | How it comes in when it has no counterpart, and (mirrored) how it goes. `rise` is a short lift (40 px) with a fade; `lift` goes the other way, 40 px up with a fade (the album name and badge on the way to the half queue); `below` is from beyond the stage's bottom edge; `grow` is the dialog's scale-and-fade. | `FADE`, `rising`, `STEPPED` fresh/gone, `LEAVE`, `FADING`, `rise`, `pop` |
 | `data-span="name"` | For parts that come or go: the part of the transition they run in, from the stage's named spans (below). Moves have none. | `OUT`, `IN`, `RISE` |
 | `data-fit="box\|even\|text\|line"` | How a shared element's old box maps onto its new one (stretch, scale evenly, match the words, stretch across only). Default: `text` for an element with only text, `even` for artwork, else `box`. | `Mode` |
 
