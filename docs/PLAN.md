@@ -961,7 +961,16 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   tells `DownloadService` (a `dataSync` foreground service, like
   `PlaybackService`) how many wait and how far the one coming is, and the
   notification shows it; the app keeps going with it swiped away and the
-  screen off. The downloader waits for a network that isn't metered
+  screen off. Swiping the app away destroys its activity, which made Tauri
+  exit the process (a static destructor aborts it, the `FORTIFY ... destroyed
+  mutex` lines in logcat) even with a foreground service up, and playback was
+  killed the same way. `keep_alive` in `lib.rs` now prevents that exit, so the
+  engine lives on with the service; Android still kills the process on a swipe
+  when no service runs. Tauri hears nothing of an activity made later, so
+  `MainActivity.onCreate` tells Rust (`Activities`, `listenActivity`) and
+  `activity_created` builds a new window (on its own thread). Checked on the
+  phone over adb: swipe with a download running keeps the process, the
+  service and the downloads going (also screen off), reopening draws the UI. The downloader waits for a network that isn't metered
   (`NetState::metered`, from the `NetworkCallback` that already serves
   stream quality) unless Settings → Library → Download on mobile data
   (`NetState::downloads_on_metered`, off by default) is on: a download in

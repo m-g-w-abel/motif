@@ -81,7 +81,10 @@ pub fn run() {
             #[cfg(target_os = "android")]
             let media_controls = {
                 let kotlin = app.state::<media::Kotlin<tauri::Wry>>();
-                move |engine, library, pairing| media::start(&kotlin, engine, library, pairing)
+                let handle = app.handle().clone();
+                move |engine, library, pairing| {
+                    media::start(&kotlin, handle, engine, library, pairing)
+                }
             };
             #[cfg(not(target_os = "android"))]
             let media_controls = {
@@ -128,8 +131,49 @@ pub fn run() {
             remote::tunnel,
             remote::tunnel_reach
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the app");
+        .build(tauri::generate_context!())
+        .expect("error while building the app")
+        .run(|_app, _event| {
+            #[cfg(target_os = "android")]
+            keep_alive(&_event);
+        });
+}
+
+/// The last window went with its activity (see [`keep_alive`]), so the next
+/// activity needs a window.
+#[cfg(target_os = "android")]
+static WINDOWLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Swiping the app away destroys its activity, which would end the process
+/// (Tauri exits with its last window), and the engine and the download
+/// service with it. The process stays instead.
+#[cfg(target_os = "android")]
+fn keep_alive(event: &tauri::RunEvent) {
+    if let tauri::RunEvent::ExitRequested {
+        code: None, api, ..
+    } = event
+    {
+        WINDOWLESS.store(true, std::sync::atomic::Ordering::SeqCst);
+        api.prevent_exit();
+    }
+}
+
+/// Opening the app again makes an activity with no window (Tauri hears
+/// nothing of it), so `MainActivity` says so and this makes one.
+#[cfg(target_os = "android")]
+pub(crate) fn activity_created<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if !WINDOWLESS.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    // Not on the event loop's thread, which a window being built waits on.
+    std::thread::spawn(move || {
+        let config = app.config().app.windows.first().cloned();
+        let made = config.map(|c| tauri::WebviewWindowBuilder::from_config(&app, &c)?.build());
+        if let Some(Err(err)) = made {
+            tracing::error!(%err, "can't make a window for the new activity");
+        }
+    });
 }
 
 /// WebKitGTK turns GPU rendering off on NVIDIA's driver because its GBM

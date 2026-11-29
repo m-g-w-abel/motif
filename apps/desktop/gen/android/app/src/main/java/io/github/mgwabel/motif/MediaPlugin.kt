@@ -94,6 +94,13 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
+  /** Where "a new activity was created" goes (`Activities`). */
+  @Command
+  fun listenActivity(invoke: Invoke) {
+    Activities.channel = invoke.parseArgs(ListenArgs::class.java).channel
+    invoke.resolve()
+  }
+
   /** Where whether the network is metered goes, as `{ metered }` (now, then on each change). */
   @Command
   fun listenNetwork(invoke: Invoke) {
@@ -275,5 +282,18 @@ object Background {
     if (held == sent) return
     sent = held
     channel.send(JSObject().put("held", held))
+  }
+}
+
+/**
+ * A new [MainActivity] while the process lives on (the app was swiped away with a service
+ * running): Tauri hears nothing of it, so the Rust side (`apps/desktop/src/lib.rs`) makes its
+ * window when told. Not told the first time, which Tauri sets up itself.
+ */
+object Activities {
+  @Volatile var channel: Channel? = null
+
+  fun created() {
+    channel?.send(JSObject())
   }
 }

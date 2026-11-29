@@ -55,6 +55,7 @@ pub fn name_engine<R: Runtime>(kotlin: &Kotlin<R>, pairing: server::Pairing) {
 /// Tells `pairing` whether the network is metered.
 pub fn start<R: Runtime>(
     kotlin: &Kotlin<R>,
+    app: tauri::AppHandle<R>,
     engine: Engine,
     library: Option<Library>,
     pairing: server::Pairing,
@@ -85,6 +86,10 @@ pub fn start<R: Runtime>(
             }
             Ok(())
         })
+    });
+    let activity = Channel::<serde_json::Value>::new(move |_| {
+        crate::activity_created(&app);
+        Ok(())
     });
     let runtime = tokio::runtime::Handle::current();
     let focus = focus_changes(engine.clone(), runtime.clone());
@@ -123,6 +128,12 @@ pub fn start<R: Runtime>(
             if let Err(err) = kotlin.run_mobile_plugin::<serde_json::Value>("listenNetwork", listen)
             {
                 tracing::warn!(%err, "streams won't know a metered network");
+            }
+            let listen = serde_json::json!({ "channel": activity });
+            if let Err(err) =
+                kotlin.run_mobile_plugin::<serde_json::Value>("listenActivity", listen)
+            {
+                tracing::warn!(%err, "a reopened app won't get a window");
             }
             if let Some(channel) = background {
                 let listen = serde_json::json!({ "channel": channel });
