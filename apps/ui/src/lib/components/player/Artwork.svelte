@@ -101,6 +101,7 @@
       src={shownUrl ?? src(kept!)}
       alt={title ? `Cover of ${title}` : ''}
       decoding="sync"
+      draggable="false"
       onerror={() => (failed = kept)}
     />
   {:else if !track}
