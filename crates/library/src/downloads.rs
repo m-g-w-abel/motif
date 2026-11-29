@@ -340,17 +340,7 @@ impl Library {
 
     /// Where downloads are saved: the setting, else Music/Motif.
     pub fn download_folder(&self) -> PathBuf {
-        let set: Option<String> = self
-            .db()
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'download_folder'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        set.map(PathBuf::from).unwrap_or_else(default_folder)
+        folder(&self.db())
     }
 
     /// Saves downloads to `path` from now on; those made already stay where
@@ -672,13 +662,27 @@ impl Library {
 /// their place again, and a member still wanting them fetches them anew.
 /// Returns how many.
 pub(crate) fn forget_vanished(conn: &Connection) -> rusqlite::Result<usize> {
-    let gone: Vec<String> = conn
+    let mut gone: Vec<String> = conn
         .prepare_cached(
             "SELECT d.path FROM downloads d JOIN tracks t ON t.path = d.path AND t.device = ''
              WHERE t.missing = 1",
         )?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
+    // Rows left in the download folder with no download behind them (a removal that missed them).
+    let top = folder(conn);
+    let orphans: Vec<String> = conn
+        .prepare_cached(
+            "SELECT path FROM tracks WHERE device = '' AND missing = 1
+             AND path NOT IN (SELECT path FROM downloads)",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    gone.extend(
+        orphans
+            .into_iter()
+            .filter(|p| Path::new(p).starts_with(&top)),
+    );
     for path in &gone {
         conn.execute("DELETE FROM downloads WHERE path = ?1", [path])?;
         conn.execute("DELETE FROM tracks WHERE path = ?1 AND device = ''", [path])?;
@@ -758,6 +762,20 @@ pub(crate) fn source_hash(conn: &Connection, path: &str) -> Option<String> {
     .flatten()
 }
 
+/// Where downloads are saved: the setting, else Music/Motif.
+pub(crate) fn folder(conn: &Connection) -> PathBuf {
+    let set: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'download_folder'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    set.map(PathBuf::from).unwrap_or_else(default_folder)
+}
+
 fn default_folder() -> PathBuf {
     if cfg!(target_os = "android") {
         return PathBuf::from("/storage/emulated/0/Music/Motif");
@@ -824,8 +842,13 @@ mod tests {
         saved
     }
 
-    /// Like [`download`], but the files are never made, so the library's own scanner
-    /// (started by the first download) finds nothing to race the test's rows.
+    /// Stops the library's own scanner hearing of changes, so it can't race a test's rows;
+    /// the test scans when it wants ([`scan_now`]).
+    fn quiet(library: &mut Library) {
+        library.scanner = std::sync::mpsc::channel().0;
+    }
+
+    /// Like [`download`], but the files are never made.
     fn download_unseen(library: &Library) -> Vec<PathBuf> {
         let folder = library.download_folder();
         let mut saved = Vec::new();
@@ -899,7 +922,8 @@ mod tests {
 
     #[test]
     fn a_copy_whose_file_vanished_is_dropped_so_its_source_shows_and_it_downloads_again() {
-        let (library, dir) = library("vanished");
+        let (mut library, dir) = library("vanished");
+        quiet(&mut library);
         let source = remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true).unwrap();
         let saved = download_unseen(&library);
@@ -948,7 +972,8 @@ mod tests {
 
     #[test]
     fn a_copy_lists_the_engine_it_came_from_even_when_their_hashes_differ() {
-        let (library, dir) = library("source-device");
+        let (mut library, dir) = library("source-device");
+        quiet(&mut library);
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true).unwrap();
         let saved = download_unseen(&library);
@@ -980,7 +1005,8 @@ mod tests {
 
     #[test]
     fn a_copy_scanned_with_its_own_hash_takes_the_one_its_source_gave_it() {
-        let (library, dir) = library("adopt");
+        let (mut library, dir) = library("adopt");
+        quiet(&mut library);
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true).unwrap();
         let saved = download_unseen(&library);
@@ -1004,7 +1030,8 @@ mod tests {
 
     #[test]
     fn a_copy_downloaded_without_a_source_hash_takes_the_one_its_source_has_now() {
-        let (library, dir) = library("adopt-late");
+        let (mut library, dir) = library("adopt-late");
+        quiet(&mut library);
         let source = remote(&library, 1, "One", "Alpha", "h1");
         // The source had no hash when the copy was fetched.
         library
@@ -1054,6 +1081,71 @@ mod tests {
             source_hash(&library.db(), saved[0].to_str().unwrap()).as_deref(),
             Some("h1")
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Scans as the library's scanner does, the rows in `library` only.
+    fn scan_now(library: &Library) {
+        let mut conn = library.db();
+        crate::scan::scan(&library.shared, &mut conn).unwrap();
+    }
+
+    fn copies(library: &Library) -> u32 {
+        library
+            .db()
+            .query_row("SELECT count(*) FROM tracks WHERE device = ''", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn copies_are_forgotten_when_the_download_folder_is_emptied_but_not_when_it_is_gone() {
+        let (mut library, dir) = library("emptied");
+        quiet(&mut library);
+        remote(&library, 1, "One", "Alpha", "h1");
+        library.set_downloaded(&album("Alpha"), true).unwrap();
+        let saved = download_unseen(&library);
+        scanned_copy(&library, &saved[0], "h1");
+        let folder = library.download_folder();
+
+        // The folder itself is gone: a removed SD card, say, so nothing is judged.
+        let _ = std::fs::remove_dir_all(&folder);
+        scan_now(&library);
+        assert_eq!(copies(&library), 1);
+
+        // Its directory is there, with nothing in it: the user deleted the downloads.
+        std::fs::create_dir_all(&folder).unwrap();
+        scan_now(&library);
+        assert_eq!(copies(&library), 0);
+        assert_eq!(fetched(&library).len(), 1, "still wanted, so fetched again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_row_in_the_download_folder_with_no_download_behind_it_is_dropped() {
+        let (mut library, dir) = library("orphan");
+        quiet(&mut library);
+        let folder = library.download_folder();
+        let orphan = folder.join("Band/Alpha/01 One.opus");
+        scanned_copy(&library, &orphan, "own");
+        library
+            .db()
+            .execute(
+                "UPDATE tracks SET missing = 1 WHERE path = ?1",
+                [orphan.to_str().unwrap()],
+            )
+            .unwrap();
+        // A file elsewhere that went missing stays: it may come back with its drive.
+        library
+            .db()
+            .execute(
+                "INSERT INTO tracks (path, size, mtime, title, missing) VALUES ('/mine/a.flac', 0, 0, 'A', 1)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(forget_vanished(&library.db()).unwrap(), 1);
+        assert_eq!(copies(&library), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

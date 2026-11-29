@@ -910,6 +910,10 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   not left marked missing: that row shadowed the linked engine's, and the
   plan thought the song downloaded. A member still wanting it fetches it
   again.
+  The download folder is the app's own, so with its directory there an empty
+  one is the user's deleting the downloads, not an unplugged drive (other
+  roots keep that rule, and so does the download folder once its directory is
+  gone); rows left in it that are missing with no download behind them go too.
 - **Reader:** off the LAN it asks for Opus first; `Original` falls back to
   ranges. The engine gets the track decoded already (`engine::Opened::Decoded`)
   and a seek asks again from there. A packet lost because the connection

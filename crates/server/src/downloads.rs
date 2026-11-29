@@ -40,8 +40,11 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
             Err(_) => return,
         };
         for path in &plan.remove {
-            if let Err(err) = library.remove_download(path) {
-                tracing::warn!(%err, path = %path.display(), "can't delete a download");
+            match library.remove_download(path) {
+                Ok(()) => tracing::info!(path = %path.display(), "removed a download"),
+                Err(err) => {
+                    tracing::warn!(%err, path = %path.display(), "can't delete a download");
+                }
             }
         }
         if !pruned {
