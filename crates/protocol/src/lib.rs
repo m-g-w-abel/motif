@@ -1224,6 +1224,10 @@ pub enum PairingCommand {
         of: QualityFor,
         quality: Quality,
     },
+    /// [`NetState::full_size_covers`].
+    SetFullSizeCovers {
+        allowed: bool,
+    },
     /// What this engine is called ([`PairingState::name`]).
     SetName {
         name: String,
@@ -1275,6 +1279,9 @@ pub struct NetState {
     /// Whether this device's network costs by the byte (Android says so;
     /// elsewhere never): streams then use [`Qualities::metered`].
     pub metered: bool,
+    /// Whether downloads carry the owner's cover at its original size
+    /// ([`PairingCommand::SetFullSizeCovers`]); off, a smaller one.
+    pub full_size_covers: bool,
 }
 
 impl Default for NetState {
@@ -1285,6 +1292,7 @@ impl Default for NetState {
             links: Vec::new(),
             quality: Qualities::default(),
             metered: false,
+            full_size_covers: false,
         }
     }
 }

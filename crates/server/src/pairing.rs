@@ -77,6 +77,9 @@ struct Saved {
     own_relay: Option<String>,
     #[serde(default)]
     quality: Qualities,
+    /// [`NetState::full_size_covers`].
+    #[serde(default)]
+    full_size_covers: bool,
     /// Keys of engines forgotten here that may not know yet, and when: the
     /// endpoint stays up to refuse them once, which tells them to forget
     /// this one, for [`TELL_FOR`] at most.
@@ -96,6 +99,7 @@ impl Default for Saved {
             internet: true,
             own_relay: None,
             quality: Qualities::default(),
+            full_size_covers: false,
             to_tell: HashMap::new(),
         }
     }
@@ -424,6 +428,11 @@ impl Pairing {
     /// What to ask linked engines for downloaded copies.
     pub(crate) fn download_quality(&self) -> Quality {
         self.lock().saved.quality.download
+    }
+
+    /// Whether downloads keep covers at their original size.
+    pub(crate) fn full_size_covers(&self) -> bool {
+        self.lock().saved.full_size_covers
     }
 
     /// What to ask linked engines off the LAN for, on this network now.
@@ -817,6 +826,9 @@ impl Pairing {
                     QualityFor::Download => &mut qualities.download,
                 } = quality;
             }
+            PairingCommand::SetFullSizeCovers { allowed } => {
+                inner.saved.full_size_covers = allowed;
+            }
             PairingCommand::SetRelay { url } => {
                 let url = url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty());
                 if let Some(url) = &url {
@@ -943,6 +955,7 @@ impl Pairing {
                 own_relay: inner.saved.own_relay.clone(),
                 quality: inner.saved.quality,
                 metered: inner.metered,
+                full_size_covers: inner.saved.full_size_covers,
                 links: inner
                     .saved
                     .devices
@@ -1669,6 +1682,27 @@ mod tests {
             relays_of(&Pairing::open(&dir).unwrap()),
             net::Relays::Public
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn full_size_covers_are_off_until_set_and_kept() {
+        let dir = std::env::temp_dir().join(format!("motif-fullcovers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pairing = Pairing::open(&dir).unwrap();
+        assert!(!pairing.subscribe().borrow().net.full_size_covers);
+        let on = PairingCommand::SetFullSizeCovers { allowed: true };
+        pairing.command(on.clone()).unwrap();
+        // Repeating it changes nothing.
+        pairing.command(on).unwrap();
+        assert!(pairing.subscribe().borrow().net.full_size_covers);
+        assert!(pairing.full_size_covers());
+        let again = Pairing::open(&dir).unwrap();
+        assert!(again.subscribe().borrow().net.full_size_covers);
+        again
+            .command(PairingCommand::SetFullSizeCovers { allowed: false })
+            .unwrap();
+        assert!(!again.full_size_covers());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

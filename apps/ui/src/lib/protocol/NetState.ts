@@ -29,4 +29,9 @@ quality: Qualities,
  * Whether this device's network costs by the byte (Android says so;
  * elsewhere never): streams then use [`Qualities::metered`].
  */
-metered: boolean, };
+metered: boolean, 
+/**
+ * Whether downloads carry the owner's cover at its original size
+ * ([`PairingCommand::SetFullSizeCovers`]); off, a smaller one.
+ */
+full_size_covers: boolean, };
