@@ -50,7 +50,7 @@ function snapshot(root: HTMLElement, copies: boolean): Snapshot {
   const seen = els.map((el): Seen => {
     if (el.matches('[data-move], [data-enter]')) return see(el);
     const box = el.getBoundingClientRect();
-    return { el, box, view: box, glyph: box, ink: 0, text: false, look: {}, cut: false, res: 0 };
+    return { el, box, view: box, glyph: box, ink: 0, text: false, keep: false, look: {}, cut: false, res: 0 };
   });
   const parts = els.map((el, i): Part => {
     const b = seen[i].box;

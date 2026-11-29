@@ -1,4 +1,4 @@
-import { boxFlight, css, fitted, textFlight, type Box, type Fit } from './fit';
+import { boxFlight, css, fitted, spaced, squeezed, textFlight, type Box, type Fit } from './fit';
 import { onScreen } from './plan';
 import type { Track } from './transition';
 
@@ -56,6 +56,8 @@ export type Seen = {
   glyph: DOMRect;
   ink: number;
   text: boolean;
+  /** Inline words with a space at an end (see `spaced`): a copy keeps it. */
+  keep: boolean;
   look: Record<string, string>;
   cut: boolean;
   res: number;
@@ -151,7 +153,10 @@ export function see(el: HTMLElement, box = el.getBoundingClientRect()): Seen {
   const view = r > l && b > t ? new DOMRect(l, t, r - l, b - t) : box;
   // Words on one line stay on one line in a copy, whose width is a fraction of a pixel off the original's.
   if (oneLine(el) && look['white-space'] === 'normal') look['white-space'] = 'nowrap';
-  return { el, box, view, glyph: glyphAt, ink: range.getBoundingClientRect().width, text, look, cut: el.scrollWidth > el.clientWidth + 1, res: resolution(el) };
+  // Its spaces are kept (squeezed to one each, in `copyOf`), so the copy draws its words where the original does.
+  const keep = text && spaced(el.textContent!, style.display, look['white-space']) && oneLine(el);
+  if (keep) look['white-space'] = 'pre';
+  return { keep, el, box, view, glyph: glyphAt, ink: range.getBoundingClientRect().width, text, look, cut: el.scrollWidth > el.clientWidth + 1, res: resolution(el) };
 }
 
 let layer: HTMLElement | undefined;
@@ -264,6 +269,7 @@ export function copyOf(s: Seen, at: Box, fixed: boolean, clone = (s.copy?.cloneN
   // The original's lazy, async image would decode afresh and draw nothing for a frame.
   for (const img of c.querySelectorAll('img')) Object.assign(img, { loading: 'eager', decoding: 'sync' });
   for (const [p, v] of Object.entries(s.look)) c.style.setProperty(p, v);
+  if (s.keep) c.textContent = squeezed(c.textContent!);
   // Its line exactly as tall as the inline box (see `see`), so the words sit where they did.
   if (s.look['line-height'] === 'inline') c.style.lineHeight = `${at.height}px`;
   Object.assign(c.style, {
