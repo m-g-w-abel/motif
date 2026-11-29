@@ -8,6 +8,8 @@
 mod focus;
 #[cfg(target_os = "android")]
 mod media;
+#[cfg(any(test, target_os = "android"))]
+mod notice;
 #[cfg(target_os = "android")]
 mod secrets;
 #[cfg(any(test, target_os = "android"))]

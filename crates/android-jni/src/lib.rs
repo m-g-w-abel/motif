@@ -12,8 +12,13 @@ pub use imp::show_downloads;
 mod imp {
     use jni::objects::{JClass, JObject, JValue};
 
-    /// Calls `Downloads.show(context, waiting, percent, paused)` (`DownloadService.kt`).
-    pub fn show_downloads(waiting: i32, percent: i32, paused: bool) -> jni::errors::Result<()> {
+    /// Calls `Downloads.show(context, waiting, percent, paused, failed)` (`DownloadService.kt`).
+    pub fn show_downloads(
+        waiting: i32,
+        percent: i32,
+        paused: bool,
+        failed: bool,
+    ) -> jni::errors::Result<()> {
         let ctx = ndk_context::android_context();
         // SAFETY: `ndk_context` holds the process's JavaVM pointer and a global reference to its
         // context, both set at startup and valid for the life of the process.
@@ -40,12 +45,13 @@ mod imp {
         env.call_static_method(
             JClass::from(class),
             "show",
-            "(Landroid/content/Context;IIZ)V",
+            "(Landroid/content/Context;IIZZ)V",
             &[
                 JValue::Object(&context),
                 JValue::Int(waiting),
                 JValue::Int(percent),
                 JValue::Bool(paused.into()),
+                JValue::Bool(failed.into()),
             ],
         )?;
         Ok(())

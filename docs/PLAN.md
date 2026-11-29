@@ -976,7 +976,7 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   (`NetState::downloads_on_metered`, off by default) is on: a download in
   flight is dropped when the network turns metered (it keeps its chunks) and
   carries on from them when Wi-Fi is back. A failed song (no engine
-  reachable) takes the notification down until its retry. Limits: Android
+  reachable) keeps the service and notification up ("waiting for a connection") until its retry: Android 12+ refuses to start it again from the background. Limits: Android
   12+ refuses to start the service from the background, so downloads that
   begin there (a playlist edit synced in) run unprotected until the app is
   next opened; Android 15 ends a `dataSync` service after about 6 hours a day: `DownloadService.onTimeout` stops it (or the app would crash), and the refused restart waits for the app to be opened.

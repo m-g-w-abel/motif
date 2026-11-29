@@ -8,6 +8,7 @@
 //! sight, or Android kills it for using the CPU. Audio focus and unplugged
 //! headphones pause, resume and duck it ([`crate::focus`]).
 
+use crate::notice::{Notice, notice};
 use crate::{
     focus::{Change, Focus},
     volume::System,
@@ -161,16 +162,14 @@ pub fn start<R: Runtime>(
 /// Shows the downloads in a notification that keeps the app going, and
 /// whether they wait for Wi-Fi (`DownloadService.kt`).
 fn start_downloads(library: Library, pairing: server::Pairing) {
-    let (notices, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    let (notices, rx) = std::sync::mpsc::channel::<Notice>();
     // Its own thread, as JNI calls block. Not a plugin call: those hang once the activity is gone.
     let spawned = std::thread::Builder::new()
         .name("media-downloads".into())
         .spawn(move || {
-            for notice in rx {
-                let field = |key: &str| notice[key].as_i64().unwrap_or_default() as i32;
-                let paused = notice["paused"].as_bool().unwrap_or_default();
+            for n in rx {
                 if let Err(err) =
-                    android_jni::show_downloads(field("waiting"), field("percent"), paused)
+                    android_jni::show_downloads(n.waiting as i32, n.percent, n.paused, n.failed)
                 {
                     tracing::warn!(%err, "download notification failed");
                 }
@@ -184,28 +183,13 @@ fn start_downloads(library: Library, pairing: server::Pairing) {
         let (mut status, mut net) = (library.subscribe(), pairing.subscribe());
         let mut sent = None;
         loop {
-            let notice = {
-                let downloads = &status.borrow_and_update().downloads;
-                let net = &net.borrow_and_update().net;
-                // A failed one waits for its retry without keeping the app in the foreground.
-                let waiting = if downloads.error.is_some() {
-                    0
-                } else {
-                    downloads.waiting
-                };
-                let percent = downloads
-                    .fetching
-                    .as_ref()
-                    .map_or(-1, |f| i32::from(f.percent));
-                let paused = net.metered && !net.downloads_on_metered;
-                (waiting, percent, paused)
-            };
-            if sent != Some(notice) {
-                sent = Some(notice);
-                let (waiting, percent, paused) = notice;
-                let _ = notices.send(
-                    serde_json::json!({ "waiting": waiting, "percent": percent, "paused": paused }),
-                );
+            let now = notice(
+                &status.borrow_and_update().downloads,
+                &net.borrow_and_update().net,
+            );
+            if sent != Some(now) {
+                sent = Some(now);
+                let _ = notices.send(now);
             }
             tokio::select! {
                 changed = status.changed() => if changed.is_err() { return },

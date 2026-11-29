@@ -29,6 +29,8 @@ object Downloads {
   /** The song coming now, in percent; -1 before its first bytes. */
   private var percent = -1
   private var paused = false
+  /** The last attempt failed; the retry comes by itself, and the service stays up meanwhile. */
+  private var failed = false
   /** Whether [DownloadService] is running. */
   var running = false
   /** Asked to start, and not in the foreground yet (see [started]). */
@@ -41,12 +43,13 @@ object Downloads {
 
   /** Called from any thread. */
   @JvmStatic
-  fun show(context: Context, waiting: Int, percent: Int, paused: Boolean) {
+  fun show(context: Context, waiting: Int, percent: Int, paused: Boolean, failed: Boolean) {
     val app = context.applicationContext
     main.post {
       this.waiting = waiting
       this.percent = percent
       this.paused = paused
+      this.failed = failed
       sync(app)
     }
   }
@@ -84,9 +87,9 @@ object Downloads {
     val songs = if (waiting == 1) "1 song" else "$waiting songs"
     return NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(android.R.drawable.stat_sys_download)
-      .setContentTitle(if (paused) "Downloads paused" else "Downloading $songs")
-      .setContentText(if (paused) "$songs waiting for Wi-Fi" else null)
-      .setProgress(100, percent.coerceAtLeast(0), !paused && percent < 0)
+      .setContentTitle(if (paused) "Downloads paused" else if (failed) "Downloads waiting" else "Downloading $songs")
+      .setContentText(if (paused) "$songs waiting for Wi-Fi" else if (failed) "$songs waiting for a connection" else null)
+      .setProgress(100, percent.coerceAtLeast(0), !paused && !failed && percent < 0)
       .setContentIntent(
         PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
       )
