@@ -188,25 +188,34 @@ async fn cover(
     remote: &crate::art::Remote,
     source: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
-    let key = library.download_art(source)?;
-    let image = match pairing.full_size_covers() {
+    let Some(key) = library.download_art(source) else {
+        tracing::warn!(
+            source,
+            "no cover for a download: its catalog row has no art"
+        );
+        return None;
+    };
+    let mut image = None;
+    if pairing.full_size_covers() {
         // The original (the art route's copy is the small one); the small
         // one below if the owner can't send it.
-        true => remote.full_cover(pairing, library, &key).await.ok(),
-        false => None,
-    };
-    let image = match image {
-        Some(image) => image,
-        None => {
-            if let Err(err) = remote.cover(pairing, library, &key).await {
-                tracing::debug!(%err, "no cover for a download");
-            }
-            let library = library.clone();
-            let small =
-                tokio::task::spawn_blocking(move || library.art_image(&key, Some(COVER_SIZE)).ok());
-            small.await.ok().flatten()?.0
+        match remote.full_cover(pairing, library, &key).await {
+            Ok(bytes) => image = Some(bytes),
+            Err(err) => tracing::warn!(%err, key, "no full-size cover for a download"),
         }
-    };
+    }
+    if image.is_none() {
+        if let Err(err) = remote.cover(pairing, library, &key).await {
+            tracing::warn!(%err, key, "no cover for a download: not fetched");
+        }
+        let library = library.clone();
+        let small = tokio::task::spawn_blocking(move || {
+            let small = library.art_image(&key, Some(COVER_SIZE));
+            small.inspect_err(|err| tracing::warn!(%err, key, "no cover for a download: not read"))
+        });
+        image = small.await.ok()?.ok().map(|(bytes, _)| bytes);
+    }
+    let image = image?;
     let mime = if image.starts_with(b"\x89PNG") {
         "image/png"
     } else {
