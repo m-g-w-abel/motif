@@ -117,6 +117,34 @@ describe('downloads', () => {
     await vi.waitFor(() => expect(downloads.state(album)).toEqual({ kind: 'downloading', share: 0.5 }));
   });
 
+  it('shows each count as it comes while the library keeps changing, never an older one over a newer', async () => {
+    const { e } = engine([album]);
+    const row = (id: string, devices: string[]) => ({ track: { source: 'local', id }, devices });
+    const answers: ((rows: unknown[]) => void)[] = [];
+    (e as unknown as { query: unknown }).query = vi.fn(async (q: LibraryQuery) => {
+      if (q.type === 'downloaded') return { type: 'downloaded', members: [album] };
+      if (q.type !== 'album_tracks') return { type: 'done' };
+      const rows = await new Promise<unknown[]>((answer) => answers.push(answer));
+      return { type: 'tracks', total: rows.length, offset: 0, tracks: rows };
+    });
+    const downloads = new Downloads(e);
+    const library = (e as unknown as { library: { revision: number } }).library;
+    downloads.sync();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    // A song lands while the first count is being asked for, then another.
+    library.revision = 2;
+    downloads.sync();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    library.revision = 3;
+    downloads.sync();
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    answers[1]([row('/music/Motif/1.opus', []), row('remote:k:2', ['desk']), row('remote:k:3', ['desk'])]);
+    await vi.waitFor(() => expect(downloads.progress.get('album:Low\u001fBlue')).toEqual({ here: 1, total: 3 }));
+    answers[0]([row('remote:k:1', ['desk']), row('remote:k:2', ['desk']), row('remote:k:3', ['desk'])]);
+    answers[2]([row('/music/Motif/1.opus', []), row('/music/Motif/2.opus', []), row('remote:k:3', ['desk'])]);
+    await vi.waitFor(() => expect(downloads.progress.get('album:Low\u001fBlue')).toEqual({ here: 2, total: 3 }));
+  });
+
   it("shows each song's own progress while it waits or comes, and nothing once it is here", async () => {
     const { e } = engine([album]);
     const remote = (id: number, hash: string) => ({ source: 'local', id: `remote:k:${id}`, keys: { audio_hash: hash } }) as unknown as TrackRef;
