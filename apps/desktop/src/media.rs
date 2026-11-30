@@ -8,6 +8,7 @@
 //! sight, or Android kills it for using the CPU. Audio focus and unplugged
 //! headphones pause, resume and duck it ([`crate::focus`]).
 
+use crate::notice::{Notice, notice};
 use crate::{
     focus::{Change, Focus},
     volume::System,
@@ -55,21 +56,26 @@ pub fn name_engine<R: Runtime>(kotlin: &Kotlin<R>, pairing: server::Pairing) {
 /// Tells `pairing` whether the network is metered.
 pub fn start<R: Runtime>(
     kotlin: &Kotlin<R>,
+    app: tauri::AppHandle<R>,
     engine: Engine,
     library: Option<Library>,
     pairing: server::Pairing,
 ) {
     let kotlin = kotlin.0.clone();
+    let net = pairing.clone();
     let metered = Channel::<serde_json::Value>::new(move |body| {
         if let InvokeResponseBody::Json(json) = body {
             match serde_json::from_str::<serde_json::Value>(&json).map(|v| v["metered"].as_bool()) {
-                Ok(Some(metered)) => pairing.set_metered(metered),
+                Ok(Some(metered)) => net.set_metered(metered),
                 _ => tracing::warn!(json, "unknown network change"),
             }
         }
         Ok(())
     });
     start_volume(kotlin.clone(), engine.clone());
+    if let Some(library) = library.clone() {
+        start_downloads(library, pairing.clone());
+    }
     let background = library.clone().map(|library| {
         Channel::<serde_json::Value>::new(move |body| {
             if let InvokeResponseBody::Json(json) = body {
@@ -81,6 +87,10 @@ pub fn start<R: Runtime>(
             }
             Ok(())
         })
+    });
+    let activity = Channel::<serde_json::Value>::new(move |_| {
+        crate::activity_created(&app);
+        Ok(())
     });
     let runtime = tokio::runtime::Handle::current();
     let focus = focus_changes(engine.clone(), runtime.clone());
@@ -120,6 +130,12 @@ pub fn start<R: Runtime>(
             {
                 tracing::warn!(%err, "streams won't know a metered network");
             }
+            let listen = serde_json::json!({ "channel": activity });
+            if let Err(err) =
+                kotlin.run_mobile_plugin::<serde_json::Value>("listenActivity", listen)
+            {
+                tracing::warn!(%err, "a reopened app won't get a window");
+            }
             if let Some(channel) = background {
                 let listen = serde_json::json!({ "channel": channel });
                 if let Err(err) =
@@ -141,6 +157,46 @@ pub fn start<R: Runtime>(
     tokio::spawn(integrations::media_controls::follow(
         engine, library, updates,
     ));
+}
+
+/// Shows the downloads in a notification that keeps the app going, and
+/// whether they wait for Wi-Fi (`DownloadService.kt`).
+fn start_downloads(library: Library, pairing: server::Pairing) {
+    let (notices, rx) = std::sync::mpsc::channel::<Notice>();
+    // Its own thread, as JNI calls block. Not a plugin call: those hang once the activity is gone.
+    let spawned = std::thread::Builder::new()
+        .name("media-downloads".into())
+        .spawn(move || {
+            for n in rx {
+                if let Err(err) =
+                    android_jni::show_downloads(n.waiting as i32, n.percent, n.paused, n.failed)
+                {
+                    tracing::warn!(%err, "download notification failed");
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, "downloads won't show a notification");
+        return;
+    }
+    tokio::spawn(async move {
+        let (mut status, mut net) = (library.subscribe(), pairing.subscribe());
+        let mut sent = None;
+        loop {
+            let now = notice(
+                &status.borrow_and_update().downloads,
+                &net.borrow_and_update().net,
+            );
+            if sent != Some(now) {
+                sent = Some(now);
+                let _ = notices.send(now);
+            }
+            tokio::select! {
+                changed = status.changed() => if changed.is_err() { return },
+                changed = net.changed() => if changed.is_err() { return },
+            }
+        }
+    });
 }
 
 /// Where `MediaPlugin.kt` reports audio focus and unplugged headphones.

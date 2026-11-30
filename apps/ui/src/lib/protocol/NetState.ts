@@ -29,4 +29,9 @@ quality: Qualities,
  * Whether this device's network costs by the byte (Android says so;
  * elsewhere never): streams then use [`Qualities::metered`].
  */
-metered: boolean, };
+metered: boolean, 
+/**
+ * Whether downloads carry on over a metered network
+ * ([`PairingCommand::SetDownloadsOnMetered`]); off, they wait for Wi-Fi.
+ */
+downloads_on_metered: boolean, };

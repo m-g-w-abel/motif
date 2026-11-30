@@ -957,6 +957,36 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   engine's, plays from here and is never streamed. `LibraryStatus.downloads`
   says how many wait and why the last failed ("the disk is full", "no linked
   engine has it").
+- **Background downloads** (#248, Android): while songs wait, `media.rs`
+  tells `DownloadService` (a `dataSync` foreground service, like
+  `PlaybackService`) how many wait and how far the one coming is, and the
+  notification shows it; the app keeps going with it swiped away and the
+  screen off. Swiping the app away destroys its activity, which made Tauri
+  exit the process (a static destructor aborts it, the `FORTIFY ... destroyed
+  mutex` lines in logcat) even with a foreground service up, and playback was
+  killed the same way. `keep_alive` in `lib.rs` now prevents that exit, so the
+  engine lives on with the service; Android still kills the process on a swipe
+  when no service runs. Tauri hears nothing of an activity made later, so
+  `MainActivity.onCreate` tells Rust (`Activities`, `listenActivity`) and
+  `activity_created` builds a new window (on its own thread). Checked on the
+  phone over adb: swipe with a download running keeps the process, the
+  service and the downloads going (also screen off), reopening draws the UI. The downloader waits for a network that isn't metered
+  (`NetState::metered`, from the `NetworkCallback` that already serves
+  stream quality) unless Settings → Library → Download on mobile data
+  (`NetState::downloads_on_metered`, off by default) is on: a download in
+  flight is dropped when the network turns metered (it keeps its chunks) and
+  carries on from them when Wi-Fi is back. A failed song (no engine
+  reachable) keeps the service and notification up ("waiting for a connection") until its retry: Android 12+ refuses to start it again from the background. Limits: Android
+  12+ refuses to start the service from the background, so downloads that
+  begin there (a playlist edit synced in) run unprotected until the app is
+  next opened; Android 15 ends a `dataSync` service after about 6 hours a day: `DownloadService.onTimeout` stops it (or the app would crash), and the refused restart waits for the app to be opened.
+  The notification is updated over JNI (`crates/android-jni`, the one place
+  `unsafe` is allowed: the user chose it over polling a file): wry's plugin
+  calls (`run_mobile_plugin`) are dropped once the activity is gone and their
+  caller waits forever, which froze the notification after a swipe-away.
+  Still affected, and to move to that path: the playback notification
+  (`show`) and `setVolume`, which hang after a swipe-away.
+
 - **Measured** (`slow_link_buffering`, as for #243 above, one run, debug
   build, desktop):
 

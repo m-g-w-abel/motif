@@ -1224,6 +1224,10 @@ pub enum PairingCommand {
         of: QualityFor,
         quality: Quality,
     },
+    /// [`NetState::downloads_on_metered`].
+    SetDownloadsOnMetered {
+        allowed: bool,
+    },
     /// What this engine is called ([`PairingState::name`]).
     SetName {
         name: String,
@@ -1275,6 +1279,9 @@ pub struct NetState {
     /// Whether this device's network costs by the byte (Android says so;
     /// elsewhere never): streams then use [`Qualities::metered`].
     pub metered: bool,
+    /// Whether downloads carry on over a metered network
+    /// ([`PairingCommand::SetDownloadsOnMetered`]); off, they wait for Wi-Fi.
+    pub downloads_on_metered: bool,
 }
 
 impl Default for NetState {
@@ -1285,6 +1292,7 @@ impl Default for NetState {
             links: Vec::new(),
             quality: Qualities::default(),
             metered: false,
+            downloads_on_metered: false,
         }
     }
 }

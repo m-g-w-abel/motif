@@ -77,6 +77,9 @@ struct Saved {
     own_relay: Option<String>,
     #[serde(default)]
     quality: Qualities,
+    /// [`NetState::downloads_on_metered`].
+    #[serde(default)]
+    downloads_on_metered: bool,
     /// Keys of engines forgotten here that may not know yet, and when: the
     /// endpoint stays up to refuse them once, which tells them to forget
     /// this one, for [`TELL_FOR`] at most.
@@ -96,6 +99,7 @@ impl Default for Saved {
             internet: true,
             own_relay: None,
             quality: Qualities::default(),
+            downloads_on_metered: false,
             to_tell: HashMap::new(),
         }
     }
@@ -817,6 +821,9 @@ impl Pairing {
                     QualityFor::Download => &mut qualities.download,
                 } = quality;
             }
+            PairingCommand::SetDownloadsOnMetered { allowed } => {
+                inner.saved.downloads_on_metered = allowed;
+            }
             PairingCommand::SetRelay { url } => {
                 let url = url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty());
                 if let Some(url) = &url {
@@ -943,6 +950,7 @@ impl Pairing {
                 own_relay: inner.saved.own_relay.clone(),
                 quality: inner.saved.quality,
                 metered: inner.metered,
+                downloads_on_metered: inner.saved.downloads_on_metered,
                 links: inner
                     .saved
                     .devices

@@ -74,6 +74,11 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     // Not when recreated: that intent was taken already.
     if (savedInstanceState == null) keepLink(intent)
+    Activities.created()
+    // Without it Android 13+ hides the playback and download notifications (the services still run).
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) {}
   }
 
   override fun onNewIntent(intent: Intent) {

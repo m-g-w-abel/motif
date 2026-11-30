@@ -15,6 +15,7 @@ library = { path = "crates/library" }
 integrations = { path = "crates/integrations" }
 server = { path = "crates/server" }
 net = { path = "crates/net" }
+android-jni = { path = "crates/android-jni" }
 
 axum = { version = "0.8.9", features = ["ws"] }
 futures-util = "0.3.34"
