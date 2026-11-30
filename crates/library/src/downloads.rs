@@ -653,22 +653,33 @@ impl Library {
             waiting,
             error,
             auto_mb: self.download_auto(),
-            fetching: None,
+            fetching: Vec::new(),
         };
         self.shared.status.send_if_modified(|s| {
-            now.fetching = s.downloads.fetching.take();
+            now.fetching = std::mem::take(&mut s.downloads.fetching);
             let changed = s.downloads != now;
             s.downloads = now;
             changed
         });
     }
 
-    /// Says which track is downloading now and how far it is.
-    pub fn set_download_fetching(&self, now: Option<Fetching>) {
+    /// Says how far track `source` is downloading; `None`: it no longer is.
+    pub fn set_download_fetching(&self, source: &str, percent: Option<u8>) {
         self.shared.status.send_if_modified(|s| {
-            (s.downloads.fetching != now)
-                .then(|| s.downloads.fetching = now)
-                .is_some()
+            let fetching = &mut s.downloads.fetching;
+            let at = fetching.iter().position(|f| f.source == source);
+            match (at, percent) {
+                (Some(i), Some(percent)) if fetching[i].percent != percent => {
+                    fetching[i].percent = percent
+                }
+                (Some(i), None) => drop(fetching.remove(i)),
+                (None, Some(percent)) => fetching.push(Fetching {
+                    source: source.into(),
+                    percent,
+                }),
+                _ => return false,
+            }
+            true
         });
     }
 }

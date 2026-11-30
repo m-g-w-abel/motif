@@ -831,14 +831,14 @@ pub struct DownloadStatus {
     /// `None`: off.
     #[serde(default)]
     pub auto_mb: Option<u32>,
-    /// The one downloading now.
+    /// The ones downloading now (a few at once).
     #[serde(default)]
-    pub fetching: Option<Fetching>,
+    pub fetching: Vec<Fetching>,
     /// Why the last one failed (the disk is full, its engine is unreachable).
     pub error: Option<String>,
 }
 
-/// The track downloading now and how far it is.
+/// A track downloading now and how far it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Fetching {

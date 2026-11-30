@@ -7,30 +7,40 @@
 //! again later. Safe to stop at any point: it carries on where it was.
 
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
+
+use futures_util::{StreamExt as _, stream::FuturesUnordered};
 
 use library::{
     Library,
     downloads::{self, Wanted},
     transcode,
 };
-use protocol::{Fetching, Quality, TrackKeys, TrackRef};
+use protocol::{Quality, TrackKeys, TrackRef};
 
 use crate::{Pairing, files};
 
 /// The biggest cover kept with a download, unless the setting wants it whole.
 const COVER_SIZE: u32 = 500;
 
+/// Songs downloaded at once (#313): the owner encodes each on a core of its own.
+const AT_ONCE: usize = 3;
+
 /// How long a failed download waits to be tried again.
 const RETRY: Duration = Duration::from_secs(60);
 
 pub(crate) async fn run(library: Library, pairing: Pairing) {
     let remote = crate::art::Remote::new();
+    let covers = Covers::default();
     let mut status = library.subscribe();
     let mut links = pairing.subscribe();
     let mut pruned = false;
+    // Downloading now, by source: they carry on while the plan is made again.
+    let (mut flying, mut busy) = (FuturesUnordered::new(), HashSet::new());
     loop {
         links.borrow_and_update();
         // Play counts and the cap move what the auto-fill takes.
@@ -67,27 +77,32 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
             pairing.store().prune(&keep);
             pruned = true;
         }
-        let mut error = None;
-        for (done, wanted) in plan.fetch.iter().enumerate() {
-            let waiting = (plan.fetch.len() - done) as u32;
-            library.set_download_status(waiting, error.clone());
-            // A metered network pauses it, and it carries on from what it has when that ends.
-            let downloaded = loop {
-                network(&pairing, true).await;
-                tokio::select! {
-                    result = download(&library, &pairing, &remote, wanted) => break result,
-                    () = network(&pairing, false) => library.set_download_fetching(None),
-                }
+        let total = plan.fetch.len();
+        let mut next: VecDeque<_> = (plan.fetch.into_iter())
+            .filter(|w| !busy.contains(&w.source))
+            .collect();
+        let (mut done, mut error, mut more) = (0, None, true);
+        loop {
+            while more && flying.len() < AT_ONCE {
+                let Some(wanted) = next.pop_front() else {
+                    break;
+                };
+                busy.insert(wanted.source.clone());
+                flying.push(fetch(&library, &pairing, &remote, &covers, wanted));
+            }
+            library.set_download_status(total.saturating_sub(done) as u32, error.clone());
+            let Some((wanted, downloaded)) = flying.next().await else {
+                break;
             };
+            busy.remove(&wanted.source);
+            done += 1;
             match downloaded {
                 Ok(path) => tracing::info!(path = %path.display(), "downloaded"),
                 Err(err) => {
                     tracing::info!(%err, source = wanted.source, "not downloaded");
                     error = Some(err);
                     // Every other one fails the same way; a link coming up plans again.
-                    if pairing.net().is_none() {
-                        break;
-                    }
+                    more &= pairing.net().is_some();
                 }
             }
             // Its members changed meanwhile (or it was scanned in): plan again.
@@ -95,11 +110,14 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
                 break;
             }
         }
+        if !flying.is_empty() {
+            continue;
+        }
         // Changed meanwhile: the count stands until the new plan sets it, as Android
         // stops the app's download service at 0 and can't always start it again.
         if error.is_some() || changes(&status.borrow()) == seen {
             let waiting = match error {
-                Some(_) => plan.fetch.len() as u32,
+                Some(_) => total as u32,
                 None => 0,
             };
             library.set_download_status(waiting, error);
@@ -132,11 +150,38 @@ fn source(source: &str) -> Option<(String, i64)> {
     Some((key.into(), id.parse().ok()?))
 }
 
+/// The album folders whose cover a song downloading now fetches: by folder, its source.
+type Covers = Mutex<HashMap<PathBuf, String>>;
+
+/// Downloads `wanted`, paused while the network is metered (unless mobile
+/// data is allowed), carrying on from what it has when that ends.
+async fn fetch(
+    library: &Library,
+    pairing: &Pairing,
+    remote: &crate::art::Remote,
+    covers: &Covers,
+    wanted: Wanted,
+) -> (Wanted, Result<PathBuf, String>) {
+    let downloaded = loop {
+        network(pairing, true).await;
+        tokio::select! {
+            result = download(library, pairing, remote, covers, &wanted) => break result,
+            () = network(pairing, false) => library.set_download_fetching(&wanted.source, None),
+        }
+    };
+    // Its album's cover is saved with it, or another song may fetch it.
+    let mut covers = covers.lock().unwrap_or_else(|e| e.into_inner());
+    covers.retain(|_, by| *by != wanted.source);
+    drop(covers);
+    (wanted, downloaded)
+}
+
 /// Downloads `wanted` into the download folder: where it went.
 async fn download(
     library: &Library,
     pairing: &Pairing,
     remote: &crate::art::Remote,
+    covers: &Covers,
     wanted: &Wanted,
 ) -> Result<PathBuf, String> {
     let track = TrackRef {
@@ -167,21 +212,22 @@ async fn download(
     // The album's art as its owner shows it (embedded or a folder image),
     // kept as the folder's image: whatever the copy was encoded as, and no
     // matter how big, never inside each file.
-    // Only the first song of an album fetches it.
+    // Only one song of an album fetches it (the same again if it was paused).
     let album = library.download_folder().join(&wanted.name);
-    let cover = match album.parent().is_some_and(downloads::has_image) {
-        true => None,
-        false => cover(library, pairing, remote, &wanted.source).await,
+    let first = album.parent().is_some_and(|dir| {
+        let mut covers = covers.lock().unwrap_or_else(|e| e.into_inner());
+        let by = covers.entry(dir.to_path_buf());
+        !downloads::has_image(dir) && *by.or_insert_with(|| wanted.source.clone()) == wanted.source
+    });
+    let cover = match first {
+        true => cover(library, pairing, remote, &wanted.source).await,
+        false => None,
     };
     let (source, told) = (wanted.source.clone(), library.clone());
-    let tell = move |share: f32| {
-        let percent = (share * 100.0) as u8;
-        let source = source.clone();
-        told.set_download_fetching(Some(Fetching { source, percent }));
-    };
+    let tell = move |share: f32| told.set_download_fetching(&source, Some((share * 100.0) as u8));
     tell(0.0);
     let fetched = files::fetch_whole(pairing, &copies, quality, &tags, wanted.length, tell).await;
-    library.set_download_fetching(None);
+    library.set_download_fetching(&wanted.source, None);
     let (fetched, encoded) = fetched?;
     let ext = match encoded {
         true => "opus".into(),
@@ -415,7 +461,7 @@ mod tests {
         let status = library.status();
         assert_eq!(status.downloads.waiting, 0);
         assert_eq!(status.downloads.error, None);
-        assert_eq!(status.downloads.fetching, None);
+        assert!(status.downloads.fetching.is_empty());
 
         library.query(set(false)).unwrap();
         until("deleted", || !copy.exists()).await;
@@ -555,6 +601,49 @@ mod tests {
             downloaded(&library).len() == 1
         })
         .await;
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn songs_download_three_at_a_time() {
+        let files: Vec<_> = (1..=5).map(|n| (format!("{n}.wav"), wav(15 + n))).collect();
+        let files: Vec<_> = files.iter().map(|(n, f)| (n.as_str(), f.clone())).collect();
+        let (library, pairing, dirs) = linked("together", &files).await;
+        let mut status = library.subscribe();
+        // Untagged: all five are one album, so one plan takes them all.
+        let album = "\u{1f}".to_string();
+        library
+            .query(LibraryQuery::SetDownloaded {
+                member: Downloadable::Album { album },
+                downloaded: true,
+            })
+            .unwrap();
+        let (mut most, mut paused) = (0, false);
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while downloaded(&library).len() < 5 {
+                let fetching = status.borrow_and_update().downloads.fetching.len();
+                most = most.max(fetching);
+                // A metered network pauses every one, and they carry on together.
+                if fetching == 3 && !paused {
+                    paused = true;
+                    pairing.set_metered(true);
+                    until("all paused", || {
+                        library.status().downloads.fetching.is_empty()
+                    })
+                    .await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    assert!(library.status().downloads.fetching.is_empty());
+                    pairing.set_metered(false);
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("all downloaded");
+        assert_eq!(most, 3);
+        assert!(paused);
         for dir in dirs {
             let _ = std::fs::remove_dir_all(dir);
         }

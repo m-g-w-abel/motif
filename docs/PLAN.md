@@ -1048,8 +1048,10 @@ encoded to Opus 256 (`transcode::Encode`, 8.9 MB out):
   12-song album took about 2.5 minutes to encode one song after another. Dev
   builds now optimise `engine` (`Cargo.toml`); release builds were never slow.
 - **The encoder itself** (libopus, already optimised) is about 2 s a song,
-  one core: the rest of the time per song. Downloading 3 at once (#313) uses
-  more cores.
+  one core: the rest of the time per song. Downloads now run 3 at once
+  (#313): each encoded on a core of its own, without waiting for the
+  one-track-at-a-time turn the playing tracks take, which also kept a
+  download from holding up a track started meanwhile.
 - **The wire** carries 8.9 MB a song encoded; ranges (copies as they are)
   keep four 64 KiB requests in flight, so 256 KiB a round trip: 25 MB/s at a
   10 ms Wi-Fi round trip, 2.5 MB/s at 100 ms (a sleeping phone radio or the

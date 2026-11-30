@@ -126,7 +126,8 @@ control isn't an add-on: it's the normal code path.
   are downloaded to Music/Motif at the download quality (Opus 256 by
   default, written as Ogg Opus with its tags), scanned in as the same track
   as the source (by audio hash) so they're never streamed, and deleted when
-  no member needs them. Interrupted downloads resume from the chunks on disk.
+  no member needs them. Three songs download at once (the owner encodes each
+  on its own core); interrupted downloads resume from the chunks on disk.
   Optionally (off by default) it also fills up to a size cap with the most
   played songs (synced play counts), swapping in new favourites as counts
   change; songs added by hand never count against the cap.

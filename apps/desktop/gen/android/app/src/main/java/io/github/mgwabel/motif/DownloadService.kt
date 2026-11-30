@@ -26,7 +26,7 @@ import androidx.core.content.ContextCompat
  */
 object Downloads {
   private var waiting = 0
-  /** The song coming now, in percent; -1 before its first bytes. */
+  /** The songs coming now together, in percent; -1 before their first bytes. */
   private var percent = -1
   private var paused = false
   /** The last attempt failed; the retry comes by itself, and the service stays up meanwhile. */

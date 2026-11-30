@@ -19,9 +19,9 @@ waiting: number,
  */
 auto_mb: number | null, 
 /**
- * The one downloading now.
+ * The ones downloading now (a few at once).
  */
-fetching: Fetching | null, 
+fetching: Array<Fetching>, 
 /**
  * Why the last one failed (the disk is full, its engine is unreachable).
  */
