@@ -31,6 +31,11 @@ quality: Qualities,
  */
 metered: boolean, 
 /**
+ * Whether downloads carry on over a metered network
+ * ([`PairingCommand::SetDownloadsOnMetered`]); off, they wait for Wi-Fi.
+ */
+downloads_on_metered: boolean, 
+/**
  * Whether downloads carry the owner's cover at its original size
  * ([`PairingCommand::SetFullSizeCovers`]); off, a smaller one.
  */

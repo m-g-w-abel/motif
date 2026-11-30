@@ -41,6 +41,7 @@ tracing-subscriber.workspace = true
 keyring = { version = "=3.6.3", default-features = false }
 serde_json.workspace = true
 tauri-plugin-barcode-scanner = "=2.5.3"
+android-jni.workspace = true
 
 [lints]
 workspace = true

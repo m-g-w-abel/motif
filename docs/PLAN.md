@@ -901,6 +901,19 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   flow control paces the encoder) and the stream's end; an encode that fails
   resets the stream, so it never reads as the end. These streams hold no
   range slot and no 8 s limit (a paused track holds one open).
+- **Copies and their sources:** a downloaded copy lists its source's engine in
+  `devices` whatever the two are hashed as (the Remove download warning
+  "only on this device" counts on it), and a scan gives copies hashed on
+  their own (older versions, or a source hashed after the download) their
+  source's current hash, which the copy then publishes. A copy whose file the
+  user deleted is dropped by the scan (its `tracks` and `downloads` rows),
+  not left marked missing: that row shadowed the linked engine's, and the
+  plan thought the song downloaded. A member still wanting it fetches it
+  again.
+  The download folder is the app's own, so with its directory there an empty
+  one is the user's deleting the downloads, not an unplugged drive (other
+  roots keep that rule, and so does the download folder once its directory is
+  gone); rows left in it that are missing with no download behind them go too.
 - **Reader:** off the LAN it asks for Opus first; `Original` falls back to
   ranges. The engine gets the track decoded already (`engine::Opened::Decoded`)
   and a seek asks again from there. A packet lost because the connection
@@ -957,6 +970,37 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   engine's, plays from here and is never streamed. `LibraryStatus.downloads`
   says how many wait and why the last failed ("the disk is full", "no linked
   engine has it").
+- **Background downloads** (#248, Android): while songs wait, `media.rs`
+  tells `DownloadService` (a `dataSync` foreground service, like
+  `PlaybackService`) how many wait and how far the one coming is, and the
+  notification shows it; the app keeps going with it swiped away and the
+  screen off. Swiping the app away destroys its activity, which made Tauri
+  exit the process (a static destructor aborts it, the `FORTIFY ... destroyed
+  mutex` lines in logcat) even with a foreground service up, and playback was
+  killed the same way. `keep_alive` in `lib.rs` now prevents that exit, so the
+  engine lives on with the service; Android still kills the process on a swipe
+  when no service runs. Tauri hears nothing of an activity made later, so
+  `MainActivity.onCreate` tells Rust (`Activities`, `listenActivity`) and
+  `activity_created` builds a new window (on its own thread). Checked on the
+  phone over adb: swipe with a download running keeps the process, the
+  service and the downloads going (also screen off), reopening draws the UI. The downloader waits for a network that isn't metered
+  (`NetState::metered`, from the `NetworkCallback` that already serves
+  stream quality) unless Settings → Library → Download on mobile data
+  (`NetState::downloads_on_metered`, off by default) is on: a download in
+  flight is dropped when the network turns metered (it keeps its chunks) and
+  carries on from them when Wi-Fi is back. A failed song (no engine
+  reachable) keeps the service and notification up ("waiting for a connection") until its retry: Android 12+ refuses to start it again from the background. Limits: Android
+  12+ refuses to start the service from the background, so downloads that
+  begin there (a playlist edit synced in) run unprotected until the app is
+  next opened; Android 15 ends a `dataSync` service after about 6 hours a day: `DownloadService.onTimeout` stops it (or the app would crash), and the refused restart waits for the app to be opened.
+  The notification is updated over JNI (`crates/android-jni`, the one place
+  `unsafe` is allowed: the user chose it over polling a file): wry's plugin
+  calls (`run_mobile_plugin`) are dropped once the activity is gone and their
+  caller waits forever, which froze the notification after a swipe-away.
+  The playback notification (`Media.show`), `setVolume` and the Keystore
+  secrets (the scrobbler reads them) go that way too. Plugin calls remain
+  only for the one-time `listen*` and `model` setup, made while the activity exists.
+
 - **Measured** (`slow_link_buffering`, as for #243 above, one run, debug
   build, desktop):
 

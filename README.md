@@ -133,6 +133,9 @@ control isn't an add-on: it's the normal code path.
   Download / Remove download sits in the menus and select mode of songs,
   albums, artists and playlists; downloaded copies and members are marked,
   and the Downloaded view lists each member with how much of it is here.
+  On Android downloads keep going with the app closed (a progress
+  notification, a foreground service) and wait for Wi-Fi unless you allow
+  mobile data.
 - Away from home, the app controls a linked engine over the same link: it
   tries the LAN first, then tunnels the same WebSocket protocol over an
   iroh stream through a loopback proxy, with the same token and scopes

@@ -1127,12 +1127,15 @@ const TRACK_COLUMNS: &str = concat!(
     rating!(),
     ", ",
     // The engines holding the audio ([`LibraryTrack::devices`]), this one
-    // under its own key: the row's, and those of rows with its audio hash.
+    // under its own key: the row's, those of rows with its audio hash, and a
+    // downloaded copy's source (whatever the two are hashed as).
     "(SELECT group_concat(d, ' ') FROM (
          SELECT CASE device WHEN '' THEN (SELECT value FROM settings WHERE key = 'device') ELSE device END AS d
          FROM tracks t WHERE t.id = tracks.id
          UNION SELECT CASE device WHEN '' THEN (SELECT value FROM settings WHERE key = 'device') ELSE device END
-         FROM tracks t WHERE t.audio_hash = nullif(tracks.audio_hash, '')))"
+         FROM tracks t WHERE t.audio_hash = nullif(tracks.audio_hash, '')
+         UNION SELECT s.device FROM tracks s JOIN downloads ON downloads.source = s.path
+         WHERE downloads.path = tracks.path AND s.missing = 0))"
 );
 
 #[cfg(not(windows))]

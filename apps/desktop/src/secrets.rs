@@ -1,26 +1,17 @@
-//! Android has no OS keyring for `keyring`, so this makes `SecretsPlugin.kt`
+//! Android has no OS keyring for `keyring`, so this makes `Secrets.kt`
 //! its store: secrets encrypted with a key held in the Android Keystore.
 //! [`integrations::settings::Secrets`] then uses it as on the desktop.
 
 use keyring::credential::{Credential, CredentialApi, CredentialBuilderApi};
-use tauri::{
-    Runtime,
-    plugin::{PluginHandle, TauriPlugin},
-};
 
-pub fn init<R: Runtime>() -> TauriPlugin<R> {
-    tauri::plugin::Builder::new("secrets")
-        .setup(|_app, api| {
-            let kotlin = api.register_android_plugin("io.github.mgwabel.motif", "SecretsPlugin")?;
-            keyring::set_default_credential_builder(Box::new(Keystore(kotlin)));
-            Ok(())
-        })
-        .build()
+/// Makes the Android Keystore the default store.
+pub fn init() {
+    keyring::set_default_credential_builder(Box::new(Keystore));
 }
 
-struct Keystore<R: Runtime>(PluginHandle<R>);
+struct Keystore;
 
-impl<R: Runtime> CredentialBuilderApi for Keystore<R> {
+impl CredentialBuilderApi for Keystore {
     fn build(
         &self,
         _target: Option<&str>,
@@ -28,7 +19,6 @@ impl<R: Runtime> CredentialBuilderApi for Keystore<R> {
         user: &str,
     ) -> keyring::Result<Box<Credential>> {
         Ok(Box::new(Secret {
-            kotlin: self.0.clone(),
             key: format!("{service}/{user}"),
         }))
     }
@@ -38,36 +28,31 @@ impl<R: Runtime> CredentialBuilderApi for Keystore<R> {
     }
 }
 
-struct Secret<R: Runtime> {
-    kotlin: PluginHandle<R>,
+/// Not plugin calls: those hang once the activity is gone (a swiped-away app, still scrobbling).
+struct Secret {
     key: String,
 }
 
-impl<R: Runtime> Secret<R> {
-    fn run(&self, command: &str, value: Option<&str>) -> keyring::Result<serde_json::Value> {
-        let args = serde_json::json!({ "key": self.key, "value": value });
-        self.kotlin
-            .run_mobile_plugin(command, args)
-            .map_err(|err| keyring::Error::PlatformFailure(err.into()))
-    }
+fn failed(err: android_jni::Error) -> keyring::Error {
+    keyring::Error::PlatformFailure(err.into())
 }
 
-impl<R: Runtime> CredentialApi for Secret<R> {
+impl CredentialApi for Secret {
     fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
         let secret = std::str::from_utf8(secret)
             .map_err(|_| keyring::Error::BadEncoding(secret.to_vec()))?;
-        self.run("set", Some(secret)).map(drop)
+        android_jni::set_secret(&self.key, Some(secret)).map_err(failed)
     }
 
     fn get_secret(&self) -> keyring::Result<Vec<u8>> {
-        match self.run("get", None)?["value"].as_str() {
+        match android_jni::secret(&self.key).map_err(failed)? {
             Some(secret) => Ok(secret.into()),
             None => Err(keyring::Error::NoEntry),
         }
     }
 
     fn delete_credential(&self) -> keyring::Result<()> {
-        self.run("set", None).map(drop)
+        android_jni::set_secret(&self.key, None).map_err(failed)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

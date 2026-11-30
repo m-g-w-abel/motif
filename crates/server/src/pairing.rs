@@ -77,6 +77,9 @@ struct Saved {
     own_relay: Option<String>,
     #[serde(default)]
     quality: Qualities,
+    /// [`NetState::downloads_on_metered`].
+    #[serde(default)]
+    downloads_on_metered: bool,
     /// [`NetState::full_size_covers`].
     #[serde(default)]
     full_size_covers: bool,
@@ -99,6 +102,7 @@ impl Default for Saved {
             internet: true,
             own_relay: None,
             quality: Qualities::default(),
+            downloads_on_metered: false,
             full_size_covers: false,
             to_tell: HashMap::new(),
         }
@@ -826,6 +830,9 @@ impl Pairing {
                     QualityFor::Download => &mut qualities.download,
                 } = quality;
             }
+            PairingCommand::SetDownloadsOnMetered { allowed } => {
+                inner.saved.downloads_on_metered = allowed;
+            }
             PairingCommand::SetFullSizeCovers { allowed } => {
                 inner.saved.full_size_covers = allowed;
             }
@@ -955,6 +962,7 @@ impl Pairing {
                 own_relay: inner.saved.own_relay.clone(),
                 quality: inner.saved.quality,
                 metered: inner.metered,
+                downloads_on_metered: inner.saved.downloads_on_metered,
                 full_size_covers: inner.saved.full_size_covers,
                 links: inner
                     .saved

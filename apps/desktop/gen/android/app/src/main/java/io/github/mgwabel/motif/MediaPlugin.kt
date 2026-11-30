@@ -46,6 +46,7 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
   override fun onResume(activity: AppCompatActivity) {
     Background.visible(true)
     Playback.sync(activity.applicationContext)
+    Downloads.resume(activity.applicationContext)
   }
 
   override fun onStop(activity: AppCompatActivity) = Background.visible(false)
@@ -86,25 +87,39 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
+  /** Where "a new activity was created" goes (`Activities`). */
+  @Command
+  fun listenActivity(invoke: Invoke) {
+    Activities.channel = invoke.parseArgs(ListenArgs::class.java).channel
+    invoke.resolve()
+  }
+
   /** Where whether the network is metered goes, as `{ metered }` (now, then on each change). */
   @Command
   fun listenNetwork(invoke: Invoke) {
     Metered.listen(activity.applicationContext, invoke.parseArgs(ListenArgs::class.java).channel)
     invoke.resolve()
   }
+}
+
+/**
+ * The media session's updates and the volume, called over JNI from `apps/desktop/src/media.rs`
+ * (`crates/android-jni`): plugin commands hang with no activity (a swiped-away app).
+ */
+object Media {
+  private val main = Handler(Looper.getMainLooper())
 
   /** Sets the media volume step, without showing the system volume panel. */
-  @Command
-  fun setVolume(invoke: Invoke) {
-    val index = invoke.parseArgs(VolumeArgs::class.java).index
-    Volume.audio(activity.applicationContext).setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
-    invoke.resolve()
+  @JvmStatic
+  fun setVolume(context: Context, index: Int) {
+    Volume.audio(context).setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
   }
 
-  @Command
-  fun show(invoke: Invoke) {
-    val update = invoke.getArgs()
-    val context = activity.applicationContext
+  /** Shows an `integrations::media_controls::Update`, given as JSON. Called from any thread. */
+  @JvmStatic
+  fun show(context: Context, json: String) {
+    val update = org.json.JSONObject(json)
+    val app = context.applicationContext
     if (update.getString("type") == "metadata") {
       // Decoded here, off the main thread.
       val art = update.optStringOrNull("cover")
@@ -114,13 +129,12 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
       val artist = update.optStringOrNull("artist")
       val album = update.optStringOrNull("album")
       val duration = if (update.isNull("duration_ms")) -1L else update.getLong("duration_ms")
-      main.post { Playback.showTrack(context, title, artist, album, duration, art) }
+      main.post { Playback.showTrack(app, title, artist, album, duration, art) }
     } else {
       val status = update.getString("status")
       val position = update.getLong("position_ms")
-      main.post { Playback.showStatus(context, status, position) }
+      main.post { Playback.showStatus(app, status, position) }
     }
-    invoke.resolve()
   }
 
   private fun org.json.JSONObject.optStringOrNull(key: String): String? =
@@ -232,8 +246,8 @@ object Focus {
 
 /**
  * Whether the library should hold its background work (hashing, thumbnails):
- * while the app is out of sight and [PlaybackService] isn't keeping it in the
- * foreground, Android kills it for using the CPU. The Rust side is `apps/desktop/src/media.rs`.
+ * while the app is out of sight and neither [PlaybackService] nor [DownloadService] is keeping it
+ * in the foreground, Android kills it for using the CPU. The Rust side is `apps/desktop/src/media.rs`.
  */
 object Background {
   private var channel: Channel? = null
@@ -251,12 +265,25 @@ object Background {
     report()
   }
 
-  /** Call when [visible] or [Playback.running] changes. */
+  /** Call when [visible], [Playback.running] or [Downloads.running] changes. */
   @Synchronized fun report() {
-    val held = !visible && !Playback.running
+    val held = !visible && !Playback.running && !Downloads.running
     val channel = channel ?: return
     if (held == sent) return
     sent = held
     channel.send(JSObject().put("held", held))
+  }
+}
+
+/**
+ * A new [MainActivity] while the process lives on (the app was swiped away with a service
+ * running): Tauri hears nothing of it, so the Rust side (`apps/desktop/src/lib.rs`) makes its
+ * window when told. Not told the first time, which Tauri sets up itself.
+ */
+object Activities {
+  @Volatile var channel: Channel? = null
+
+  fun created() {
+    channel?.send(JSObject())
   }
 }
