@@ -809,6 +809,22 @@ mod tests {
     }
 
     #[test]
+    fn a_cover_becomes_the_folders_image_unless_it_has_one() {
+        let dir = std::env::temp_dir().join(format!("motif-putcover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("01 Key.opus");
+        put_cover(&song, b"\x89PNG first").unwrap();
+        // Safe to repeat, and another album track brings nothing new.
+        put_cover(&song, b"\xff\xd8 second").unwrap();
+        let kept = std::fs::read(dir.join("cover.png")).unwrap();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(kept, b"\x89PNG first");
+        assert_eq!(files, 1);
+    }
+
+    #[test]
     fn adding_an_album_downloads_its_tracks_and_removing_it_deletes_them() {
         let (library, dir) = library("album");
         let a1 = remote(&library, 1, "One", "Alpha", "h1");

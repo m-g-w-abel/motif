@@ -976,6 +976,14 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   range still costs it there; over QUIC a reset stream stops sending.
   `scripts/linked.mjs` now kills A mid-track and B plays the current and
   next tracks to their ends.
+- **Covers (#303):** a download keeps its album's cover as the folder's
+  `cover.jpg`/`cover.png` (written once, never over an image already there),
+  not inside each file: Opus copies carry no picture, and a 6 MB original in
+  24 files would be 190 MB. The size is 500 px, or the owner's original with
+  "Full-size covers in downloads" (`Ask::Art { full }` on the art stream, not
+  stored in the art route's cache, which keeps the 1024 px copy); if the
+  original can't be fetched the 500 px one is kept. An album with only hidden
+  linked-engine copies shows their art (`ALBUM_ART`).
 - Not done: an Opus download stopped part way starts again (ranges carry
   on); the phone's seek time against master isn't measured yet; UI (#247),
   auto-fill (#246), Android background downloads (#248).

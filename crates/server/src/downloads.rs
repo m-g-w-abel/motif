@@ -15,8 +15,7 @@ use protocol::{Fetching, Quality, TrackKeys, TrackRef};
 
 use crate::{Pairing, files};
 
-/// The biggest cover embedded in an encoded copy, unless the setting wants
-/// them whole.
+/// The biggest cover kept with a download, unless the setting wants it whole.
 const COVER_SIZE: u32 = 500;
 
 /// How long a failed download waits to be tried again.
@@ -127,13 +126,11 @@ async fn download(
         Some(_) => pairing.download_quality(),
         None => Quality::Original,
     };
-    let mut tags = library.download_tags(&wanted.source);
+    let tags = library.download_tags(&wanted.source);
     // The album's art as its owner shows it (embedded or a folder image),
-    // so the copy has it whatever it was encoded as; without it, no cover.
+    // kept as the folder's image: whatever the copy was encoded as, and no
+    // matter how big, never inside each file.
     let cover = cover(library, pairing, remote, &wanted.source).await;
-    if let Some(cover) = &cover {
-        tags.push(transcode::picture_tag(&cover.0, cover.1));
-    }
     let (source, told) = (wanted.source.clone(), library.clone());
     let tell = move |share: f32| {
         let percent = (share * 100.0) as u8;
@@ -166,7 +163,7 @@ async fn download(
             }
             false => store.release(&fetched),
         }
-        if let (false, Some((image, _))) = (encoded, &cover)
+        if let Some(image) = &cover
             && let Err(err) = library::downloads::put_cover(&to, image)
         {
             tracing::debug!(%err, "can't save the cover");
@@ -180,14 +177,14 @@ async fn download(
     .map_err(|e| e.to_string())?
 }
 
-/// The cover of the catalog row `source` at a size fit to embed, with its
-/// media type: fetched from its owner if not here yet.
+/// The cover of the catalog row `source`: fetched from its owner if not here
+/// yet, at most [`COVER_SIZE`] unless the setting wants the original.
 async fn cover(
     library: &Library,
     pairing: &Pairing,
     remote: &crate::art::Remote,
     source: &str,
-) -> Option<(Vec<u8>, &'static str)> {
+) -> Option<Vec<u8>> {
     let Some(key) = library.download_art(source) else {
         tracing::warn!(
             source,
@@ -215,13 +212,7 @@ async fn cover(
         });
         image = small.await.ok()?.ok().map(|(bytes, _)| bytes);
     }
-    let image = image?;
-    let mime = if image.starts_with(b"\x89PNG") {
-        "image/png"
-    } else {
-        "image/jpeg"
-    };
-    Some((image, mime))
+    image
 }
 
 /// `name.ext`, or `name (2).ext` and so on if that is taken.
