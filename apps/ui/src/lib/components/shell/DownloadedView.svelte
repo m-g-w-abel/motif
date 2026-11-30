@@ -57,6 +57,7 @@
 
   const status = $derived(downloads.status);
   const canChange = $derived(engine.can('library'));
+  const rate = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB/s`;
 </script>
 
 <div class="downloaded">
@@ -65,6 +66,8 @@
       {#if status.error}<span class="error">Last download failed: {status.error}</span>
       {:else if status.waiting}Downloading · {status.waiting} {status.waiting === 1 ? 'song' : 'songs'} to go
       {:else if downloads.members.length}Everything here is downloaded.{/if}
+      <!-- Changes every second while songs move: not read out each time. -->
+      {#if status.received || status.sent}<span class="speed" aria-live="off">{rate(status.received)} ↓ · {rate(status.sent)} ↑</span>{/if}
       {#if status.folder}<span class="folder">Saved in <span class="selectable">{status.folder}</span></span>{/if}
     </p>
   {/if}
@@ -119,6 +122,10 @@
 
   .folder {
     font-size: 0.88em;
+  }
+
+  .speed {
+    font-variant-numeric: tabular-nums;
   }
 
   .members {

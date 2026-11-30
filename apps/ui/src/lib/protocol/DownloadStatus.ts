@@ -25,4 +25,9 @@ fetching: Array<Fetching>,
 /**
  * Why the last one failed (the disk is full, its engine is unreachable).
  */
-error: string | null, };
+error: string | null, 
+/**
+ * Bytes per second of songs coming in from linked engines and going
+ * out to them, over the last second; 0 while nothing moves.
+ */
+received: number, sent: number, };

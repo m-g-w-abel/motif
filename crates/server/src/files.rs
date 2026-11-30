@@ -35,6 +35,7 @@ use std::{
 use engine::{ByteSource, Opened, Source, StreamState, audio::decoder::Decoder};
 use library::{
     Library,
+    downloads::Transfers,
     transcode::{self, Encode},
 };
 use net::{Alpn, Connection, Net, RecvStream, SendStream};
@@ -120,6 +121,7 @@ pub(crate) async fn serve(
     conn: Connection,
     linked: net::Linked,
     pace: Option<Pace>,
+    transfers: Arc<Transfers>,
 ) {
     let peer = net::key(&conn);
     let slots = Arc::new(tokio::sync::Semaphore::new(SERVING));
@@ -133,6 +135,7 @@ pub(crate) async fn serve(
             return;
         };
         let (library, free, pace) = (library.clone(), free.clone(), pace.clone());
+        let transfers = transfers.clone();
         let allowed = linked(&peer);
         tokio::spawn(async move {
             let mut recv = recv;
@@ -145,7 +148,7 @@ pub(crate) async fn serve(
                             .unwrap_or_else(|e| e.into_inner())
                             .push(range.offset);
                     }
-                    let answered = answer(&library, allowed, range, send, pace, &free);
+                    let answered = answer(&library, allowed, range, send, pace, &free, &transfers);
                     tokio::time::timeout(STALL, answered)
                         .await
                         .unwrap_or_else(|_| Err("range not taken in time".into()))
@@ -153,7 +156,7 @@ pub(crate) async fn serve(
                 // Lasts as long as the track plays: it holds no slot.
                 Ok(Ok(Ask::Opus(opus))) => {
                     drop(slot);
-                    encode(library, allowed, opus, send).await
+                    encode(library, allowed, opus, send, transfers).await
                 }
                 Ok(Err(err)) => Err(err),
                 Err(_) => Err("nothing asked in time".into()),
@@ -172,6 +175,7 @@ async fn answer(
     mut send: SendStream,
     pace: Option<Pace>,
     free: &tokio::sync::Mutex<tokio::time::Instant>,
+    transfers: &Transfers,
 ) -> Result<(), String> {
     if !allowed {
         write(&mut send, &Err::<u64, _>("not linked")).await?;
@@ -208,6 +212,7 @@ async fn answer(
     }
     write(&mut send, &Ok::<_, String>(size)).await?;
     send.write_all(&bytes).await.map_err(|e| e.to_string())?;
+    transfers.sent(bytes.len());
     send.finish().map_err(|e| e.to_string())
 }
 
@@ -221,6 +226,7 @@ async fn encode(
     allowed: bool,
     opus: Opus,
     mut send: SendStream,
+    transfers: Arc<Transfers>,
 ) -> Result<(), String> {
     let runtime = Handle::current();
     tokio::task::spawn_blocking(move || {
@@ -273,6 +279,7 @@ async fn encode(
             runtime
                 .block_on(send.write_all(&batch))
                 .map_err(|e| e.to_string())?;
+            transfers.sent(batch.len());
             if ended {
                 return send.finish().map_err(|e| e.to_string());
             }
@@ -587,6 +594,8 @@ struct Stored {
     /// faster than real time is a burst of work for it (it may be a phone).
     /// Downloads keep their own count (`downloads::AT_ONCE`).
     encoding: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    /// Bytes of songs moved to and from linked engines (#310).
+    transfers: Arc<Transfers>,
 }
 
 impl Store {
@@ -597,7 +606,12 @@ impl Store {
             live: Mutex::default(),
             encoded: Mutex::default(),
             encoding: Mutex::default(),
+            transfers: Arc::default(),
         }))
+    }
+
+    pub(crate) fn transfers(&self) -> Arc<Transfers> {
+        self.0.transfers.clone()
     }
 
     fn encoded(&self) -> std::sync::MutexGuard<'_, HashMap<(String, i64), Weak<Packets>>> {
@@ -694,6 +708,8 @@ impl Store {
     /// `first`: the one being fetched already, else one fetched to its file
     /// here, carrying on from what that holds.
     fn adopt(&self, link: Arc<Link>, len: u64, first: &[u8]) -> io::Result<Arc<Remote>> {
+        // Fetched to open the track, kept or not.
+        self.0.transfers.received(first.len());
         let key = (link.key.clone(), link.id);
         let mut open = self.lock();
         if let Some(remote) = open.get(&key).and_then(Weak::upgrade)
@@ -989,7 +1005,10 @@ impl Remote {
             Ok((_, bytes)) if bytes.len() != size => {
                 Err("the linked engine sent a short range".into())
             }
-            Ok((_, bytes)) => self.write(i, &bytes),
+            Ok((_, bytes)) => {
+                self.link.store.0.transfers.received(bytes.len());
+                self.write(i, &bytes)
+            }
             Err(err) => Err(err),
         };
         match stored {
@@ -1334,6 +1353,7 @@ impl Packets {
     }
 
     fn store(&self, frames: u16, data: &[u8]) -> Result<(), String> {
+        self.link.store.0.transfers.received(data.len());
         let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
         let at = file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         file.write_all(data).map_err(|err| match err.kind() {
@@ -1660,7 +1680,13 @@ pub(crate) mod tests {
         tokio::spawn(async move {
             while let Some((alpn, conn)) = serving.accept().await {
                 assert_eq!(alpn, Alpn::Files);
-                tokio::spawn(serve(library.clone(), conn, linked.clone(), pace.clone()));
+                tokio::spawn(serve(
+                    library.clone(),
+                    conn,
+                    linked.clone(),
+                    pace.clone(),
+                    Arc::default(),
+                ));
             }
         });
         (owner, reader)
@@ -1824,6 +1850,36 @@ pub(crate) mod tests {
         })
         .await;
         assert!(all.unwrap() == file, "read differs from the file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fetched_track_counts_its_bytes_where_it_comes_and_goes() {
+        let file = wav(1);
+        let len = file.len() as u64;
+        let (library, dir) = library("counted", &[("1.wav", file)]).await;
+        let id = id_of(&library, "1.wav");
+        let (owner, reader) = (endpoint(1).await, endpoint(2).await);
+        let sent = Arc::new(Transfers::default());
+        let (serving, counting, served) = (owner.clone(), sent.clone(), library.clone());
+        tokio::spawn(async move {
+            while let Some((_, conn)) = serving.accept().await {
+                let linked: net::Linked = Arc::new(|_| true);
+                tokio::spawn(serve(served.clone(), conn, linked, None, counting.clone()));
+            }
+        });
+        let store = test_store();
+        let read = open_in(&store, &owner, locate_at(&owner, &reader), id)
+            .await
+            .unwrap();
+        whole(&read.remote).await;
+        let rates = |transfers: &Transfers| {
+            library.publish_rates(transfers, Duration::from_secs(1));
+            let d = library.status().downloads;
+            (d.received, d.sent)
+        };
+        assert_eq!(rates(&store.transfers()), (len, 0));
+        assert_eq!(rates(&sent), (0, len));
         let _ = std::fs::remove_dir_all(dir);
     }
 
