@@ -1052,6 +1052,12 @@ encoded to Opus 256 (`transcode::Encode`, 8.9 MB out):
   (#313): each encoded on a core of its own, without waiting for the
   one-track-at-a-time turn the playing tracks take, which also kept a
   download from holding up a track started meanwhile.
+- **On the phone** (2026-11-30, dev desktop with `engine` optimised, home
+  Wi-Fi): a 9-song FLAC album (32 min) downloaded as Opus 256 in about 8 s,
+  three songs landing together, twice. One at a time its encoding alone
+  would take about 20 s. About 61 MB in 8 s (7.7 MB/s): the link was
+  direct; the relay is rate-limited. The notification counted the songs
+  down and two rings filled at once.
 - **The wire** carries 8.9 MB a song encoded; ranges (copies as they are)
   keep four 64 KiB requests in flight, so 256 KiB a round trip: 25 MB/s at a
   10 ms Wi-Fi round trip, 2.5 MB/s at 100 ms (a sleeping phone radio or the
