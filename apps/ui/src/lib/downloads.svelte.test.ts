@@ -129,7 +129,7 @@ describe('downloads', () => {
     (e as unknown as { query: unknown }).query = vi.fn(async (q: LibraryQuery) =>
       q.type === 'album_tracks' ? { type: 'tracks', total: 3, offset: 0, tracks: rows } : q.type === 'downloaded' ? { type: 'downloaded', members: [album] } : { type: 'done' },
     );
-    e.library!.downloads.fetching = { source: 'remote:k:1', percent: 40 };
+    e.library!.downloads.fetching = [{ source: 'remote:k:1', percent: 40 }];
     const downloads = new Downloads(e);
     downloads.sync();
     await vi.waitFor(() => expect(downloads.song(remote(3, 'h3'))).toEqual({ kind: 'downloading', share: 0 }));
@@ -140,7 +140,7 @@ describe('downloads', () => {
     expect(downloads.song(remote(9, 'h9'))).toBeNull();
   });
 
-  it("moves each song's ring only forward, and only the song downloading now fills", async () => {
+  it("moves each song's ring only forward, and only the songs downloading now fill", async () => {
     const { e } = engine([album]);
     const remote = (id: number) => ({ source: 'local', id: `remote:k:${id}`, keys: { audio_hash: `h${id}` } }) as unknown as TrackRef;
     const rows = [1, 2].map((id) => ({ track: remote(id), devices: ['desk'] }));
@@ -150,14 +150,15 @@ describe('downloads', () => {
     const downloads = new Downloads(e);
     downloads.sync();
     await vi.waitFor(() => expect(downloads.song(remote(1))).toEqual({ kind: 'downloading', share: 0 }));
-    const fetching = (source: string, percent: number) => (e.library!.downloads.fetching = { source, percent });
-    fetching('remote:k:1', 99);
+    const fetching = (...now: [string, number][]) => (e.library!.downloads.fetching = now.map(([source, percent]) => ({ source, percent })));
+    fetching(['remote:k:1', 99]);
     expect(downloads.song(remote(1))).toEqual({ kind: 'downloading', share: 0.99 });
     expect(downloads.song(remote(2))).toEqual({ kind: 'downloading', share: 0 });
+    // A few at once: each fills.
+    fetching(['remote:k:1', 99], ['remote:k:2', 10]);
+    expect(downloads.song(remote(2))).toEqual({ kind: 'downloading', share: 0.1 });
     // Saved, not scanned in yet: it holds rather than going back.
-    e.library!.downloads.fetching = null;
-    expect(downloads.song(remote(1))).toEqual({ kind: 'downloading', share: 0.99 });
-    fetching('remote:k:2', 30);
+    fetching(['remote:k:2', 30]);
     expect(downloads.song(remote(1))).toEqual({ kind: 'downloading', share: 0.99 });
     expect(downloads.song(remote(2))).toEqual({ kind: 'downloading', share: 0.3 });
   });

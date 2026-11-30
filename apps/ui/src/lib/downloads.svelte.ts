@@ -106,9 +106,9 @@ export class Downloads {
    * (the linked engine's row too, as a playlist lists), null when no member takes it in.
    */
   song(track: TrackRef): { kind: 'downloading'; share: number } | { kind: 'here' } | null {
-    const fetching = this.status?.fetching;
+    const fetching = this.status?.fetching?.find((f) => f.source === track.id);
     const shown = this.#shown.get(track.id) ?? 0;
-    if (fetching?.source === track.id) {
+    if (fetching) {
       const share = Math.max(shown, fetching.percent / 100);
       this.#shown.set(track.id, share);
       return { kind: 'downloading', share };

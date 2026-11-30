@@ -5,6 +5,8 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 6: Sync
 
+- **Faster downloads**: three songs download at once, each with its own
+  progress ring.
 - **Downloads in the background on Android**: downloads carry on with the
   app closed and the screen off, with a progress notification. They wait for
   Wi-Fi (a metered network pauses them, Wi-Fi resumes them) unless you turn

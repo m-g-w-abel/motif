@@ -410,7 +410,8 @@ async fn dial(
         let locate = locate(pairing.clone(), key.clone());
         let from = (pairing.linked_name(&key).unwrap_or_default(), tell.clone());
         let store = pairing.store();
-        let connected = connect(&store, &net, (&key, &addr), id, locate, &quality, from);
+        let want = (&quality as _, download.is_some());
+        let connected = connect(&store, &net, (&key, &addr), id, locate, want, from);
         match tokio::time::timeout(DIAL, connected).await {
             Ok(Ok(opened)) => return Ok(opened),
             Ok(Err(err)) => reasons.push(err),
@@ -503,14 +504,16 @@ fn locate(pairing: Pairing, key: String) -> Locate {
 
 /// Opens track `id` on the linked engine `key` at the `quality` wanted over
 /// the connection: Opus if the owner encodes it, else its first range and
-/// size. Tells how it comes as `from` (its name, and where to tell).
+/// size, wanted for a `download` or not, which doesn't wait for playing's
+/// turn to encode ([`Store::encoder`]). Tells how it comes as `from` (its
+/// name, and where to tell).
 async fn connect(
     store: &Store,
     net: &Net,
     (key, addr): (&str, &net::PeerAddr),
     id: i64,
     locate: Locate,
-    quality: &(dyn Fn(&Connection) -> Quality + Sync),
+    (quality, download): (&(dyn Fn(&Connection) -> Quality + Sync), bool),
     (from, tell): (String, watch::Sender<Option<StreamState>>),
 ) -> Result<Dialled, String> {
     let conn = net.connect(key, addr, Alpn::Files).await?;
@@ -537,7 +540,8 @@ async fn connect(
     link.follow(&conn);
     if let Some(started) = started {
         let link = Arc::new(link);
-        let packets = Packets::fetch(link.clone(), started).map_err(|e| e.to_string())?;
+        let packets = Packets::fetch(link.clone(), started, !download);
+        let packets = packets.map_err(|e| e.to_string())?;
         return Ok(Dialled::Opus(link, quality, packets));
     }
     let (len, first) = fetch(&conn, id, 0, CHUNK as u32).await?;
@@ -579,8 +583,9 @@ struct Stored {
     live: Mutex<std::collections::HashSet<PathBuf>>,
     /// Tracks encoded live from their start, by track, shared like `open`.
     encoded: Mutex<HashMap<(String, i64), Weak<Packets>>>,
-    /// By engine: one track encoded for this one at a time, as encoding
+    /// By engine: one track encoded for playing here at a time, as encoding
     /// faster than real time is a burst of work for it (it may be a phone).
+    /// Downloads keep their own count (`downloads::AT_ONCE`).
     encoding: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
 }
 
@@ -1251,8 +1256,9 @@ struct Packet {
 }
 
 impl Packets {
-    /// Takes the packets of `started` into a new file of `store`.
-    fn fetch(link: Arc<Link>, started: Started) -> io::Result<Arc<Self>> {
+    /// Takes the packets of `started` into a new file of `store`, from its
+    /// start after the other tracks for playing if it waits its `turn`.
+    fn fetch(link: Arc<Link>, started: Started, turn: bool) -> io::Result<Arc<Self>> {
         static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = MADE.fetch_add(1, Ordering::Relaxed);
         let store = &link.store;
@@ -1292,7 +1298,7 @@ impl Packets {
                 .insert((link.key.clone(), link.id), held.clone());
         }
         // A seek's packets come at once: the track is the one playing.
-        let turn = from.is_zero().then(|| store.encoder(&link.key));
+        let turn = (turn && from.is_zero()).then(|| store.encoder(&link.key));
         link.runtime.spawn(async move {
             let _turn = match turn {
                 Some(turn) => Some(turn.acquire_owned().await),
@@ -1442,7 +1448,7 @@ impl Live {
         let started = link.runtime.block_on(link.retry(asked));
         match started.map_err(io::Error::other)? {
             Some(started) => {
-                let packets = Packets::fetch(link.clone(), started)?;
+                let packets = Packets::fetch(link.clone(), started, true)?;
                 Self::new(link, quality, packets)
             }
             // Bytes of another file would follow on from this one's.
@@ -1773,7 +1779,7 @@ pub(crate) mod tests {
             (&owner.key(), &at),
             id,
             locate,
-            &|_| quality,
+            (&|_| quality, false),
             from,
         )
         .await
@@ -2467,6 +2473,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_is_encoded_without_waiting_for_the_track_playing() {
+        let long = || tone("flac", &["-af", "apad=pad_dur=20"]);
+        let files = [("1.flac", long()), ("2.flac", long())];
+        let (library, dir) = library("download-turn", &files).await;
+        let (first, then) = (id_of(&library, "1.flac"), id_of(&library, "2.flac"));
+        let (owner, reader) = pair(library, None).await;
+        let store = test_store();
+        let (_current, current) = encoded(&store, &owner, &reader, first).await;
+        let (net, at) = (reader.clone(), loopback(&owner));
+        let locate: Locate = Arc::new(move || Ok((net.clone(), at.clone())));
+        let (key, addr) = (owner.key(), loopback(&owner));
+        let want: (&(dyn Fn(&Connection) -> Quality + Sync), _) = (&|_| Quality::Opus256, true);
+        let from = ("Owner".into(), watch::channel(None).0);
+        let downloading = connect(&store, &reader, (&key, &addr), then, locate, want, from);
+        let Ok(Dialled::Opus(_, _, download)) = downloading.await else {
+            panic!("not encoded");
+        };
+        let started = download.clone();
+        until("the download encoded", move || started.got().started).await;
+        assert!(current.got().end.is_none(), "waited for the one playing");
+        let _ = std::fs::remove_dir_all(&store.0.dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_track_streamed_off_the_lan_downloads_without_being_fetched_again() {
         let (library, dir) = library("reuse", &[("a.flac", tone("flac", &[]))]).await;
         let id = ids(&library)[0];
@@ -2688,7 +2719,7 @@ pub(crate) mod tests {
                         (&key, &addr),
                         id,
                         locate,
-                        &|_| Quality::Original,
+                        (&|_| Quality::Original, false),
                         ("Owner".into(), watch::channel(None).0),
                     ));
                     let Ok(Dialled::Original(remote)) = connected else {
