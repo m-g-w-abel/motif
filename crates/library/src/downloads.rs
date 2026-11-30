@@ -588,10 +588,15 @@ impl Library {
         // up to the download folder.
         let mut dir = path.parent();
         while let Some(d) = dir.filter(|d| d.starts_with(&top) && *d != top) {
-            let left: Vec<_> = std::fs::read_dir(d)?
-                .flatten()
-                .map(|f| f.file_name())
-                .collect();
+            // Deleted by hand already: its parents may still be left empty.
+            let entries = match std::fs::read_dir(d) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    dir = d.parent();
+                    continue;
+                }
+                entries => entries?,
+            };
+            let left: Vec<_> = entries.flatten().map(|f| f.file_name()).collect();
             if let [only] = &left[..]
                 && (only == "cover.jpg" || only == "cover.png")
             {
@@ -798,6 +803,21 @@ mod tests {
         assert!(saved.iter().all(|p| !p.exists()));
         // Its folders went with it.
         assert!(!library.download_folder().join("Band").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_download_whose_folder_was_deleted_by_hand_is_forgotten() {
+        let (library, dir) = library("gone");
+        remote(&library, 1, "One", "Alpha", "h1");
+        library.set_downloaded(&album("Alpha"), true).unwrap();
+        let saved = download(&library);
+        std::fs::remove_dir_all(library.download_folder().join("Band")).unwrap();
+
+        library.set_downloaded(&album("Alpha"), false).unwrap();
+        assert_eq!(removed(&library), saved);
+        // Forgotten, so not planned for removal again.
+        assert!(removed(&library).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
