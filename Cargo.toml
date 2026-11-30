@@ -48,3 +48,8 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+
+# The resampler's generic code is compiled into the engine, where it ran 17x
+# slower unoptimised: a dev build encoded downloads at 23x real time, not 99x (#312).
+[profile.dev.package.engine]
+opt-level = 3
