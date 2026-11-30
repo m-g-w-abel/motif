@@ -857,6 +857,36 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_cover_key_reaches_the_peer_and_a_removed_one_too() {
+        let a = engine("a", &[("A1", Some("h1"))]);
+        let b = engine("b", &[]);
+        let art_at_b = || -> Option<String> {
+            b.library
+                .db()
+                .query_row("SELECT art FROM tracks WHERE device = 'a'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        a.sql("UPDATE tracks SET art = 'aeac7ea565a804a85843ede9bde29ca7'");
+        give(&a, &b);
+        assert_eq!(
+            art_at_b().as_deref(),
+            Some("aeac7ea565a804a85843ede9bde29ca7")
+        );
+        // A rescan finds another cover, then none.
+        a.sql("UPDATE tracks SET art = '3ae61687c2d18416e21b2daeb34956ae'");
+        give(&a, &b);
+        assert_eq!(
+            art_at_b().as_deref(),
+            Some("3ae61687c2d18416e21b2daeb34956ae")
+        );
+        a.sql("UPDATE tracks SET art = NULL");
+        give(&a, &b);
+        assert_eq!(art_at_b(), None);
+    }
+
+    #[test]
     fn unlinking_drops_an_engines_tracks() {
         let a = engine("a", &[("A1", Some("h1"))]);
         let b = engine("b", &[("B1", Some("h1")), ("B2", None)]);
