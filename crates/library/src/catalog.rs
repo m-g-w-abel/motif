@@ -299,7 +299,8 @@ impl Library {
     /// it, when it isn't stored here yet. `None` for a key not in the
     /// right form too: it names a file here (#266).
     pub fn art_owner(&self, key: &str) -> Option<String> {
-        if !valid_art_key(key) || self.art_source(key).is_ok() {
+        // Art whose file is gone isn't here: ask for it again.
+        if !valid_art_key(key) || self.art_source(key).is_ok_and(|path| path.exists()) {
             return None;
         }
         self.db()
@@ -1116,6 +1117,19 @@ mod remote_art_tests {
         assert_eq!(library.art_owner(KEY), None);
         assert_eq!(library.art_image(KEY, None).unwrap().1, "image/png");
         assert!(library.art_image(KEY, Some(2)).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn art_whose_file_is_gone_is_asked_for_again() {
+        let (library, dir) = library();
+        library.save_remote_art(KEY, &png()).unwrap();
+        assert_eq!(library.art_owner(KEY), None);
+        // The stored image went (a copy deleted by hand, a cleaned folder).
+        std::fs::remove_file(dir.join("art").join(format!("{KEY}.img"))).unwrap();
+        assert_eq!(library.art_owner(KEY).as_deref(), Some("a"));
+        library.save_remote_art(KEY, &png()).unwrap();
+        assert!(library.art_image(KEY, None).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
