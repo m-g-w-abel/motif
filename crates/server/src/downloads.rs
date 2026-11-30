@@ -10,7 +10,11 @@ use std::{
     time::Duration,
 };
 
-use library::{Library, downloads::Wanted, transcode};
+use library::{
+    Library,
+    downloads::{self, Wanted},
+    transcode,
+};
 use protocol::{Fetching, Quality, TrackKeys, TrackRef};
 
 use crate::{Pairing, files};
@@ -130,7 +134,12 @@ async fn download(
     // The album's art as its owner shows it (embedded or a folder image),
     // kept as the folder's image: whatever the copy was encoded as, and no
     // matter how big, never inside each file.
-    let cover = cover(library, pairing, remote, &wanted.source).await;
+    // Only the first song of an album fetches it.
+    let album = library.download_folder().join(&wanted.name);
+    let cover = match album.parent().is_some_and(downloads::has_image) {
+        true => None,
+        false => cover(library, pairing, remote, &wanted.source).await,
+    };
     let (source, told) = (wanted.source.clone(), library.clone());
     let tell = move |share: f32| {
         let percent = (share * 100.0) as u8;
