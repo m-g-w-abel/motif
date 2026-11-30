@@ -1032,6 +1032,30 @@ end of file). The engine stays playback-only: it just reads a `ByteSource`
   on); the phone's seek time against master isn't measured yet; UI (#247),
   auto-fill (#246), Android background downloads (#248).
 
+### Why downloads were slow (#312, 2026-11-30)
+
+Measured on the desktop (the owner) with one 4 min 37 s 44.1 kHz FLAC
+encoded to Opus 256 (`transcode::Encode`, 8.9 MB out):
+
+| Build | Decode | Decode + resample to 48 kHz | Whole encode |
+|---|---|---|---|
+| dev (`npm run tauri dev`), before | 0.5 s | 9.1 s | 11.9 s (23x real time) |
+| dev, `engine` optimised | 0.3 s | 0.5 s | 2.8 s (99x) |
+| release | 0.2 s | 0.4 s | 2.5 s (110x) |
+
+- **The bottleneck was the dev build's resampler.** rubato's generic code is
+  instantiated in `crates/engine`, which dev builds left unoptimised, so a
+  12-song album took about 2.5 minutes to encode one song after another. Dev
+  builds now optimise `engine` (`Cargo.toml`); release builds were never slow.
+- **The encoder itself** (libopus, already optimised) is about 2 s a song,
+  one core: the rest of the time per song. Downloading 3 at once (#313) uses
+  more cores.
+- **The wire** carries 8.9 MB a song encoded; ranges (copies as they are)
+  keep four 64 KiB requests in flight, so 256 KiB a round trip: 25 MB/s at a
+  10 ms Wi-Fi round trip, 2.5 MB/s at 100 ms (a sleeping phone radio or the
+  relay). Not measured on the phone yet (it wasn't connected): whether a
+  download goes direct or through the relay is checked with #313.
+
 ## Phase 1 plan: desktop player
 
 *Done 2026-10-26: all eight milestones below. CUE sheets and tracker, game
