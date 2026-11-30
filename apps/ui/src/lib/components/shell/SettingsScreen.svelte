@@ -653,6 +653,15 @@
                 </div>
               </div>
               {#if net.metered && !net.downloads_on_metered && status.downloads.waiting}<p class="status">Waiting for Wi-Fi; this network is metered.</p>{/if}
+              <div class="actions">
+                <span>Full-size covers in downloads</span>
+                <div class="segmented" role="radiogroup" aria-label="Full-size covers in downloads">
+                  {#each [[true, 'On'], [false, 'Off']] as const as [value, text] (text)}
+                    <button role="radio" aria-checked={net.full_size_covers === value} class:active={net.full_size_covers === value} onclick={() => engine.pair({ type: 'set_full_size_covers', allowed: value })}>{text}</button>
+                  {/each}
+                </div>
+              </div>
+              <p class="status">Uses more space; off keeps covers to 500 px.</p>
             {/if}
             <!-- #246's auto-fill size goes here. -->
             <p class="status">

@@ -11,15 +11,23 @@ use std::{
     time::Duration,
 };
 
-use library::{Library, downloads::Wanted, transcode};
+use library::{
+    Library,
+    downloads::{self, Wanted},
+    transcode,
+};
 use protocol::{Fetching, Quality, TrackKeys, TrackRef};
 
 use crate::{Pairing, files};
+
+/// The biggest cover kept with a download, unless the setting wants it whole.
+const COVER_SIZE: u32 = 500;
 
 /// How long a failed download waits to be tried again.
 const RETRY: Duration = Duration::from_secs(60);
 
 pub(crate) async fn run(library: Library, pairing: Pairing) {
+    let remote = crate::art::Remote::new();
     let mut status = library.subscribe();
     let mut links = pairing.subscribe();
     let mut pruned = false;
@@ -67,7 +75,7 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
             let downloaded = loop {
                 network(&pairing, true).await;
                 tokio::select! {
-                    result = download(&library, &pairing, wanted) => break result,
+                    result = download(&library, &pairing, &remote, wanted) => break result,
                     () = network(&pairing, false) => library.set_download_fetching(None),
                 }
             };
@@ -128,6 +136,7 @@ fn source(source: &str) -> Option<(String, i64)> {
 async fn download(
     library: &Library,
     pairing: &Pairing,
+    remote: &crate::art::Remote,
     wanted: &Wanted,
 ) -> Result<PathBuf, String> {
     let track = TrackRef {
@@ -155,6 +164,15 @@ async fn download(
         None => Quality::Original,
     };
     let tags = library.download_tags(&wanted.source);
+    // The album's art as its owner shows it (embedded or a folder image),
+    // kept as the folder's image: whatever the copy was encoded as, and no
+    // matter how big, never inside each file.
+    // Only the first song of an album fetches it.
+    let album = library.download_folder().join(&wanted.name);
+    let cover = match album.parent().is_some_and(downloads::has_image) {
+        true => None,
+        false => cover(library, pairing, remote, &wanted.source).await,
+    };
     let (source, told) = (wanted.source.clone(), library.clone());
     let tell = move |share: f32| {
         let percent = (share * 100.0) as u8;
@@ -187,6 +205,11 @@ async fn download(
             }
             false => store.release(&fetched),
         }
+        if let Some(image) = &cover
+            && let Err(err) = library::downloads::put_cover(&to, image)
+        {
+            tracing::debug!(%err, "can't save the cover");
+        }
         library
             .add_download(&to, &wanted)
             .map_err(|e| e.to_string())?;
@@ -194,6 +217,44 @@ async fn download(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The cover of the catalog row `source`: fetched from its owner if not here
+/// yet, at most [`COVER_SIZE`] unless the setting wants the original.
+async fn cover(
+    library: &Library,
+    pairing: &Pairing,
+    remote: &crate::art::Remote,
+    source: &str,
+) -> Option<Vec<u8>> {
+    let Some(key) = library.download_art(source) else {
+        tracing::warn!(
+            source,
+            "no cover for a download: its catalog row has no art"
+        );
+        return None;
+    };
+    let mut image = None;
+    if pairing.full_size_covers() {
+        // The original (the art route's copy is the small one); the small
+        // one below if the owner can't send it.
+        match remote.full_cover(pairing, library, &key).await {
+            Ok(bytes) => image = Some(bytes),
+            Err(err) => tracing::warn!(%err, key, "no full-size cover for a download"),
+        }
+    }
+    if image.is_none() {
+        if let Err(err) = remote.cover(pairing, library, &key).await {
+            tracing::warn!(%err, key, "no cover for a download: not fetched");
+        }
+        let library = library.clone();
+        let small = tokio::task::spawn_blocking(move || {
+            let small = library.art_image(&key, Some(COVER_SIZE));
+            small.inspect_err(|err| tracing::warn!(%err, key, "no cover for a download: not read"))
+        });
+        image = small.await.ok()?.ok().map(|(bytes, _)| bytes);
+    }
+    image
 }
 
 /// `name.ext`, or `name (2).ext` and so on if that is taken.

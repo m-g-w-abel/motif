@@ -1228,6 +1228,10 @@ pub enum PairingCommand {
     SetDownloadsOnMetered {
         allowed: bool,
     },
+    /// [`NetState::full_size_covers`].
+    SetFullSizeCovers {
+        allowed: bool,
+    },
     /// What this engine is called ([`PairingState::name`]).
     SetName {
         name: String,
@@ -1282,6 +1286,9 @@ pub struct NetState {
     /// Whether downloads carry on over a metered network
     /// ([`PairingCommand::SetDownloadsOnMetered`]); off, they wait for Wi-Fi.
     pub downloads_on_metered: bool,
+    /// Whether downloads carry the owner's cover at its original size
+    /// ([`PairingCommand::SetFullSizeCovers`]); off, a smaller one.
+    pub full_size_covers: bool,
 }
 
 impl Default for NetState {
@@ -1293,6 +1300,7 @@ impl Default for NetState {
             quality: Qualities::default(),
             metered: false,
             downloads_on_metered: false,
+            full_size_covers: false,
         }
     }
 }

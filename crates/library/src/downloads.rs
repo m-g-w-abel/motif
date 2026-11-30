@@ -44,6 +44,34 @@ pub struct Wanted {
     pub length: Option<std::time::Duration>,
 }
 
+/// Whether `dir` holds an image file: its album has its cover, and the next
+/// song of it needn't fetch one.
+pub fn has_image(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .filter_map(|e| Some(e.ok()?.path()))
+            .any(|p| crate::tags::is_image(&p))
+    })
+}
+
+/// Saves `image` as the folder image next to the downloaded `file`, unless
+/// its folder has one: a copy of a file with no picture of its own then
+/// shows the album's art (#303).
+pub fn put_cover(file: &Path, image: &[u8]) -> std::io::Result<()> {
+    let Some(dir) = file.parent() else {
+        return Ok(());
+    };
+    if has_image(dir) {
+        return Ok(());
+    }
+    let ext = if image.starts_with(b"\x89PNG") {
+        "png"
+    } else {
+        "jpg"
+    };
+    std::fs::write(dir.join(format!("cover.{ext}")), image)
+}
+
 impl Wanted {
     /// The extension of a copy of the original file.
     pub fn extension(&self) -> String {
@@ -471,6 +499,16 @@ impl Library {
         Ok(plan)
     }
 
+    /// The artwork key of the catalog row `source`, if it shows any.
+    pub fn download_art(&self, source: &str) -> Option<String> {
+        self.db()
+            .query_row("SELECT art FROM tracks WHERE path = ?1", [source], |r| {
+                r.get(0)
+            })
+            .ok()
+            .flatten()
+    }
+
     /// Vorbis comments for an encoded copy of the catalog row `source`:
     /// what its owner's file says.
     pub fn download_tags(&self, source: &str) -> Vec<(String, String)> {
@@ -867,6 +905,25 @@ mod tests {
         }
         removed.sort();
         removed
+    }
+
+    #[test]
+    fn a_cover_becomes_the_folders_image_unless_it_has_one() {
+        let dir = std::env::temp_dir().join(format!("motif-putcover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("01 Key.opus");
+        assert!(!has_image(&dir), "a new album asks for its cover");
+        assert!(!has_image(&dir.join("missing")));
+        put_cover(&song, b"\x89PNG first").unwrap();
+        // Safe to repeat, and another album track brings nothing new.
+        put_cover(&song, b"\xff\xd8 second").unwrap();
+        assert!(has_image(&dir));
+        let kept = std::fs::read(dir.join("cover.png")).unwrap();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(kept, b"\x89PNG first");
+        assert_eq!(files, 1);
     }
 
     #[test]

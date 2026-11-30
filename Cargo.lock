@@ -5814,6 +5814,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "if-addrs",
+ "image",
  "library",
  "mdns-sd",
  "net",

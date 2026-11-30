@@ -299,7 +299,8 @@ impl Library {
     /// it, when it isn't stored here yet. `None` for a key not in the
     /// right form too: it names a file here (#266).
     pub fn art_owner(&self, key: &str) -> Option<String> {
-        if !valid_art_key(key) || self.art_source(key).is_ok() {
+        // Art whose file is gone isn't here: ask for it again.
+        if !valid_art_key(key) || self.art_source(key).is_ok_and(|path| path.exists()) {
             return None;
         }
         self.db()
@@ -856,6 +857,36 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_cover_key_reaches_the_peer_and_a_removed_one_too() {
+        let a = engine("a", &[("A1", Some("h1"))]);
+        let b = engine("b", &[]);
+        let art_at_b = || -> Option<String> {
+            b.library
+                .db()
+                .query_row("SELECT art FROM tracks WHERE device = 'a'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        a.sql("UPDATE tracks SET art = 'aeac7ea565a804a85843ede9bde29ca7'");
+        give(&a, &b);
+        assert_eq!(
+            art_at_b().as_deref(),
+            Some("aeac7ea565a804a85843ede9bde29ca7")
+        );
+        // A rescan finds another cover, then none.
+        a.sql("UPDATE tracks SET art = '3ae61687c2d18416e21b2daeb34956ae'");
+        give(&a, &b);
+        assert_eq!(
+            art_at_b().as_deref(),
+            Some("3ae61687c2d18416e21b2daeb34956ae")
+        );
+        a.sql("UPDATE tracks SET art = NULL");
+        give(&a, &b);
+        assert_eq!(art_at_b(), None);
+    }
+
+    #[test]
     fn unlinking_drops_an_engines_tracks() {
         let a = engine("a", &[("A1", Some("h1"))]);
         let b = engine("b", &[("B1", Some("h1")), ("B2", None)]);
@@ -1116,6 +1147,19 @@ mod remote_art_tests {
         assert_eq!(library.art_owner(KEY), None);
         assert_eq!(library.art_image(KEY, None).unwrap().1, "image/png");
         assert!(library.art_image(KEY, Some(2)).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn art_whose_file_is_gone_is_asked_for_again() {
+        let (library, dir) = library();
+        library.save_remote_art(KEY, &png()).unwrap();
+        assert_eq!(library.art_owner(KEY), None);
+        // The stored image went (a copy deleted by hand, a cleaned folder).
+        std::fs::remove_file(dir.join("art").join(format!("{KEY}.img"))).unwrap();
+        assert_eq!(library.art_owner(KEY).as_deref(), Some("a"));
+        library.save_remote_art(KEY, &png()).unwrap();
+        assert!(library.art_image(KEY, None).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
