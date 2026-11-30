@@ -144,7 +144,7 @@ struct Known {
 /// read, files that are gone are marked missing (and unmarked if they come
 /// back). A root that is unavailable (unplugged, or an empty mount point
 /// where tracks used to be) is left untouched.
-fn scan(shared: &Shared, conn: &mut Connection) -> rusqlite::Result<()> {
+pub(crate) fn scan(shared: &Shared, conn: &mut Connection) -> rusqlite::Result<()> {
     let roots = db::roots(conn)?;
     shared.update(|s| {
         s.scanning = true;
@@ -184,7 +184,11 @@ fn scan(shared: &Shared, conn: &mut Connection) -> rusqlite::Result<()> {
         } else {
             Vec::new()
         };
-        if files.is_empty() && !known.is_empty() {
+        // The download folder is the app's own: with its directory there, an empty one is the
+        // user's deleting the downloads, not a drive unplugged.
+        let ours = std::fs::canonicalize(crate::downloads::folder(conn))
+            .is_ok_and(|f| f == Path::new(root));
+        if files.is_empty() && !known.is_empty() && !(ours && Path::new(root).is_dir()) {
             // Looks unplugged: marking everything missing would only be noise.
             unavailable.push(root.clone());
             continue;
@@ -232,6 +236,9 @@ fn scan(shared: &Shared, conn: &mut Connection) -> rusqlite::Result<()> {
             batch.execute("UPDATE tracks SET missing = 1 WHERE path = ?1", [path])?;
             changes += 1;
         }
+        // Copies the user deleted by hand: the linked engine's tracks stand in for them.
+        changes += crate::downloads::forget_vanished(&batch)?;
+        changes += crate::downloads::adopt_source_hashes(&batch)?;
         batch.commit()?;
     }
     let tracks = db::track_count(conn)?;

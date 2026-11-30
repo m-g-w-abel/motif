@@ -340,17 +340,7 @@ impl Library {
 
     /// Where downloads are saved: the setting, else Music/Motif.
     pub fn download_folder(&self) -> PathBuf {
-        let set: Option<String> = self
-            .db()
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'download_folder'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        set.map(PathBuf::from).unwrap_or_else(default_folder)
+        folder(&self.db())
     }
 
     /// Saves downloads to `path` from now on; those made already stay where
@@ -667,6 +657,39 @@ impl Library {
     }
 }
 
+/// Forgets the downloaded copies whose files the scan found gone (marked
+/// missing), as the user deleted them: the linked engine's row shows in
+/// their place again, and a member still wanting them fetches them anew.
+/// Returns how many.
+pub(crate) fn forget_vanished(conn: &Connection) -> rusqlite::Result<usize> {
+    let mut gone: Vec<String> = conn
+        .prepare_cached(
+            "SELECT d.path FROM downloads d JOIN tracks t ON t.path = d.path AND t.device = ''
+             WHERE t.missing = 1",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    // Rows left in the download folder with no download behind them (a removal that missed them).
+    let top = folder(conn);
+    let orphans: Vec<String> = conn
+        .prepare_cached(
+            "SELECT path FROM tracks WHERE device = '' AND missing = 1
+             AND path NOT IN (SELECT path FROM downloads)",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    gone.extend(
+        orphans
+            .into_iter()
+            .filter(|p| Path::new(p).starts_with(&top)),
+    );
+    for path in &gone {
+        conn.execute("DELETE FROM downloads WHERE path = ?1", [path])?;
+        conn.execute("DELETE FROM tracks WHERE path = ?1 AND device = ''", [path])?;
+    }
+    Ok(gone.len())
+}
+
 /// Once the linked engine's row `source` has its audio `hash`, the copies
 /// downloaded from it before it had one take it too, in place of their own,
 /// so they stand in for it.
@@ -680,31 +703,77 @@ pub(crate) fn source_hashed(conn: &Connection, source: &str, hash: &str) -> rusq
             "UPDATE downloads SET hash = ?1 WHERE path = ?2",
             [hash, &copy],
         )?;
-        // What its own hash keyed (plays, caches) follows it.
-        conn.execute(
-            "INSERT OR REPLACE INTO hash_moves (path, old) SELECT path, audio_hash FROM tracks
-             WHERE path = ?1 AND device = '' AND coalesce(audio_hash, '') != ''",
-            [&copy],
-        )?;
-        conn.execute(
-            "UPDATE tracks SET audio_hash = ?1 WHERE path = ?2 AND device = ''",
-            [hash, &copy],
-        )?;
-        db::move_hash(conn, &copy, hash)?;
+        take_hash(conn, &copy, hash)?;
     }
     Ok(())
+}
+
+/// Copies scanned with their own audio hash, though their source has one (it
+/// may have come after the download, or the copy was scanned by an older
+/// version), take the source's. Returns how many.
+pub(crate) fn adopt_source_hashes(conn: &Connection) -> rusqlite::Result<usize> {
+    let copies: Vec<(String, String)> = conn
+        .prepare_cached(&format!(
+            "SELECT d.path, {SOURCE_HASH} FROM downloads d JOIN tracks t ON t.path = d.path AND t.device = ''
+             WHERE {SOURCE_HASH} IS NOT NULL AND coalesce(t.audio_hash, '') != ''
+             AND t.audio_hash != {SOURCE_HASH}"
+        ))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (copy, hash) in &copies {
+        conn.execute(
+            "UPDATE downloads SET hash = ?1 WHERE path = ?2",
+            [hash, copy],
+        )?;
+        take_hash(conn, copy, hash)?;
+    }
+    Ok(copies.len())
+}
+
+/// A downloaded copy `d`'s source audio hash: noted at download, else its
+/// source's now.
+const SOURCE_HASH: &str = "coalesce(nullif(d.hash, ''), (SELECT nullif(audio_hash, '') FROM tracks WHERE path = d.source))";
+
+/// The copy at `path` takes audio hash `hash`, in place of its own.
+fn take_hash(conn: &Connection, path: &str, hash: &str) -> rusqlite::Result<()> {
+    // What its own hash keyed (plays, caches) follows it.
+    conn.execute(
+        "INSERT OR REPLACE INTO hash_moves (path, old) SELECT path, audio_hash FROM tracks
+         WHERE path = ?1 AND device = '' AND coalesce(audio_hash, '') != ''",
+        [path],
+    )?;
+    conn.execute(
+        "UPDATE tracks SET audio_hash = ?1 WHERE path = ?2 AND device = ''",
+        [hash, path],
+    )?;
+    db::move_hash(conn, path, hash)
 }
 
 /// The audio hash a downloaded copy at `path` takes: its source's.
 pub(crate) fn source_hash(conn: &Connection, path: &str) -> Option<String> {
     conn.query_row(
-        "SELECT hash FROM downloads WHERE path = ?1 AND hash != ''",
+        &format!("SELECT {SOURCE_HASH} FROM downloads d WHERE d.path = ?1"),
         [path],
         |r| r.get(0),
     )
     .optional()
     .ok()
     .flatten()
+    .flatten()
+}
+
+/// Where downloads are saved: the setting, else Music/Motif.
+pub(crate) fn folder(conn: &Connection) -> PathBuf {
+    let set: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'download_folder'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    set.map(PathBuf::from).unwrap_or_else(default_folder)
 }
 
 fn default_folder() -> PathBuf {
@@ -773,6 +842,24 @@ mod tests {
         saved
     }
 
+    /// Stops the library's own scanner hearing of changes, so it can't race a test's rows;
+    /// the test scans when it wants ([`scan_now`]).
+    fn quiet(library: &mut Library) {
+        library.scanner = std::sync::mpsc::channel().0;
+    }
+
+    /// Like [`download`], but the files are never made.
+    fn download_unseen(library: &Library) -> Vec<PathBuf> {
+        let folder = library.download_folder();
+        let mut saved = Vec::new();
+        for wanted in library.download_plan(Quality::Original).unwrap().fetch {
+            let path = folder.join(&wanted.name).with_extension("flac");
+            library.add_download(&path, &wanted).unwrap();
+            saved.push(path);
+        }
+        saved
+    }
+
     fn removed(library: &Library) -> Vec<PathBuf> {
         let mut removed = library.download_plan(Quality::Original).unwrap().remove;
         for path in &removed {
@@ -818,6 +905,247 @@ mod tests {
         assert_eq!(removed(&library), saved);
         // Forgotten, so not planned for removal again.
         assert!(removed(&library).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The copy of `source` at `path`, as the scanner has stored it (own hash `hash`).
+    fn scanned_copy(library: &Library, path: &Path, hash: &str) {
+        library
+            .db()
+            .execute(
+                "INSERT INTO tracks (path, size, mtime, title, artist, album, track_no, audio_hash)
+                 VALUES (?1, 0, 0, 'One', 'Band', 'Alpha', 1, ?2)",
+                params![path.to_str().unwrap(), hash],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_copy_whose_file_vanished_is_dropped_so_its_source_shows_and_it_downloads_again() {
+        let (mut library, dir) = library("vanished");
+        quiet(&mut library);
+        let source = remote(&library, 1, "One", "Alpha", "h1");
+        library.set_downloaded(&album("Alpha"), true).unwrap();
+        let saved = download_unseen(&library);
+        scanned_copy(&library, &saved[0], "h1");
+        assert!(fetched(&library).is_empty());
+        let shadowed = |library: &Library| -> bool {
+            library
+                .db()
+                .query_row(
+                    "SELECT shadowed FROM tracks WHERE path = ?1",
+                    [&source],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert!(shadowed(&library), "the copy shows in its place");
+
+        // The scanner marks it missing once the user deletes the folder.
+        library
+            .db()
+            .execute(
+                "UPDATE tracks SET missing = 1 WHERE path = ?1",
+                [saved[0].to_str().unwrap()],
+            )
+            .unwrap();
+        // (The library's own scanner may have got there first.)
+        forget_vanished(&library.db()).unwrap();
+        // Again: nothing left to forget.
+        assert_eq!(forget_vanished(&library.db()).unwrap(), 0);
+
+        let copies: u32 = library
+            .db()
+            .query_row("SELECT count(*) FROM tracks WHERE device = ''", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(copies, 0);
+        assert!(!shadowed(&library), "the linked engine's row shows again");
+        assert_eq!(
+            fetched(&library),
+            [source],
+            "still wanted, so fetched again"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_lists_the_engine_it_came_from_even_when_their_hashes_differ() {
+        let (mut library, dir) = library("source-device");
+        quiet(&mut library);
+        remote(&library, 1, "One", "Alpha", "h1");
+        library.set_downloaded(&album("Alpha"), true).unwrap();
+        let saved = download_unseen(&library);
+        // Hashed as its own audio (an Opus copy of a FLAC), the source's not matching.
+        scanned_copy(&library, &saved[0], "own");
+        let crate::QueryResult::Tracks { tracks, .. } = library
+            .query(protocol::LibraryQuery::Tracks {
+                search: None,
+                sort: vec![],
+                filter: Default::default(),
+                offset: 0,
+                limit: 100,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let copy = tracks
+            .iter()
+            .find(|t| t.track.id == saved[0].to_str().unwrap())
+            .expect("the copy shows");
+        assert!(
+            copy.devices.contains(&"e".to_string()),
+            "{:?}",
+            copy.devices
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_scanned_with_its_own_hash_takes_the_one_its_source_gave_it() {
+        let (mut library, dir) = library("adopt");
+        quiet(&mut library);
+        remote(&library, 1, "One", "Alpha", "h1");
+        library.set_downloaded(&album("Alpha"), true).unwrap();
+        let saved = download_unseen(&library);
+        scanned_copy(&library, &saved[0], "own");
+        let hash = |library: &Library| -> String {
+            library
+                .db()
+                .query_row(
+                    "SELECT audio_hash FROM tracks WHERE path = ?1",
+                    [saved[0].to_str().unwrap()],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(hash(&library), "own");
+        adopt_source_hashes(&library.db()).unwrap();
+        assert_eq!(hash(&library), "h1");
+        assert_eq!(adopt_source_hashes(&library.db()).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_downloaded_without_a_source_hash_takes_the_one_its_source_has_now() {
+        let (mut library, dir) = library("adopt-late");
+        quiet(&mut library);
+        let source = remote(&library, 1, "One", "Alpha", "h1");
+        // The source had no hash when the copy was fetched.
+        library
+            .db()
+            .execute(
+                "UPDATE tracks SET audio_hash = NULL WHERE path = ?1",
+                [&source],
+            )
+            .unwrap();
+        library.set_downloaded(&album("Alpha"), true).unwrap();
+        let saved = download_unseen(&library);
+        scanned_copy(&library, &saved[0], "own");
+        // It has one now, which the catalog merge never reported for this copy.
+        library
+            .db()
+            .execute(
+                "UPDATE tracks SET audio_hash = 'h1' WHERE path = ?1",
+                [&source],
+            )
+            .unwrap();
+        let version = |library: &Library| -> i64 {
+            library
+                .db()
+                .query_row(
+                    "SELECT version FROM tracks WHERE path = ?1",
+                    [saved[0].to_str().unwrap()],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let before = version(&library);
+        adopt_source_hashes(&library.db()).unwrap();
+        let hash: String = library
+            .db()
+            .query_row(
+                "SELECT audio_hash FROM tracks WHERE path = ?1",
+                [saved[0].to_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            version(&library) > before,
+            "linked engines hear of the new hash"
+        );
+        assert_eq!(hash, "h1");
+        assert_eq!(
+            source_hash(&library.db(), saved[0].to_str().unwrap()).as_deref(),
+            Some("h1")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Scans as the library's scanner does, the rows in `library` only.
+    fn scan_now(library: &Library) {
+        let mut conn = library.db();
+        crate::scan::scan(&library.shared, &mut conn).unwrap();
+    }
+
+    fn copies(library: &Library) -> u32 {
+        library
+            .db()
+            .query_row("SELECT count(*) FROM tracks WHERE device = ''", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn copies_are_forgotten_when_the_download_folder_is_emptied_but_not_when_it_is_gone() {
+        let (mut library, dir) = library("emptied");
+        quiet(&mut library);
+        remote(&library, 1, "One", "Alpha", "h1");
+        library.set_downloaded(&album("Alpha"), true).unwrap();
+        let saved = download_unseen(&library);
+        scanned_copy(&library, &saved[0], "h1");
+        let folder = library.download_folder();
+
+        // The folder itself is gone: a removed SD card, say, so nothing is judged.
+        let _ = std::fs::remove_dir_all(&folder);
+        scan_now(&library);
+        assert_eq!(copies(&library), 1);
+
+        // Its directory is there, with nothing in it: the user deleted the downloads.
+        std::fs::create_dir_all(&folder).unwrap();
+        scan_now(&library);
+        assert_eq!(copies(&library), 0);
+        assert_eq!(fetched(&library).len(), 1, "still wanted, so fetched again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_row_in_the_download_folder_with_no_download_behind_it_is_dropped() {
+        let (mut library, dir) = library("orphan");
+        quiet(&mut library);
+        let folder = library.download_folder();
+        let orphan = folder.join("Band/Alpha/01 One.opus");
+        scanned_copy(&library, &orphan, "own");
+        library
+            .db()
+            .execute(
+                "UPDATE tracks SET missing = 1 WHERE path = ?1",
+                [orphan.to_str().unwrap()],
+            )
+            .unwrap();
+        // A file elsewhere that went missing stays: it may come back with its drive.
+        library
+            .db()
+            .execute(
+                "INSERT INTO tracks (path, size, mtime, title, missing) VALUES ('/mine/a.flac', 0, 0, 'A', 1)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(forget_vanished(&library.db()).unwrap(), 1);
+        assert_eq!(copies(&library), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
