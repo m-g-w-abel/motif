@@ -77,6 +77,10 @@ body {
   color: var(--text);
   font-family: var(--font-sans);
   font-size: var(--font-size);
+  /* Allo's roundness (fonts without the axis ignore it). */
+  font-variation-settings: 'ROND' 70;
+  /* No contextual alternates: Allo's turn "->" and the like into arrows. */
+  font-variant-ligatures: no-contextual;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;

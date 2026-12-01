@@ -552,6 +552,11 @@
     .actions {
       gap: var(--space-1);
     }
+
+    /* As heavy as the page title each one flies into. */
+    .categories button {
+      font-weight: 700;
+    }
   }
 
   /* Sized like a tool, as the download button in its place is. */
