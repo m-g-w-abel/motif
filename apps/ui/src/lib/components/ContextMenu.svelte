@@ -1,5 +1,9 @@
 <script lang="ts">
   import { contextMenu } from '../contextMenu.svelte';
+  import { surface } from '../motion/surface';
+
+  // A centred one fades in, as a view's ⋮ sheet does; the rest show at once.
+  const appear = (node: HTMLElement) => (contextMenu.centred ? surface(node, { enter: 'fade' }) : { duration: 0 });
 
   // Clamps the menu into the window, opening upwards from `y` when it doesn't
   // fit below (a centred one on a phone sits where its CSS puts it), and puts
@@ -40,15 +44,16 @@
 
 <svelte:window
   onkeydowncapture={onKey}
-  onpointerdowncapture={(e) => !(e.target as Element).closest?.('.context-menu') && contextMenu.close()}
+  onpointerdowncapture={(e) => !(e.target as Element).closest?.('.context-menu, .scrim') && contextMenu.close()}
   onblur={() => contextMenu.close()}
 />
 
 {#if contextMenu.items.length}
   <!-- Keyed by position (and centring) so a second right-click re-places the menu. -->
-  {#if contextMenu.centred}<div class="scrim"></div>{/if}
+  <!-- On phones, a tap beside a centred one only closes it: the scrim takes the tap, so nothing under it gets it. -->
+  {#if contextMenu.centred}<button class="scrim" tabindex="-1" aria-label="Close" onclick={() => contextMenu.close(true)} in:surface|global={{ enter: 'fade' }}></button>{/if}
   {#key `${contextMenu.x},${contextMenu.y},${contextMenu.centred}`}
-    <div class="context-menu" class:centred={contextMenu.centred} role="menu" tabindex="-1" use:place onkeydown={onMenuKey}>
+    <div class="context-menu" class:centred={contextMenu.centred} role="menu" tabindex="-1" use:place in:appear|global onkeydown={onMenuKey}>
       <!-- By position: playlists in an Add to playlist menu may share a name. -->
       {#each contextMenu.items as item, i (i)}
         <button
@@ -78,7 +83,7 @@
     box-shadow: var(--shadow);
   }
 
-  button {
+  .context-menu button {
     display: block;
     width: 100%;
     padding: var(--space-2) var(--space-3);
@@ -88,13 +93,16 @@
     cursor: pointer;
   }
 
-  button:hover,
-  button:focus-visible {
+  .context-menu button:hover,
+  .context-menu button:focus-visible {
     background: var(--hover);
   }
 
   .scrim {
     display: none;
+    padding: 0;
+    border: 0;
+    cursor: default;
   }
 
   /* Phones: a centred one is a modal in the middle of the screen, as a view's ⋮ sheet is (ViewOptionsSheet). */
