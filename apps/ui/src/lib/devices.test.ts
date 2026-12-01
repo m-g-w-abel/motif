@@ -90,8 +90,13 @@ describe('deviceRows', () => {
   });
 
   it('lists a device that controls you that you don’t control', () => {
-    const [row] = deviceRows([], [dev('d4', 'k4', ['playback'])], [{ device: 'd4', reach: 'direct' }]);
-    expect(row).toMatchObject({ key: 'k4', saved: null, linked: false, reach: 'direct' });
+    const [row] = deviceRows([], [dev('d4', 'k4', ['playback'])], []);
+    expect(row).toMatchObject({ key: 'k4', saved: null, linked: false, reach: null });
+  });
+
+  it('shows an engine as linked while its engine says so, whatever it may do here (lowered from Full)', () => {
+    const [row] = deviceRows([], [dev('d5', 'k5', ['playback'])], [{ device: 'd5', reach: 'direct' }]);
+    expect(row).toMatchObject({ linked: true, reach: 'direct' });
   });
 
   it('takes reach only from links: a paired device with none isn’t offline', () => {

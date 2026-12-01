@@ -5,7 +5,7 @@
 //! (`identity.key`, `pairing.json`).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -130,6 +130,25 @@ struct Stored {
     /// A linked engine's address book entry: where it was last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     address: Option<net::PeerAddr>,
+    /// This machine's token to control that device's engine: pairing is
+    /// mutual. From this app ([`Pairing::keep`]) or that engine's
+    /// ([`PairingCommand::SetEngineKey`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    /// Where this app reached that engine's server on the LAN (`ip:port`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    addresses: Vec<String>,
+}
+
+/// An engine this machine's app can control, as its switcher lists it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Controlled {
+    /// Its engine key.
+    pub id: String,
+    pub name: String,
+    /// Its server on the LAN (`ip:port`); none: only through the tunnel.
+    pub addresses: Vec<String>,
+    pub token: String,
 }
 
 struct Inner {
@@ -152,6 +171,9 @@ struct Inner {
     net: Option<net::Net>,
     /// [`NetState::metered`].
     metered: bool,
+    /// Linked engines that said on meeting that they don't sync with this
+    /// one ([`Pairing::syncs_with`]); till then they are taken to.
+    sync_off_there: HashSet<String>,
 }
 
 impl Pairing {
@@ -219,6 +241,7 @@ impl Pairing {
                 iroh_port: None,
                 net: None,
                 metered: false,
+                sync_off_there: HashSet::new(),
             }),
             state: watch::Sender::new(PairingState::default()),
             store: crate::files::Store::new(streams),
@@ -273,6 +296,45 @@ impl Pairing {
             .iter()
             .find(|d| linked_key(d) == Some(key));
         linked.map(|d| d.device.name.clone())
+    }
+
+    /// Whether this engine syncs with the linked engine with `key`: it has
+    /// [`Scope::Sync`] (Full) here. Serving it library, files and art needs it.
+    pub(crate) fn syncs_here(&self, key: &str) -> bool {
+        self.lock()
+            .saved
+            .devices
+            .iter()
+            .any(|d| linked_key(d) == Some(key) && d.device.scopes.contains(&Scope::Sync))
+    }
+
+    /// Whether the two engines sync: both ways or not at all, so it is Full
+    /// on both sides ([`Pairing::syncs_here`], and what it said on meeting).
+    pub(crate) fn syncs_with(&self, key: &str) -> bool {
+        self.syncs_here(key) && !self.lock().sync_off_there.contains(key)
+    }
+
+    /// The linked engines this one syncs with ([`Pairing::syncs_with`]),
+    /// and where they were last: those asked for library, files and art.
+    pub(crate) fn syncing(&self) -> Vec<(String, net::PeerAddr)> {
+        let linked = self.linked();
+        linked
+            .into_iter()
+            .filter(|(key, _)| self.syncs_with(key))
+            .collect()
+    }
+
+    /// Records whether the linked engine with `key` syncs with this one, as
+    /// it said on meeting or by refusing.
+    pub(crate) fn set_sync_there(&self, key: &str, on: bool) {
+        let mut inner = self.lock();
+        let changed = match on {
+            true => inner.sync_off_there.remove(key),
+            false => inner.sync_off_there.insert(key.to_owned()),
+        };
+        if changed {
+            self.publish(&inner);
+        }
     }
 
     pub(crate) fn is_linked(&self, key: &str) -> bool {
@@ -731,6 +793,8 @@ impl Pairing {
                         direct: lan,
                         relay: None,
                     }),
+                    token: None,
+                    addresses: Vec::new(),
                 });
                 name
             }
@@ -741,9 +805,82 @@ impl Pairing {
         Ok(())
     }
 
+    /// Keeps `token`, this app's for controlling the engine with `key`
+    /// (`name`, at `addresses` on the LAN), and links it ([`Pairing::link`]).
+    /// Pairing hands it over, and so does the app once for pairings from
+    /// before engines kept them. Safe to repeat.
+    pub fn keep(
+        &self,
+        name: &str,
+        key: &str,
+        addresses: &[String],
+        token: &str,
+    ) -> Result<(), String> {
+        self.link(name, key, addresses)?;
+        let key = parse_key(key).ok_or("bad engine key")?;
+        let mut inner = self.lock();
+        let stored = inner
+            .saved
+            .devices
+            .iter_mut()
+            .find(|d| linked_key(d) == Some(&key))
+            .ok_or("not linked")?;
+        if stored.token.as_deref() == Some(token) && stored.addresses == addresses {
+            return Ok(());
+        }
+        stored.token = Some(token.to_owned());
+        stored.addresses = addresses.to_vec();
+        self.save(&inner);
+        self.publish(&inner);
+        Ok(())
+    }
+
+    /// The token the linked engine with `key` gets to control this one,
+    /// with [`Preset::Full`], sent to it with
+    /// [`PairingCommand::SetEngineKey`]: the same every time, so a lost
+    /// answer is simply sent again. `None` where it has its own (its app
+    /// paired here) or isn't linked.
+    pub fn grant(&self, key: &str) -> Option<String> {
+        let mut inner = self.lock();
+        let stored = inner
+            .saved
+            .devices
+            .iter_mut()
+            .find(|d| linked_key(d) == Some(key))?;
+        // Pairing again makes a new entry, so a new token.
+        let seed = format!("grant:{key}:{}", stored.device.paired_at_ms);
+        let token = hex(blake3::keyed_hash(&self.0.secret, seed.as_bytes()).as_bytes());
+        match &stored.token_hash {
+            Some(had) if *had == hash(&token) => return Some(token),
+            Some(_) => return None,
+            None => {}
+        }
+        stored.token_hash = Some(hash(&token));
+        stored.device.scopes = Preset::Full.scopes();
+        self.save(&inner);
+        self.publish(&inner);
+        Some(token)
+    }
+
+    /// The engines this machine's app can control: those it holds a token for.
+    pub fn controlled(&self) -> Vec<Controlled> {
+        let inner = self.lock();
+        let devices = inner.saved.devices.iter();
+        devices
+            .filter_map(|d| {
+                Some(Controlled {
+                    id: d.device.public_key.clone()?,
+                    name: d.device.name.clone(),
+                    addresses: d.addresses.clone(),
+                    token: d.token.clone()?,
+                })
+            })
+            .collect()
+    }
+
     /// Carries out a [`PairingCommand`] from `who`.
     pub(crate) fn command_as(&self, who: &Who, command: PairingCommand) -> Result<(), String> {
-        let PairingCommand::SetEngineKey { key } = command else {
+        let PairingCommand::SetEngineKey { key, token } = command else {
             return self.command(command);
         };
         let Who::Device(id) = who else {
@@ -756,13 +893,23 @@ impl Pairing {
         let mut inner = self.lock();
         let inner = &mut *inner;
         let stored = find(inner, id)?;
-        if stored.device.public_key.as_ref() == Some(&key) {
+        let same_key = stored.device.public_key.as_ref() == Some(&key);
+        if same_key && (token.is_none() || stored.token == token) {
             return Ok(());
         }
-        stored.device.public_key = Some(key.clone());
-        let name = stored.device.name.clone();
-        inner.saved.to_tell.remove(&key);
-        log(inner, engine::wall_clock_ms(), PairingAction::Linked, name);
+        if !same_key {
+            // A token for another engine is no use for this one.
+            stored.token = None;
+        }
+        if token.is_some() {
+            stored.token = token;
+        }
+        if !same_key {
+            stored.device.public_key = Some(key.clone());
+            let name = stored.device.name.clone();
+            inner.saved.to_tell.remove(&key);
+            log(inner, engine::wall_clock_ms(), PairingAction::Linked, name);
+        }
         self.save(inner);
         self.publish(inner);
         Ok(())
@@ -892,6 +1039,8 @@ impl Pairing {
             device,
             token_hash: Some(hash(&token)),
             address: None,
+            token: None,
+            addresses: Vec::new(),
         });
         log(inner, now, action, name);
         self.save(inner);
@@ -1020,13 +1169,15 @@ fn remove(inner: &mut Inner, which: impl Fn(&PairedDevice) -> bool) -> Vec<Store
     gone
 }
 
-/// The key of a linked engine: one with [`Scope::Sync`].
+/// The key of a linked engine: one with [`Scope::Sync`], or one this
+/// machine holds a token for (pairing is mutual, so lowering what it may
+/// do here doesn't unlink it; only removing it does).
 fn linked_key(stored: &Stored) -> Option<&str> {
     let device = &stored.device;
     device
         .public_key
         .as_deref()
-        .filter(|_| device.scopes.contains(&Scope::Sync))
+        .filter(|_| device.scopes.contains(&Scope::Sync) || stored.token.is_some())
 }
 
 /// What a pairing QR code holds: a phone's camera opens it in a browser, and
@@ -1462,7 +1613,13 @@ mod tests {
         assert!(!pairing.allows(&view, Scope::Sync));
 
         let set = |who: &Who, key: &str| {
-            pairing.command_as(who, PairingCommand::SetEngineKey { key: key.into() })
+            pairing.command_as(
+                who,
+                PairingCommand::SetEngineKey {
+                    key: key.into(),
+                    token: None,
+                },
+            )
         };
         set(&full, &key(2)).unwrap();
         let logged = pairing.subscribe().borrow().log.len();
@@ -1745,5 +1902,174 @@ mod tests {
         assert_eq!(parse_key(&key.to_uppercase()), Some(key));
         assert_eq!(parse_key("abcd"), None);
         assert_eq!(parse_key("zz"), None);
+    }
+
+    /// The phone's app pairs with the desk's engine; afterwards each engine
+    /// holds the token to control the other, in `pairing.json`.
+    #[tokio::test]
+    async fn pairing_is_mutual_and_kept_by_the_engines() {
+        let dir = std::env::temp_dir().join(format!("motif-mutual-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let phone = Pairing::open(&dir).unwrap();
+        let desk = Pairing::in_memory();
+        desk.command(PairingCommand::SetAutoApprove {
+            preset: Some(Preset::Full),
+        })
+        .unwrap();
+        let request = PairRequest {
+            public_key: Some(phone.engine_key().into()),
+            ..request(&desk.start().code)
+        };
+        let paired = desk.redeem(request, peer()).await.unwrap();
+        let lan = ["192.168.1.5:7700".to_owned()];
+
+        // The phone's app hands the token to its engine; a repeat (a retried
+        // migration) changes nothing.
+        for _ in 0..2 {
+            phone
+                .keep("Desk", desk.engine_key(), &lan, &paired.token)
+                .unwrap();
+        }
+        let to_desk = Controlled {
+            id: desk.engine_key().into(),
+            name: "Desk".into(),
+            addresses: lan.to_vec(),
+            token: paired.token.clone(),
+        };
+        assert_eq!(phone.controlled(), std::slice::from_ref(&to_desk));
+        assert!(phone.is_linked(desk.engine_key()));
+
+        // The token the desk gets to control the phone's engine, the same
+        // every time it is asked for.
+        let grant = phone.grant(desk.engine_key()).unwrap();
+        assert_eq!(phone.grant(desk.engine_key()), Some(grant.clone()));
+        let desk_here = Who::Device(phone.authenticate(&grant).unwrap());
+        assert_eq!(phone.scopes(&desk_here), Preset::Full.scopes());
+        assert_eq!(phone.subscribe().borrow().devices.len(), 1);
+
+        let phone_there = Who::Device(paired.device);
+        let send = |token: &str| {
+            desk.command_as(
+                &phone_there,
+                PairingCommand::SetEngineKey {
+                    key: phone.engine_key().into(),
+                    token: Some(token.into()),
+                },
+            )
+        };
+        send(&grant).unwrap();
+        let logged = desk.subscribe().borrow().log.len();
+        send(&grant).unwrap();
+        assert_eq!(
+            desk.subscribe().borrow().log.len(),
+            logged,
+            "a repeat changes nothing"
+        );
+        let to_phone = Controlled {
+            id: phone.engine_key().into(),
+            name: "Phone".into(),
+            addresses: Vec::new(),
+            token: grant.clone(),
+        };
+        assert_eq!(desk.controlled(), [to_phone]);
+
+        // Kept across restarts, and nothing is in the state clients get.
+        let again = Pairing::open(&dir).unwrap();
+        assert_eq!(again.controlled(), [to_desk]);
+        assert_eq!(again.authenticate(&grant), Some(desk_here_id(&again)));
+        let state = serde_json::to_string(&*again.subscribe().borrow()).unwrap();
+        assert!(!state.contains(&paired.token) && !state.contains(&grant));
+
+        // Removing the desk ends both directions here.
+        again.unlink(desk.engine_key());
+        assert!(again.controlled().is_empty());
+        assert_eq!(again.authenticate(&grant), None);
+        // Pairing again gives a new token.
+        again.keep("Desk", desk.engine_key(), &lan, "new").unwrap();
+        again.lock().saved.devices[0].device.paired_at_ms += 1;
+        assert_ne!(again.grant(desk.engine_key()), Some(grant));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn desk_here_id(pairing: &Pairing) -> String {
+        pairing.subscribe().borrow().devices[0].id.clone()
+    }
+
+    /// Access levels are per direction: lowering what the desk may do on
+    /// the phone keeps the link (a refused dial would make the desk forget
+    /// the phone) and both tokens. Only Remove ends the relationship.
+    #[tokio::test]
+    async fn lowering_one_direction_keeps_the_pairing() {
+        let phone = Pairing::in_memory();
+        let desk = Pairing::in_memory();
+        desk.command(PairingCommand::SetAutoApprove {
+            preset: Some(Preset::Full),
+        })
+        .unwrap();
+        let request = PairRequest {
+            public_key: Some(phone.engine_key().into()),
+            ..request(&desk.start().code)
+        };
+        let paired = desk.redeem(request, peer()).await.unwrap();
+        phone
+            .keep("Desk", desk.engine_key(), &[], &paired.token)
+            .unwrap();
+        let grant = phone.grant(desk.engine_key()).unwrap();
+        desk.command_as(
+            &Who::Device(paired.device.clone()),
+            PairingCommand::SetEngineKey {
+                key: phone.engine_key().into(),
+                token: Some(grant.clone()),
+            },
+        )
+        .unwrap();
+
+        let desk_here = desk_here_id(&phone);
+        let lower = |preset| {
+            phone.command(PairingCommand::SetPreset {
+                device: desk_here.clone(),
+                preset,
+            })
+        };
+        lower(Preset::ControlPlayback).unwrap();
+        let desk_on_phone = Who::Device(phone.authenticate(&grant).unwrap());
+        assert!(phone.allows(&desk_on_phone, Scope::Playback));
+        assert!(!phone.allows(&desk_on_phone, Scope::Pairing), "lowered");
+        // The phone still answers the desk's dials, so neither forgets.
+        assert!(phone.is_linked(desk.engine_key()));
+        assert!(desk.is_linked(phone.engine_key()));
+        assert_eq!(phone.controlled().len(), 1);
+        assert_eq!(desk.controlled().len(), 1);
+        let phone_on_desk = Who::Device(desk.authenticate(&paired.token).unwrap());
+        assert_eq!(desk.scopes(&phone_on_desk), Preset::Full.scopes());
+        assert!(desk.lan_wanted().0, "the desk still has a device");
+
+        lower(Preset::Full).unwrap();
+        assert!(phone.is_linked(desk.engine_key()));
+        assert!(phone.allows(&desk_on_phone, Scope::Sync));
+    }
+
+    /// An engine whose app paired here the old way already has its own
+    /// token: it keeps its access, and gets no second token.
+    #[tokio::test]
+    async fn an_engine_that_paired_here_gets_no_grant() {
+        let pairing = Pairing::in_memory();
+        pairing
+            .command(PairingCommand::SetAutoApprove {
+                preset: Some(Preset::ControlPlayback),
+            })
+            .unwrap();
+        let request = PairRequest {
+            public_key: Some(key(5)),
+            ..request(&pairing.start().code)
+        };
+        let paired = pairing.redeem(request, peer()).await.unwrap();
+        pairing.keep("Desk", &key(5), &[], "its token").unwrap();
+        assert_eq!(pairing.grant(&key(5)), None);
+        let who = Who::Device(pairing.authenticate(&paired.token).unwrap());
+        assert!(!pairing.allows(&who, Scope::Pairing), "its access stays");
+        assert_eq!(pairing.controlled()[0].token, "its token");
+        assert_eq!(pairing.grant(&key(6)), None, "not linked");
+        assert!(pairing.keep("Bad", "abcd", &[], "t").is_err());
     }
 }

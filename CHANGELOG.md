@@ -5,6 +5,9 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 6: Sync
 
+- **Pairing goes both ways**: pairing two Motif apps once lets each control
+  the other, and Remove ends both directions. Devices you had already paired
+  stay paired, nothing to redo.
 - **Download quality per playlist, album or song**: Download quality… in
   their menus (and per row in Downloaded) downloads them at a quality of
   their own, or Default to follow the setting. A song in several gets the

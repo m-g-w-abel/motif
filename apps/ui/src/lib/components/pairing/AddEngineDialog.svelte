@@ -4,7 +4,7 @@
   import { guessName } from '../../deviceName';
   import { discoverEngines, holdMulticast, ownEngineName, pairEngine, parsePairLink, type FoundEngine, type PairLink } from '../../discover';
   import { engines } from '../../engine.svelte';
-  import { addEngine, switchTo } from '../../engines';
+  import { switchTo } from '../../engines';
   import { isAndroid } from '../../platform';
 
   /** Add an engine from the LAN: pick one found over mDNS and type the code its host shows (or scan its QR), wait for the host to allow it. */
@@ -63,8 +63,9 @@
         if (paired.engine_key !== chosen.id) throw new Error("this isn't the engine that was picked");
         // Engines from before names send none.
         const engine = { id: chosen.id, name: paired.engine_name || chosen.name, addresses: chosen.addresses, token: paired.token };
+        await engines.keep(engine);
         // Allowed after Cancel: keep the token, but don't take control from under the user.
-        engines.update((list) => (cancelled ? addEngine(list, engine) : switchTo(addEngine(list, engine), engine.id)));
+        if (!cancelled) engines.update((list) => switchTo(list, engine.id));
         if (!cancelled) onClose();
         return;
       } catch (err) {

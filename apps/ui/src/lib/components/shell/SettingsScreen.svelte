@@ -305,7 +305,7 @@
             {@const { device, saved } = row}
             {@const connections = device ? engine.pairing?.connected.filter((c) => c.device === device.id) ?? [] : []}
             {@const preset = device ? presetOf(device.scopes) : null}
-            <!-- An engine this one paired with has no token here, so no access to choose. -->
+            <!-- A link from before pairing was mutual: no token here, so no access to choose. -->
             {@const linkOnly = row.linked && device?.scopes.length === 1}
             <div class="device">
               {#if device}
@@ -342,10 +342,11 @@
                   {:else}Forget {row.name}? You stop controlling it, and this device stops syncing with it: its songs leave this library.{/if}
                   <button
                     class="button"
-                    onclick={() => {
-                      if (saved) void engines.forget(saved.id);
-                      if (device) engine.pair({ type: 'revoke', device: device.id });
+                    onclick={async () => {
                       removing = null;
+                      // Revoked first: on this app's own engine both are one entry, which forgetting removes.
+                      if (device) await engine.pair({ type: 'revoke', device: device.id });
+                      if (saved) await engines.forget(saved.id);
                     }}>{device && saved ? 'Remove everywhere' : 'Remove'}</button>
                   <button class="button" onclick={() => (removing = null)}>Cancel</button>
                 </p>
@@ -354,7 +355,8 @@
                 {#if row.browser}<span class="badge">browser</span>{/if}
                 {#if device}<span class="badge" title="Can control this engine">controls this · {linkOnly ? 'link only' : preset ? PRESETS.find(([v]) => v === preset)![1] : 'Custom'}</span>{/if}
                 {#if saved}<span class="badge">you control it</span>{/if}
-                {#if row.linked}<span class="badge syncs" title="Shares its library and synced data with this device">⇄ linked</span>{/if}
+                <!-- Sync is both ways or none: below Full on either side, linked engines don't sync. -->
+                {#if row.linked && device?.scopes.includes('sync')}<span class="badge syncs" title="Shares its library and synced data with this device">⇄ linked</span>{/if}
                 {#if row.reach}
                   <span class:online={row.reach !== 'unreachable'} title="Over the encrypted link between the engines">{REACH_LABELS[row.reach]}</span>
                 {/if}

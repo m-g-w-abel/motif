@@ -77,8 +77,10 @@ export function deviceRows(engines: SavedEngine[], devices: PairedDevice[], link
     const key = device.public_key ?? device.id;
     const row = rows.get(key) ?? { key, name: device.name, browser: !device.public_key, device: null, saved: null, linked: false, reach: null };
     row.device = device;
-    row.linked = !!device.public_key && device.scopes.includes('sync');
-    row.reach = links.find((l) => l.device === device.id)?.reach ?? null;
+    const link = links.find((l) => l.device === device.id);
+    // The engine lists every linked device, also one whose access was lowered from Full.
+    row.linked = !!link;
+    row.reach = link?.reach ?? null;
     rows.set(key, row);
   }
   return [...rows.values()];

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addEngine, currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt, setName, setToken, switchTo, type SavedEngine } from './engines';
+import { addEngine, currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt, setName, setToken, switchTo, toHandOver, withControlled, type SavedEngine } from './engines';
 
 const desk: SavedEngine = { id: 'abc', name: 'Desk', addresses: ['192.168.1.5:7700', '[fe80::1]:7700'], token: 'desk-token' };
 
@@ -94,11 +94,49 @@ describe('routeAt', () => {
     ]);
   });
 
+  it('goes through the tunnel only to an engine with no LAN address (one that paired with this device)', () => {
+    const phone = { ...desk, addresses: [] };
+    expect([0, 1].map((attempt) => routeAt(phone, attempt, true))).toEqual([{ kind: 'tunnel' }, { kind: 'tunnel' }]);
+  });
+
   it('stays on the LAN without an engine of its own to tunnel through', () => {
     expect([0, 1, 2].map((attempt) => routeAt(desk, attempt, false))).toEqual([
       { kind: 'lan', address: '192.168.1.5:7700' },
       { kind: 'lan', address: '[fe80::1]:7700' },
       { kind: 'lan', address: '192.168.1.5:7700' },
     ]);
+  });
+});
+
+describe('engines kept by this app\'s engine', () => {
+  const phone: SavedEngine = { id: 'def', name: 'Phone', addresses: [], token: 'phone-token' };
+
+  it("lists what this app's engine keeps, keeping this device's entry and the one in control", () => {
+    const list = switchTo(addEngine(loadEngines(null, 'own'), desk), desk.id);
+    const synced = withControlled(list, [desk, phone]);
+    expect(synced.engines.map((e) => e.id)).toEqual([LOCAL_ID, desk.id, phone.id]);
+    expect(synced.engines[0].token).toBe('own');
+    expect(synced.current).toBe(desk.id);
+  });
+
+  it('drops an engine its engine forgot, and goes back to this device if that one was in control', () => {
+    const list = switchTo(addEngine(loadEngines(null, null), desk), desk.id);
+    const synced = withControlled(list, [phone]);
+    expect(synced.engines.map((e) => e.id)).toEqual([LOCAL_ID, phone.id]);
+    expect(synced.current).toBe(LOCAL_ID);
+  });
+
+  it('hands over the saved tokens its engine lacks', () => {
+    const keyed = { ...desk, id: 'cd'.repeat(32) };
+    const list = addEngine(addEngine(loadEngines(null, 'own'), keyed), { ...phone, id: 'ef'.repeat(32), token: null });
+    expect(toHandOver(list, [])).toEqual([keyed]);
+    expect(toHandOver(list, [keyed]), 'already there').toEqual([]);
+  });
+
+  it('skips entries that are no engine key, which its engine would refuse (?dev-engine=host:port)', () => {
+    const key = 'ab'.repeat(32);
+    const dev = { ...desk, id: '127.0.0.1:7711' };
+    const list = addEngine(addEngine(loadEngines(null, null), dev), { ...desk, id: key });
+    expect(toHandOver(list, []).map((e) => e.id)).toEqual([key]);
   });
 });

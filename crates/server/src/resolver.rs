@@ -34,7 +34,7 @@ impl LibraryResolver {
         let copies: Vec<_> = library
             .copies(track)
             .into_iter()
-            .filter(|(key, _)| pairing.is_linked(key))
+            .filter(|(key, _)| pairing.syncs_with(key))
             .collect();
         let (key, id) = copies.first()?;
         let gain = library.replay_gain(Path::new(&format!("remote:{key}:{id}")));

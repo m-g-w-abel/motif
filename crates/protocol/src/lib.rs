@@ -1264,6 +1264,11 @@ pub enum PairingCommand {
     /// send it on connecting. Needs [`Scope::Sync`]; safe to repeat.
     SetEngineKey {
         key: String,
+        /// The token this engine keeps to control the sender's engine:
+        /// pairing is mutual. Engines from before send none.
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
     },
 }
 
@@ -1484,9 +1489,9 @@ pub struct PendingDevice {
 pub struct PairedDevice {
     pub id: String,
     pub name: String,
-    /// Its engine's key, if it has one (Motif apps); with [`Scope::Sync`]
-    /// the engines are linked. A linked engine this one paired with has no
-    /// token here.
+    /// Its engine's key, if it has one (Motif apps). Paired both ways, the
+    /// engines are linked and each holds a token to control the other,
+    /// whatever their scopes; [`NetState::links`] lists the linked ones.
     pub public_key: Option<String>,
     pub scopes: Vec<Scope>,
     #[ts(type = "number")]
