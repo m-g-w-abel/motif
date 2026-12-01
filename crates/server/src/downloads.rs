@@ -18,9 +18,8 @@ use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use library::{
     Library,
     downloads::{self, Wanted},
-    transcode,
 };
-use protocol::{Quality, TrackKeys, TrackRef};
+use protocol::{TrackKeys, TrackRef};
 
 use crate::{Pairing, files};
 
@@ -199,15 +198,9 @@ async fn download(
     if copies.is_empty() {
         return Err("no linked engine has it".into());
     }
-    // As it would come, so a stream of the original being fetched is shared.
-    let quality = match transcode::plan(
-        wanted.codec.as_deref(),
-        wanted.bitrate,
-        pairing.download_quality(),
-    ) {
-        Some(_) => pairing.download_quality(),
-        None => Quality::Original,
-    };
+    // The plan's, already the original where encoding gains nothing, so a
+    // stream of the original being fetched is shared.
+    let quality = wanted.quality;
     let tags = library.download_tags(&wanted.source);
     // The album's art as its owner shows it (embedded or a folder image),
     // kept as the folder's image: whatever the copy was encoded as, and no
@@ -356,7 +349,7 @@ fn place(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::files::tests::{library, until, wav};
-    use protocol::{Downloadable, LibraryQuery, PairingCommand, QualityFor};
+    use protocol::{Downloadable, LibraryQuery, PairingCommand, Quality, QualityFor};
 
     /// A, holding `files`, and B, linked to it with A's catalog and B's
     /// downloads running: B's library, the pairing, the folders.
@@ -446,6 +439,7 @@ mod tests {
         let set = |downloaded| LibraryQuery::SetDownloaded {
             member: member.clone(),
             downloaded,
+            quality: None,
         };
         library.query(set(true)).unwrap();
         until("downloaded", || downloaded(&library).len() == 1).await;
@@ -503,6 +497,7 @@ mod tests {
                 path: remote.id.clone(),
             },
             downloaded,
+            quality: None,
         };
         library.query(set(true)).unwrap();
         until("downloaded", || downloaded(&library).len() == 1).await;
@@ -531,6 +526,7 @@ mod tests {
             .query(LibraryQuery::SetDownloaded {
                 member,
                 downloaded: true,
+                quality: None,
             })
             .unwrap();
         until("downloaded", || downloaded(&library).len() == 1).await;
@@ -564,6 +560,7 @@ mod tests {
             .query(LibraryQuery::SetDownloaded {
                 member: Downloadable::Track { path: remote.id },
                 downloaded: true,
+                quality: None,
             })
             .unwrap();
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -592,6 +589,7 @@ mod tests {
             .query(LibraryQuery::SetDownloaded {
                 member: Downloadable::Track { path: remote.id },
                 downloaded: true,
+                quality: None,
             })
             .unwrap();
         until("failed", || library.status().downloads.error.is_some()).await;
@@ -618,6 +616,7 @@ mod tests {
             .query(LibraryQuery::SetDownloaded {
                 member: Downloadable::Album { album },
                 downloaded: true,
+                quality: None,
             })
             .unwrap();
         let (mut most, mut paused) = (0, false);
@@ -659,6 +658,7 @@ mod tests {
                 .query(LibraryQuery::SetDownloaded {
                     member: Downloadable::Track { path: remote.id },
                     downloaded: true,
+                    quality: None,
                 })
                 .unwrap();
         }

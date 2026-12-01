@@ -124,7 +124,9 @@ control isn't an add-on: it's the normal code path.
 - A **Downloaded** group per device: playlists (following their edits),
   albums, artists (later albums too) and single songs from linked engines
   are downloaded to Music/Motif at the download quality (Opus 256 by
-  default, written as Ogg Opus with its tags), scanned in as the same track
+  default, written as Ogg Opus with its tags) or one of their own (where
+  they overlap, the highest wins; changing it re-downloads in the background,
+  the old copy playing until replaced), scanned in as the same track
   as the source (by audio hash) so they're never streamed, and deleted when
   no member needs them. Three songs download at once (the owner encodes each
   on its own core); interrupted downloads resume from the chunks on disk.

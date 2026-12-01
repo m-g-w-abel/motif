@@ -294,10 +294,18 @@ pub fn resolve(file: &str, hash: &str) -> String {
 
 /// Bumped when the scanner reads files better, so rows it got wrong are
 /// re-read at the next scan, or when the table changes.
-const VERSION: i32 = 16;
+const VERSION: i32 = 17;
 
 fn upgrade(conn: &Connection) -> rusqlite::Result<()> {
     let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < 17 {
+        // Download qualities (#301): a member's (NULL: the setting), a copy's
+        // (NULL: made before they were kept, counted as the setting).
+        conn.execute_batch(
+            "ALTER TABLE download_members ADD COLUMN quality TEXT;
+             ALTER TABLE downloads ADD COLUMN quality TEXT;",
+        )?;
+    }
     // Steps for later versions go here, e.g. `if version < 17 { UPDATE tracks SET mtime = -1 … }`.
     if version < VERSION {
         conn.pragma_update(None, "user_version", VERSION)?;

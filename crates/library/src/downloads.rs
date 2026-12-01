@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use protocol::{DownloadStatus, Downloadable, Fetching, Quality, QueryResult};
+use protocol::{DownloadMember, DownloadStatus, Downloadable, Fetching, Quality, QueryResult};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{Error, Library, Result, db};
@@ -43,6 +43,9 @@ pub struct Wanted {
     pub codec: Option<String>,
     pub bitrate: Option<u32>,
     pub length: Option<std::time::Duration>,
+    /// What to fetch it as: the highest its members ask for, or the
+    /// original where encoding it would gain nothing.
+    pub quality: Quality,
 }
 
 /// Whether `dir` holds an image file: its album has its cover, and the next
@@ -205,9 +208,47 @@ fn source_of(conn: &Connection, path: &str) -> Result<(String, Option<String>)> 
     Ok((source, hash))
 }
 
-fn members(conn: &Connection) -> Result<Vec<(Downloadable, Option<String>)>> {
+/// How a quality is kept in the database: as the protocol names it.
+fn quality_text(quality: Quality) -> Option<String> {
+    serde_json::to_value(quality).ok()?.as_str().map(Into::into)
+}
+
+fn quality_of(text: Option<String>) -> Option<Quality> {
+    serde_json::from_value(serde_json::Value::String(text?)).ok()
+}
+
+/// Which of two qualities is higher: the original above any Opus bitrate.
+fn higher(a: Quality, b: Quality) -> Quality {
+    let rank = |q: Quality| q.kbps().unwrap_or(u32::MAX);
+    if rank(a) >= rank(b) { a } else { b }
+}
+
+/// What `track` comes as at `quality`: the original if encoding it gains nothing.
+fn effective(track: &Matched, quality: Quality) -> Quality {
+    match crate::transcode::plan(track.codec.as_deref(), track.bitrate, quality) {
+        Some(_) => quality,
+        None => Quality::Original,
+    }
+}
+
+fn wanted(track: &Matched, quality: Quality) -> Wanted {
+    Wanted {
+        source: track.path.clone(),
+        hash: track.hash.clone(),
+        name: track.name.clone(),
+        codec: track.codec.clone(),
+        bitrate: track.bitrate,
+        length: track.length,
+        quality,
+    }
+}
+
+/// Each member, its track's audio hash and its quality (`None`: the setting).
+type Member = (Downloadable, Option<String>, Option<Quality>);
+
+fn members(conn: &Connection) -> Result<Vec<Member>> {
     let mut stmt =
-        conn.prepare("SELECT kind, key, hash FROM download_members ORDER BY kind, key")?;
+        conn.prepare("SELECT kind, key, hash, quality FROM download_members ORDER BY kind, key")?;
     let rows = stmt.query_map([], |r| {
         let (kind, key): (String, String) = (r.get(0)?, r.get(1)?);
         let member = match kind.as_str() {
@@ -216,7 +257,7 @@ fn members(conn: &Connection) -> Result<Vec<(Downloadable, Option<String>)>> {
             "artist" => Downloadable::Artist { name: key },
             _ => Downloadable::Track { path: key },
         };
-        Ok((member, r.get(2)?))
+        Ok((member, r.get(2)?, quality_of(r.get(3)?)))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -315,19 +356,28 @@ impl Library {
     /// What the Downloaded group holds.
     pub(crate) fn downloaded(&self) -> Result<QueryResult> {
         let conn = self.db();
-        let members = members(&conn)?.into_iter().map(|(m, _)| m).collect();
+        let members = (members(&conn)?.into_iter())
+            .map(|(member, _, quality)| DownloadMember { member, quality })
+            .collect();
         let mut stmt = conn.prepare("SELECT path FROM download_excluded ORDER BY path")?;
         let excluded = stmt.query_map([], |r| r.get(0))?;
         let excluded = excluded.collect::<rusqlite::Result<_>>()?;
         Ok(QueryResult::Downloaded { members, excluded })
     }
 
-    /// Adds `member` to the Downloaded group, or takes it out. Safe to repeat.
-    /// A song taken out that another member takes in stays out of it, until
-    /// it is added again or that member is taken out.
-    pub(crate) fn set_downloaded(&self, member: &Downloadable, downloaded: bool) -> Result<()> {
+    /// Adds `member` to the Downloaded group at `quality` (`None`: the
+    /// setting; one in already takes the new quality), or takes it out. Safe
+    /// to repeat. A song taken out that another member takes in stays out of
+    /// it, until it is added again or that member is taken out.
+    pub(crate) fn set_downloaded(
+        &self,
+        member: &Downloadable,
+        downloaded: bool,
+        quality: Option<Quality>,
+    ) -> Result<()> {
         let conn = self.db();
         let (kind, key) = kind(member);
+        let quality = quality.and_then(quality_text);
         if let Downloadable::Track { path } = member {
             let (source, hash) = source_of(&conn, path)?;
             conn.execute(
@@ -340,12 +390,12 @@ impl Library {
             )?;
             if downloaded {
                 conn.execute(
-                    "INSERT INTO download_members (kind, key, hash) VALUES ('track', ?1, ?2)",
-                    params![source, hash],
+                    "INSERT INTO download_members (kind, key, hash, quality) VALUES ('track', ?1, ?2, ?3)",
+                    params![source, hash, quality],
                 )?;
             } else {
                 let mut taken = false;
-                for (member, h) in members(&conn)? {
+                for (member, h, _) in members(&conn)? {
                     let tracks = tracks_of(&conn, &member, h.as_deref())?;
                     taken |= (tracks.iter())
                         .any(|t| t.path == source || (hash.is_some() && t.hash == hash));
@@ -375,8 +425,9 @@ impl Library {
             )?;
         } else {
             conn.execute(
-                "INSERT OR IGNORE INTO download_members (kind, key) VALUES (?1, ?2)",
-                [kind, key],
+                "INSERT INTO download_members (kind, key, quality) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (kind, key) DO UPDATE SET quality = excluded.quality",
+                params![kind, key, quality],
             )?;
         }
         drop(conn);
@@ -435,68 +486,68 @@ impl Library {
     }
 
     /// The linked engines' tracks the Downloaded group takes in that aren't
-    /// here, and the copies Motif downloaded that no member needs any more.
-    /// `quality` is the download quality, which sizes the auto-fill's copies.
-    pub fn download_plan(&self, quality: Quality) -> Result<Plan> {
+    /// here at the quality asked for, and the copies Motif downloaded that no
+    /// member needs any more. `default` is the download quality setting: the
+    /// auto-fill's and that of members without their own. A song several
+    /// members take in comes at the highest they ask for.
+    pub fn download_plan(&self, default: Quality) -> Result<Plan> {
         let auto = self.download_auto();
         let conn = self.db();
+        let key = |t: &Matched| t.hash.clone().unwrap_or_else(|| t.path.clone());
         let mut all = Vec::new();
-        for (member, hash) in members(&conn)? {
+        let mut asked = std::collections::HashMap::new();
+        for (member, hash, quality) in members(&conn)? {
+            let quality = quality.unwrap_or(default);
             for track in tracks_of(&conn, &member, hash.as_deref())? {
                 let excluded = conn
                     .prepare_cached("SELECT 1 FROM download_excluded WHERE path = ?1 OR hash = ?2")?
                     .exists(params![track.path, track.hash])?;
                 if !excluded {
+                    let q = asked.entry(key(&track)).or_insert(quality);
+                    *q = higher(*q, quality);
                     all.push(track);
                 }
             }
         }
-        let here = |hash: &Option<String>| -> Result<bool> {
+        // The user's own file of it (not a copy Motif made).
+        let mine = |hash: &Option<String>| -> Result<bool> {
             let Some(hash) = hash else { return Ok(false) };
             Ok(conn
                 .prepare_cached(
                     "SELECT 1 FROM tracks WHERE audio_hash = ?1 AND device = '' AND missing = 0
-                     UNION SELECT 1 FROM downloads WHERE hash = ?1",
+                     AND path NOT IN (SELECT path FROM downloads)",
                 )?
                 .exists([hash])?)
         };
-        let downloaded = |source: &str| -> Result<bool> {
-            Ok(conn
-                .prepare_cached("SELECT 1 FROM downloads WHERE source = ?1")?
-                .exists([source])?)
+        // A copy of it here at `quality`; one from before qualities were kept counts as the setting.
+        let copied = |track: &Matched, quality: Quality| -> Result<bool> {
+            let mut stmt = conn
+                .prepare_cached("SELECT quality FROM downloads WHERE source = ?1 OR hash = ?2")?;
+            let made = stmt.query_map(params![track.path, track.hash], |r| r.get(0))?;
+            for made in made {
+                let made = quality_of(made?).unwrap_or_else(|| effective(track, default));
+                if made == quality {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         };
         let mut plan = Plan::default();
         let mut taken = std::collections::HashSet::new();
         for track in &all {
-            let key = track.hash.clone().unwrap_or_else(|| track.path.clone());
-            if track.device.is_empty()
-                || track.missing
-                || !taken.insert(key)
-                || here(&track.hash)?
-                || downloaded(&track.path)?
-            {
+            if track.device.is_empty() || track.missing || !taken.insert(key(track)) {
                 continue;
             }
-            plan.fetch.push(Wanted {
-                source: track.path.clone(),
-                hash: track.hash.clone(),
-                name: track.name.clone(),
-                codec: track.codec.clone(),
-                bitrate: track.bitrate,
-                length: track.length,
-            });
+            let quality = effective(track, asked[&key(track)]);
+            if !mine(&track.hash)? && !copied(track, quality)? {
+                plan.fetch.push(wanted(track, quality));
+            }
         }
         if let Some(mb) = auto {
-            for track in auto_fill(&conn, &all, u64::from(mb) * 1_000_000, quality)? {
-                if !here(&track.hash)? && !downloaded(&track.path)? {
-                    plan.fetch.push(Wanted {
-                        source: track.path.clone(),
-                        hash: track.hash.clone(),
-                        name: track.name.clone(),
-                        codec: track.codec.clone(),
-                        bitrate: track.bitrate,
-                        length: track.length,
-                    });
+            for track in auto_fill(&conn, &all, u64::from(mb) * 1_000_000, default)? {
+                let quality = effective(&track, default);
+                if !mine(&track.hash)? && !copied(&track, quality)? {
+                    plan.fetch.push(wanted(&track, quality));
                 }
                 all.push(track);
             }
@@ -595,9 +646,14 @@ impl Library {
             .to_str()
             .ok_or_else(|| Error::Other("file name is not UTF-8".into()))?;
         conn.execute(
-            "INSERT OR REPLACE INTO downloads (path, source, hash) VALUES (?1, ?2, ?3)",
-            params![text, wanted.source, wanted.hash],
+            "INSERT OR REPLACE INTO downloads (path, source, hash, quality) VALUES (?1, ?2, ?3, ?4)",
+            params![text, wanted.source, wanted.hash, quality_text(wanted.quality)],
         )?;
+        // The copies it replaces (at another quality), kept playing until now.
+        let replaced: Vec<String> = conn
+            .prepare("SELECT path FROM downloads WHERE (source = ?1 OR hash = ?2) AND path != ?3")?
+            .query_map(params![wanted.source, wanted.hash, text], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let roots = db::roots(&conn)?;
         if !roots.iter().any(|root| path.starts_with(root)) {
             std::fs::create_dir_all(&folder)?;
@@ -609,6 +665,10 @@ impl Library {
             self.roots_changed(&conn)?;
         } else {
             let _ = self.scanner.send(crate::scan::Request::Changed);
+        }
+        drop(conn);
+        for old in replaced {
+            self.remove_download(Path::new(&old))?;
         }
         Ok(())
     }
@@ -981,9 +1041,9 @@ mod tests {
         let a1 = remote(&library, 1, "One", "Alpha", "h1");
         let a2 = remote(&library, 2, "Two", "Alpha", "h2");
         remote(&library, 3, "Three", "Beta", "h3");
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         // Again: safe to repeat.
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         assert_eq!(fetched(&library), [a1, a2]);
         let plan = library.download_plan(Quality::Original).unwrap();
         assert_eq!(plan.fetch[0].name, Path::new("Band/Alpha/01 One"));
@@ -991,7 +1051,9 @@ mod tests {
         assert!(fetched(&library).is_empty(), "downloaded twice");
         assert!(removed(&library).is_empty());
 
-        library.set_downloaded(&album("Alpha"), false).unwrap();
+        library
+            .set_downloaded(&album("Alpha"), false, None)
+            .unwrap();
         assert_eq!(removed(&library), saved);
         assert!(saved.iter().all(|p| !p.exists()));
         // Its folders went with it.
@@ -1003,11 +1065,13 @@ mod tests {
     fn a_download_whose_folder_was_deleted_by_hand_is_forgotten() {
         let (library, dir) = library("gone");
         remote(&library, 1, "One", "Alpha", "h1");
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download(&library);
         std::fs::remove_dir_all(library.download_folder().join("Band")).unwrap();
 
-        library.set_downloaded(&album("Alpha"), false).unwrap();
+        library
+            .set_downloaded(&album("Alpha"), false, None)
+            .unwrap();
         assert_eq!(removed(&library), saved);
         // Forgotten, so not planned for removal again.
         assert!(removed(&library).is_empty());
@@ -1031,7 +1095,7 @@ mod tests {
         let (mut library, dir) = library("vanished");
         quiet(&mut library);
         let source = remote(&library, 1, "One", "Alpha", "h1");
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
         scanned_copy(&library, &saved[0], "h1");
         assert!(fetched(&library).is_empty());
@@ -1081,7 +1145,7 @@ mod tests {
         let (mut library, dir) = library("source-device");
         quiet(&mut library);
         remote(&library, 1, "One", "Alpha", "h1");
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
         // Hashed as its own audio (an Opus copy of a FLAC), the source's not matching.
         scanned_copy(&library, &saved[0], "own");
@@ -1114,7 +1178,7 @@ mod tests {
         let (mut library, dir) = library("adopt");
         quiet(&mut library);
         remote(&library, 1, "One", "Alpha", "h1");
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
         scanned_copy(&library, &saved[0], "own");
         let hash = |library: &Library| -> String {
@@ -1147,7 +1211,7 @@ mod tests {
                 [&source],
             )
             .unwrap();
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
         scanned_copy(&library, &saved[0], "own");
         // It has one now, which the catalog merge never reported for this copy.
@@ -1210,7 +1274,7 @@ mod tests {
         let (mut library, dir) = library("emptied");
         quiet(&mut library);
         remote(&library, 1, "One", "Alpha", "h1");
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
         scanned_copy(&library, &saved[0], "h1");
         let folder = library.download_folder();
@@ -1264,7 +1328,7 @@ mod tests {
         crate::playlists::create(&library.db(), device, "p", "Mix", std::slice::from_ref(&a1))
             .unwrap();
         let member = Downloadable::Playlist { id: "p".into() };
-        library.set_downloaded(&member, true).unwrap();
+        library.set_downloaded(&member, true, None).unwrap();
         assert_eq!(fetched(&library), std::slice::from_ref(&a1));
         download(&library);
         crate::playlists::add(&library.db(), device, "p", "op", std::slice::from_ref(&a2)).unwrap();
@@ -1285,32 +1349,40 @@ mod tests {
         let (library, dir) = library("exclude");
         let a1 = remote(&library, 1, "One", "Alpha", "h1");
         remote(&library, 2, "Two", "Alpha", "h2");
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download(&library);
         // Taken out from its copy's row (twice: safe to repeat).
         let copy = Downloadable::Track {
             path: saved[0].to_str().unwrap().into(),
         };
-        library.set_downloaded(&copy, false).unwrap();
-        library.set_downloaded(&copy, false).unwrap();
+        library.set_downloaded(&copy, false, None).unwrap();
+        library.set_downloaded(&copy, false, None).unwrap();
         assert_eq!(removed(&library), [saved[0].clone()]);
         assert!(fetched(&library).is_empty(), "came back with its album");
         assert!(saved[1].exists());
         let QueryResult::Downloaded { members, excluded } = library.downloaded().unwrap() else {
             panic!("not the members");
         };
-        assert_eq!(members, [album("Alpha")]);
+        assert_eq!(
+            members,
+            [DownloadMember {
+                member: album("Alpha"),
+                quality: None
+            }]
+        );
         assert_eq!(excluded, std::slice::from_ref(&a1));
 
         // Downloaded again.
         let song = Downloadable::Track { path: a1.clone() };
-        library.set_downloaded(&song, true).unwrap();
+        library.set_downloaded(&song, true, None).unwrap();
         assert_eq!(fetched(&library), std::slice::from_ref(&a1));
-        library.set_downloaded(&song, false).unwrap();
+        library.set_downloaded(&song, false, None).unwrap();
         assert!(fetched(&library).is_empty());
         // Taking the album out clears what was taken out of it.
-        library.set_downloaded(&album("Alpha"), false).unwrap();
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library
+            .set_downloaded(&album("Alpha"), false, None)
+            .unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         assert_eq!(fetched(&library), [a1]);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1320,12 +1392,14 @@ mod tests {
         let (library, dir) = library("shared");
         let a1 = remote(&library, 1, "One", "Alpha", "h1");
         remote(&library, 2, "Two", "Alpha", "h2");
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let song = Downloadable::Track { path: a1 };
-        library.set_downloaded(&song, true).unwrap();
+        library.set_downloaded(&song, true, None).unwrap();
         let saved = download(&library);
         assert_eq!(saved.len(), 2, "the shared track downloaded twice");
-        library.set_downloaded(&album("Alpha"), false).unwrap();
+        library
+            .set_downloaded(&album("Alpha"), false, None)
+            .unwrap();
         let gone = removed(&library);
         assert_eq!(gone.len(), 1);
         assert!(gone[0].ends_with("02 Two.flac"), "{gone:?}");
@@ -1355,7 +1429,7 @@ mod tests {
             }],
         };
         library.merge_catalog("e", page(0, None)).unwrap();
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let wanted = library
             .download_plan(Quality::Original)
             .unwrap()
@@ -1417,12 +1491,12 @@ mod tests {
         let artist = Downloadable::Artist {
             name: "Band".into(),
         };
-        library.set_downloaded(&artist, true).unwrap();
+        library.set_downloaded(&artist, true, None).unwrap();
         assert_eq!(fetched(&library), std::slice::from_ref(&a1));
         let later = remote(&library, 3, "Three", "Gamma", "h3");
         assert_eq!(fetched(&library), [a1, later]);
         // Never the user's own file.
-        library.set_downloaded(&artist, false).unwrap();
+        library.set_downloaded(&artist, false, None).unwrap();
         assert!(
             library
                 .download_plan(Quality::Original)
@@ -1469,7 +1543,7 @@ mod tests {
             mb(path, size);
         }
         // The manual member is played most, and alone is over the cap.
-        library.set_downloaded(&album("Alpha"), true).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
         play(&library, &a1, "h1", 9);
         play(&library, "/elsewhere/two.flac", "h2", 3);
         play(&library, &b3, "h3", 2);
@@ -1494,7 +1568,7 @@ mod tests {
 
         // Taken out by hand, an auto copy stays out; Three fills its room.
         let two = Downloadable::Track { path: b2.clone() };
-        library.set_downloaded(&two, false).unwrap();
+        library.set_downloaded(&two, false, None).unwrap();
         assert_eq!(removed(&library).len(), 1);
         assert_eq!(fetched(&library), std::slice::from_ref(&b3));
         download(&library);
@@ -1546,5 +1620,149 @@ mod tests {
         library.set_download_status(1, None);
         assert_eq!(rates(&library), (10, 0));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What the plan fetches and at what quality, the setting being `default`.
+    fn qualities(library: &Library, default: Quality) -> Vec<(String, Quality)> {
+        let plan = library.download_plan(default).unwrap();
+        let mut got: Vec<_> = plan
+            .fetch
+            .into_iter()
+            .map(|w| (w.source, w.quality))
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        got
+    }
+
+    /// Downloads everything planned at `default`, as the server does.
+    fn download_at(library: &Library, default: Quality) -> Vec<PathBuf> {
+        let folder = library.download_folder();
+        let mut saved = Vec::new();
+        for wanted in library.download_plan(default).unwrap().fetch {
+            let ext = match wanted.quality {
+                Quality::Original => "flac",
+                _ => "opus",
+            };
+            let path = folder.join(&wanted.name).with_extension(ext);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            library.add_download(&path, &wanted).unwrap();
+            saved.push(path);
+        }
+        saved
+    }
+
+    #[test]
+    fn overlapping_members_take_the_highest_quality_and_default_follows_the_setting() {
+        let (library, dir) = library("quality-overlap");
+        let a1 = remote(&library, 1, "One", "Alpha", "h1");
+        let a2 = remote(&library, 2, "Two", "Alpha", "h2");
+        let song = Downloadable::Track { path: a1.clone() };
+        library
+            .set_downloaded(&album("Alpha"), true, Some(Quality::Opus128))
+            .unwrap();
+        library
+            .set_downloaded(&song, true, Some(Quality::Original))
+            .unwrap();
+        assert_eq!(
+            qualities(&library, Quality::Opus96),
+            [
+                (a1.clone(), Quality::Original),
+                (a2.clone(), Quality::Opus128)
+            ]
+        );
+        // Back to the default: it follows the setting, and the song still wins its own.
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
+        assert_eq!(
+            qualities(&library, Quality::Opus192),
+            [
+                (a1.clone(), Quality::Original),
+                (a2.clone(), Quality::Opus192)
+            ]
+        );
+        let members = match library.downloaded().unwrap() {
+            QueryResult::Downloaded { members, .. } => members,
+            other => panic!("{other:?}"),
+        };
+        let quality = |m: &Downloadable| members.iter().find(|d| d.member == *m).unwrap().quality;
+        assert_eq!(quality(&album("Alpha")), None);
+        assert_eq!(quality(&song), Some(Quality::Original));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_lossy_song_is_never_planned_above_what_it_is() {
+        let (library, dir) = library("quality-lossy");
+        let a1 = remote(&library, 1, "One", "Alpha", "h1");
+        library
+            .db()
+            .execute(
+                "UPDATE tracks SET codec = 'MP3', bitrate = 128 WHERE path = ?1",
+                [&a1],
+            )
+            .unwrap();
+        library
+            .set_downloaded(&album("Alpha"), true, Some(Quality::Opus192))
+            .unwrap();
+        assert_eq!(
+            qualities(&library, Quality::Opus96),
+            [(a1, Quality::Original)]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn changing_a_members_quality_downloads_it_again_and_keeps_the_old_copy_until_replaced() {
+        let (library, dir) = library("quality-change");
+        let a1 = remote(&library, 1, "One", "Alpha", "h1");
+        let a2 = remote(&library, 2, "Two", "Alpha", "h2");
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
+        let old = download_at(&library, Quality::Original);
+        assert!(qualities(&library, Quality::Original).is_empty());
+
+        // Safe to repeat.
+        for _ in 0..2 {
+            library
+                .set_downloaded(&album("Alpha"), true, Some(Quality::Opus128))
+                .unwrap();
+        }
+        assert_eq!(
+            qualities(&library, Quality::Original),
+            [(a1, Quality::Opus128), (a2, Quality::Opus128)]
+        );
+        // The old copies stay, playable, while the new ones come.
+        assert!(removed(&library).is_empty());
+        assert!(old.iter().all(|p| p.exists()));
+
+        let new = download_at(&library, Quality::Original);
+        assert!(
+            old.iter().all(|p| !p.exists()),
+            "the old copies were replaced"
+        );
+        assert!(new.iter().all(|p| p.exists()));
+        assert!(qualities(&library, Quality::Original).is_empty());
+        assert!(removed(&library).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_from_before_qualities_were_kept_counts_as_the_setting() {
+        let (library, dir) = library("quality-legacy");
+        let a1 = remote(&library, 1, "One", "Alpha", "h1");
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
+        download_at(&library, Quality::Opus256);
+        library
+            .db()
+            .execute("UPDATE downloads SET quality = NULL", [])
+            .unwrap();
+        assert!(qualities(&library, Quality::Opus256).is_empty());
+        library
+            .set_downloaded(&album("Alpha"), true, Some(Quality::Original))
+            .unwrap();
+        assert_eq!(
+            qualities(&library, Quality::Opus256),
+            [(a1, Quality::Original)]
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

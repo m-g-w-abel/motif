@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getApp } from '../../context';
-  import { keyOf, memberLabel } from '../../downloads.svelte';
+  import { contextMenu } from '../../contextMenu.svelte';
+  import { keyOf, memberLabel, qualityLabel } from '../../downloads.svelte';
   import type { Downloadable } from '../../protocol/Downloadable';
   import Icon from '../Icon.svelte';
   import DownloadMark from '../DownloadMark.svelte';
@@ -58,6 +59,13 @@
   const status = $derived(downloads.status);
   const canChange = $derived(engine.can('library'));
   const rate = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB/s`;
+
+  /** Opens the qualities to download `m` at, below the button pressed. */
+  function pickQuality(e: MouseEvent, m: Downloadable) {
+    const button = e.currentTarget as HTMLElement;
+    const box = button.getBoundingClientRect();
+    contextMenu.show(downloads.qualityItems([m]), box.right - 200, box.bottom + 4, button, true);
+  }
 </script>
 
 <div class="downloaded">
@@ -74,6 +82,7 @@
   <ul class="members">
     {#each rows as { member, row } (idOf(member))}
       {@const counted = downloads.progress.get(keyOf(member))}
+      {@const quality = qualityLabel(downloads.quality(member) ?? null)}
       <li>
         <button class="member" disabled={member.kind !== 'album' && member.kind !== 'playlist'} onclick={() => open(member, row.title)}>
           <span class="cover">
@@ -91,6 +100,7 @@
           {/if}
         </button>
         {#if canChange}
+          <button class="quality" aria-haspopup="menu" aria-label="Download quality: {quality}" title="Download quality" onclick={(e) => pickQuality(e, member)}>{quality}</button>
           <button class="icon-button" aria-label="Remove download: {row.title}" title="Remove download" onclick={() => downloads.remove([member])}>
             <Icon name="close" size={16} />
           </button>
@@ -152,6 +162,23 @@
     color: var(--text);
     text-align: left;
     cursor: pointer;
+  }
+
+  .quality {
+    flex: none;
+    padding: var(--space-1) var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.88em;
+    cursor: pointer;
+  }
+
+  .quality:hover {
+    background: var(--hover);
+    color: var(--text);
   }
 
   .member:disabled {
