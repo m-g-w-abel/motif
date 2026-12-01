@@ -264,3 +264,5 @@ npm test
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+The bundled Allo typeface (`apps/ui/src/fonts`) is under the SIL Open Font License 1.1 (`OFL.txt`).

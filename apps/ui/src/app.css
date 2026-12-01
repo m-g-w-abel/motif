@@ -3,8 +3,16 @@
  * colours below are fallbacks: the active theme (lib/themes.ts) and accent
  * from Settings overwrite them at runtime.
  */
+
+/* Allo (fonts/OFL.txt): the default font, a variable one; themes and Settings → Interface can pick others. */
+@font-face {
+  font-family: 'Allo';
+  src: url('./fonts/AlloVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
 :root {
-  --font-sans: 'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-sans: 'Allo', 'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Code', monospace;
 
   --radius-sm: 2px;
@@ -69,6 +77,10 @@ body {
   color: var(--text);
   font-family: var(--font-sans);
   font-size: var(--font-size);
+  /* Allo's roundness (fonts without the axis ignore it). */
+  font-variation-settings: 'ROND' 70;
+  /* No contextual alternates: Allo's turn "->" and the like into arrows. */
+  font-variant-ligatures: no-contextual;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
