@@ -8,4 +8,4 @@ export type PairingCommand = { "type": "start" } | { "type": "cancel" } | { "typ
  * The token this engine keeps to control the sender's engine:
  * pairing is mutual. Engines from before send none.
  */
-token?: string, };
+token?: string, } | { "type": "start_jam" } | { "type": "end_jam" } | { "type": "kick_guest", guest: number, } | { "type": "block_guest", guest: number, } | { "type": "unblock_guest", key: string, };

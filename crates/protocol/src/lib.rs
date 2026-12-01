@@ -273,6 +273,14 @@ pub enum Event {
     Pairing {
         state: PairingState,
     },
+    /// The jam this connection is a guest in, on connecting and whenever
+    /// it changes. Only sent to guests (hosts read [`PairingState::jam`]).
+    Jam {
+        /// What the host engine is called.
+        host: String,
+        /// Every guest's name, this one's too, in order of joining.
+        guests: Vec<String>,
+    },
 }
 
 /// Settings for integrations with outside services (lyrics, scrobbling…),
@@ -1270,6 +1278,23 @@ pub enum PairingCommand {
         #[ts(optional)]
         token: Option<String>,
     },
+    /// Opens a jam session ([`PairingState::jam`]) with a new ticket; safe
+    /// to repeat (keeps the one open). Turns the LAN on, as pairing does.
+    StartJam,
+    /// Ends it: every guest is dropped and the ticket stops working.
+    EndJam,
+    /// Drops a guest ([`JamGuest::id`]) now; it may join again.
+    KickGuest {
+        guest: u32,
+    },
+    /// Drops a guest and refuses its device key from now on, in later
+    /// sessions too. Browser guests have no key: this only drops them.
+    BlockGuest {
+        guest: u32,
+    },
+    UnblockGuest {
+        key: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
@@ -1291,6 +1316,81 @@ pub struct PairingState {
     pub lan: LanState,
     pub mpd: MpdState,
     pub net: NetState,
+    pub jam: JamState,
+}
+
+/// Jam sessions hosted here: guests join with the ticket, over iroh
+/// (`motif/jam/1`) or on the LAN (`POST /jam`, then `/ws` with the token).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamState {
+    /// The session open now, if any.
+    pub session: Option<JamSession>,
+    /// App guests, remembered by device key between sessions.
+    pub known: Vec<KnownGuest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamSession {
+    pub ticket: JamTicket,
+    /// In order of joining; at most 32.
+    pub guests: Vec<JamGuest>,
+}
+
+/// What a guest needs to join: where the host is and the session secret.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamTicket {
+    /// The host's iroh endpoint id (its engine key, hex).
+    pub engine_key: String,
+    /// Proves a guest got the ticket (hex); new for every session. Over
+    /// iroh every stream starts with it, before anything else.
+    pub secret: String,
+    /// The host's direct addresses (`ip:port`, UDP), while iroh runs.
+    pub direct: Vec<String>,
+    /// Its home relay, without the trailing dot WebKit can't reach.
+    pub relay: Option<String>,
+    /// Where its server listens on the LAN (`ip:port`), while it does.
+    pub lan: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamGuest {
+    pub id: u32,
+    pub name: String,
+    /// Its device key, for app guests joining over iroh.
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct KnownGuest {
+    pub key: String,
+    /// The name it last joined under.
+    pub name: String,
+    pub blocked: bool,
+}
+
+/// Body of `POST /jam`: joins the open session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamJoin {
+    /// [`JamTicket::secret`].
+    pub secret: String,
+    pub name: String,
+}
+
+/// Answer to [`JamJoin`]; refusals are a 403 with the reason as text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamJoined {
+    /// For `/ws` and artwork, like a paired device's token; works until
+    /// the guest leaves, is kicked or the session ends.
+    pub token: String,
+    /// This guest's [`JamGuest::id`].
+    pub guest: u32,
 }
 
 /// How linked engines reach each other (iroh, end-to-end encrypted).

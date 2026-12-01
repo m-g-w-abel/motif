@@ -30,16 +30,19 @@ pub enum Alpn {
     Catalog,
     Files,
     Art,
+    /// A jam guest's: any key, while a session is open.
+    Jam,
 }
 
 impl Alpn {
-    pub const ALL: [Alpn; 6] = [
+    pub const ALL: [Alpn; 7] = [
         Alpn::Link,
         Alpn::Remote,
         Alpn::Sync,
         Alpn::Catalog,
         Alpn::Files,
         Alpn::Art,
+        Alpn::Jam,
     ];
 
     pub fn bytes(self) -> &'static [u8] {
@@ -50,6 +53,7 @@ impl Alpn {
             Alpn::Catalog => b"motif/catalog/1",
             Alpn::Files => b"motif/files/1",
             Alpn::Art => b"motif/art/1",
+            Alpn::Jam => b"motif/jam/1",
         }
     }
 
@@ -82,8 +86,12 @@ pub fn check_relay(url: &str) -> Result<(), String> {
         .map_err(|_| format!("{url} is not a relay URL"))
 }
 
-/// Says whether a key (hex) is linked; asked at every handshake.
+/// Says whether a key (hex) is linked.
 pub type Linked = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Says whether a key (hex) may connect for an [`Alpn`]; asked at every
+/// handshake.
+pub type Admit = Arc<dyn Fn(&str, Alpn) -> bool + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Net {
@@ -105,7 +113,7 @@ impl Net {
         secret: [u8; 32],
         port: u16,
         relays: &Relays,
-        linked: Linked,
+        linked: Admit,
     ) -> Result<Self, String> {
         let endpoint = match endpoint(secret, port, relays, linked.clone()).await {
             Err(err) if port != 0 => {
@@ -140,6 +148,16 @@ impl Net {
         PeerAddr {
             direct: addr.ip_addrs().copied().collect(),
             relay: addr.relay_urls().next().map(|u| u.to_string()),
+        }
+    }
+
+    /// Calls `f` whenever where this engine can be reached
+    /// ([`Net::addr`]) changes, until the endpoint closes.
+    pub async fn follow_addr(&self, mut f: impl FnMut()) {
+        use iroh::Watcher;
+        let mut watcher = self.endpoint.watch_addr();
+        while watcher.updated().await.is_ok() {
+            f();
         }
     }
 
@@ -367,7 +385,7 @@ async fn endpoint(
     secret: [u8; 32],
     port: u16,
     relays: &Relays,
-    linked: Linked,
+    linked: Admit,
 ) -> Result<Endpoint, String> {
     let any4 = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port);
     let any6 = SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), port);
@@ -394,9 +412,9 @@ async fn endpoint(
     builder.bind().await.map_err(|e| e.to_string())
 }
 
-/// Refuses every key that isn't linked, right after the handshake: before
-/// any stream, either way.
-struct Gate(Linked);
+/// Refuses every key not admitted for its ALPN, right after the
+/// handshake: before any stream, either way.
+struct Gate(Admit);
 
 impl std::fmt::Debug for Gate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -406,10 +424,10 @@ impl std::fmt::Debug for Gate {
 
 impl EndpointHooks for Gate {
     async fn after_handshake<'a>(&'a self, conn: &'a Connection) -> AfterHandshakeOutcome {
-        if (self.0)(&key(conn)) {
+        if Alpn::of(conn.alpn()).is_some_and(|alpn| (self.0)(&key(conn), alpn)) {
             return AfterHandshakeOutcome::Accept;
         }
-        tracing::info!(key = %key(conn), "iroh: refused an engine that isn't linked");
+        tracing::info!(key = %key(conn), "iroh: refused a key that isn't let in");
         AfterHandshakeOutcome::Reject {
             error_code: NOT_LINKED.into(),
             reason: b"not linked".to_vec(),
@@ -441,7 +459,7 @@ mod tests {
     /// An engine with key `secret` that is linked with the one with `peer`.
     async fn net(secret: u8, peer: Option<u8>) -> Net {
         let peer = peer.map(key_of);
-        let linked: Linked = Arc::new(move |key| peer.as_deref() == Some(key));
+        let linked: Admit = Arc::new(move |key, _| peer.as_deref() == Some(key));
         Net::bind([secret; 32], 0, &Relays::Off, linked)
             .await
             .unwrap()
