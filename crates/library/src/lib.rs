@@ -399,9 +399,13 @@ impl Library {
                 drop(conn);
                 self.downloaded()?
             }
-            LibraryQuery::SetDownloaded { member, downloaded } => {
+            LibraryQuery::SetDownloaded {
+                member,
+                downloaded,
+                quality,
+            } => {
                 drop(conn);
-                self.set_downloaded(&member, downloaded)?;
+                self.set_downloaded(&member, downloaded, quality)?;
                 QueryResult::Done
             }
             LibraryQuery::SetDownloadFolder { path } => {

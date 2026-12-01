@@ -65,15 +65,6 @@
   let editing = $state(false);
   /** A launcher shortcut's icon: the artwork `art`, at launcher size. */
   const cover = (art: string | null | undefined) => (art ? library.artUrl(art, 256, true) : null);
-  // An album's or playlist's ⋮ sheet also holds the page's own actions.
-  const pageItems = $derived<MenuItem[]>(
-    playlist
-      ? [
-          ...playlists.menu(playlist, () => views.back()).filter((item) => item.label !== 'Play'),
-          ...(engine.can('library') ? [{ label: 'Edit songs…', run: () => (editing = true) }] : []),
-        ]
-      : [],
-  );
 
   // A category's header: its round icon and title, then the toolbar.
   const category = CATEGORIES.find((c) => c.kind === view.kind);
@@ -190,6 +181,17 @@
   /** The page's album or playlist as a member of the Downloaded group, and, with songs elsewhere or in the group, its Download or Remove download. */
   const member: Downloadable | null = view.kind === 'album' ? { kind: 'album', album: view.key } : view.kind === 'playlist' ? { kind: 'playlist', id: view.id } : null;
   const download = $derived(member && (pageCloud || downloads.has(member)) ? downloads.items([member])[0] : undefined);
+  // An album's or playlist's ⋮ sheet also holds the page's own actions.
+  const pageItems = $derived<MenuItem[]>([
+    ...(playlist
+      ? [
+          ...playlists.menu(playlist, () => views.back()).filter((item) => item.label !== 'Play'),
+          ...(engine.can('library') ? [{ label: 'Edit songs…', run: () => (editing = true) }] : []),
+        ]
+      : []),
+    // Download quality (Download itself is the page's button).
+    ...(member && (pageCloud || downloads.has(member)) ? downloads.items([member]).slice(1) : []),
+  ]);
   /** The page's cover and title fly from and to its card (`AlbumGrid`). */
   const card = view.kind === 'album' ? `album:${view.key}` : view.kind === 'playlist' ? `playlist:${view.id}` : '';
 </script>

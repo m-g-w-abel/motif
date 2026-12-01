@@ -1,15 +1,28 @@
-import type { MenuItem } from './contextMenu.svelte';
+import { contextMenu, type MenuItem } from './contextMenu.svelte';
 import { elsewhere } from './devices';
 import type { EngineClient } from './engine.svelte';
 import { NO_FILTER } from './library.svelte';
 import type { Downloadable } from './protocol/Downloadable';
 import type { LibraryTrack } from './protocol/LibraryTrack';
+import type { Quality } from './protocol/Quality';
 import type { TrackRef } from './protocol/TrackRef';
 import { toasts } from './toast.svelte';
 
 /** A member's identity, for comparing them. */
 export const keyOf = (m: Downloadable) =>
   m.kind === 'playlist' ? `playlist:${m.id}` : m.kind === 'album' ? `album:${m.album}` : m.kind === 'artist' ? `artist:${m.name}` : `track:${m.path}`;
+
+/** The qualities to download at, by name. */
+export const QUALITIES: [Quality, string][] = [
+  ['original', 'Original'],
+  ['opus256', 'Opus 256 kbps'],
+  ['opus192', 'Opus 192 kbps'],
+  ['opus128', 'Opus 128 kbps'],
+  ['opus96', 'Opus 96 kbps'],
+];
+
+/** A member's quality by name: null follows the setting. */
+export const qualityLabel = (q: Quality | null) => QUALITIES.find(([id]) => id === q)?.[1] ?? 'Default';
 
 /** How the Downloaded view names a member that isn't a playlist or a track (those are looked up). */
 export function memberLabel(m: Downloadable): { title: string; line: string } {
@@ -46,6 +59,8 @@ export const trackMembers = (tracks: TrackRef[]): Downloadable[] =>
 /** This device's Downloaded group (#245), kept by its engine: what it keeps copies of from linked engines. */
 export class Downloads {
   members = $state.raw<Downloadable[]>([]);
+  /** Each member's download quality, by member; null follows the setting. */
+  qualities = $state.raw(new Map<string, Quality | null>());
   #keys = $derived(new Set(this.members.map(keyOf)));
   /** Each member's songs here and in all, by member; worked out again as the library changes. */
   progress = $state.raw(new Map<string, { here: number; total: number }>());
@@ -84,14 +99,16 @@ export class Downloads {
       .query({ type: 'downloaded' })
       .then(async (r) => {
         if (r.type !== 'downloaded' || n < this.#shownSync) return;
-        this.members = r.members;
+        const members = r.members.map((m) => m.member);
+        this.members = members;
+        this.qualities = new Map(r.members.map((m) => [keyOf(m.member), m.quality]));
         // Songs taken out of their member are no longer its.
         const out = new Set(r.excluded ?? []);
         const songsOf = (m: Downloadable) => this.tracksOf(m).then((rows) => rows.filter((row) => !out.has(row.track.id)));
-        const songs = await Promise.all(r.members.map((m) => songsOf(m).catch(() => undefined)));
+        const songs = await Promise.all(members.map((m) => songsOf(m).catch(() => undefined)));
         if (n < this.#shownSync) return;
         this.#shownSync = n;
-        this.progress = new Map(r.members.flatMap((m, i) => (songs[i] ? [[keyOf(m), progress(songs[i])]] : [])));
+        this.progress = new Map(members.flatMap((m, i) => (songs[i] ? [[keyOf(m), progress(songs[i])]] : [])));
         const all = songs.flatMap((s) => s ?? []);
         this.#coming = new Set(all.filter(elsewhere).map((r) => r.track.id));
         for (const id of this.#shown.keys()) if (!this.#coming.has(id)) this.#shown.delete(id);
@@ -168,13 +185,38 @@ export class Downloads {
     return this.#keys.has(keyOf(member));
   }
 
-  /** Adds or takes out each of `members`; shows at once, the engine following. */
-  set(members: Downloadable[], downloaded: boolean) {
+  /**
+   * Adds or takes out each of `members`; shows at once, the engine following. Added at `quality` (null: the
+   * setting), or, left out, those in already keep theirs.
+   */
+  set(members: Downloadable[], downloaded: boolean, quality?: Quality | null) {
+    if (downloaded && quality === undefined) members = members.filter((m) => !this.has(m));
     const keys = new Set(members.map(keyOf));
     this.members = [...this.members.filter((m) => !keys.has(keyOf(m))), ...(downloaded ? members : [])];
+    const qualities = new Map(this.qualities);
+    for (const key of keys) (downloaded ? qualities.set(key, quality ?? null) : qualities.delete(key));
+    this.qualities = qualities;
     for (const member of members) {
-      this.engine.query({ type: 'set_downloaded', member, downloaded }).catch((e: Error) => (this.engine.error = e.message));
+      this.engine.query({ type: 'set_downloaded', member, downloaded, quality: quality ?? null }).catch((e: Error) => (this.engine.error = e.message));
     }
+  }
+
+  /** The quality `member` downloads at (null: the setting), undefined while it isn't in. */
+  quality(member: Downloadable): Quality | null | undefined {
+    return this.has(member) ? (this.qualities.get(keyOf(member)) ?? null) : undefined;
+  }
+
+  /** The qualities to download `members` at, Default (the setting) first, the one they all share ticked. */
+  qualityItems(members: Downloadable[]): MenuItem[] {
+    const shared = new Set(members.map((m) => this.quality(m)));
+    const now = shared.size === 1 ? [...shared][0] : undefined;
+    const setting = this.engine.pairing?.net.quality.download;
+    const choices: [Quality | null, string][] = [[null, setting ? `Default (${qualityLabel(setting)})` : 'Default'], ...QUALITIES];
+    return choices.map(([q, label]) => ({
+      label,
+      checked: now === q,
+      run: () => (this.set(members, true, q), toasts.show(`Downloading at ${label}`)),
+    }));
   }
 
   /** [`items`] for songs: Remove download once each is here as a download, from whichever member. */
@@ -197,10 +239,12 @@ export class Downloads {
     if (!members.length || !this.engine.can('library')) return [];
     const linked = this.engine.pairing ? this.engine.pairing.net.links.length > 0 : true;
     if (!all && !linked && !members.some((m) => this.has(m))) return [];
+    const items = this.qualityItems(members);
     return [
       all
         ? { label: 'Remove download', run: () => void this.remove(members) }
         : { label: 'Download', run: () => (this.set(members, true), toasts.show('Added to Downloaded')) },
+      { label: 'Download quality…', items, run: () => contextMenu.show(items, contextMenu.x, contextMenu.y, document.activeElement as HTMLElement | null) },
     ];
   }
 }

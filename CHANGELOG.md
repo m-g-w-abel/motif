@@ -5,6 +5,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 6: Sync
 
+- **Download quality per playlist, album or song**: Download quality… in
+  their menus (and per row in Downloaded) downloads them at a quality of
+  their own, or Default to follow the setting. A song in several gets the
+  highest; changing it downloads them again in the background, the old
+  copies playing until the new ones land.
 - **Faster downloads**: three songs download at once, each with its own
   progress ring.
 - **Downloads in the background on Android**: downloads carry on with the

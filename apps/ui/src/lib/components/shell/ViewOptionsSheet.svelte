@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getApp } from '../../context';
-  import type { MenuItem } from '../../contextMenu.svelte';
+  import { runItem, type MenuItem } from '../../contextMenu.svelte';
   import { launcherItems } from '../../launcher';
   import { MAX_COLUMNS, viewOptions, type OptionsKey, type ViewMode } from '../../viewOptions';
   import type { View } from '../../views.svelte';
@@ -102,7 +102,7 @@
   {/if}
   <hr />
   {#each [...items, ...launcherItems(view, cover)] as item (item.label)}
-    <button class="item" onclick={() => (item.run(), onclose())}>{item.label}</button>
+    <button class="item" onclick={(e) => (runItem(item, e), onclose())}>{item.label}</button>
   {/each}
   {#if engine.can('library')}
     <button class="item" onclick={() => (void rescan(), onclose())}>Rescan library</button>
