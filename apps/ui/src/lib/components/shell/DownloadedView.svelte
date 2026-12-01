@@ -64,7 +64,7 @@
   function pickQuality(e: MouseEvent, m: Downloadable) {
     const button = e.currentTarget as HTMLElement;
     const box = button.getBoundingClientRect();
-    contextMenu.show(downloads.qualityItems([m]), box.right - 200, box.bottom + 4, button);
+    contextMenu.show(downloads.qualityItems([m]), box.right - 200, box.bottom + 4, button, true);
   }
 </script>
 

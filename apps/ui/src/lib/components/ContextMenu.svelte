@@ -2,8 +2,13 @@
   import { contextMenu } from '../contextMenu.svelte';
 
   // Clamps the menu into the window, opening upwards from `y` when it doesn't
-  // fit below, and puts the focus on its first item.
+  // fit below (a centred one on a phone sits where its CSS puts it), and puts
+  // the focus on its first item.
   function place(node: HTMLElement) {
+    if (contextMenu.centred && matchMedia('(max-width: 700px)').matches) {
+      node.querySelector('button')?.focus();
+      return;
+    }
     const height = node.offsetHeight;
     const top = contextMenu.y + height > innerHeight ? contextMenu.y - height : contextMenu.y;
     node.style.left = `${Math.max(0, Math.min(contextMenu.x, innerWidth - node.offsetWidth))}px`;
@@ -40,9 +45,10 @@
 />
 
 {#if contextMenu.items.length}
-  <!-- Keyed by position so a second right-click re-places the menu. -->
-  {#key `${contextMenu.x},${contextMenu.y}`}
-    <div class="context-menu" role="menu" tabindex="-1" use:place onkeydown={onMenuKey}>
+  <!-- Keyed by position (and centring) so a second right-click re-places the menu. -->
+  {#if contextMenu.centred}<div class="scrim"></div>{/if}
+  {#key `${contextMenu.x},${contextMenu.y},${contextMenu.centred}`}
+    <div class="context-menu" class:centred={contextMenu.centred} role="menu" tabindex="-1" use:place onkeydown={onMenuKey}>
       <!-- By position: playlists in an Add to playlist menu may share a name. -->
       {#each contextMenu.items as item, i (i)}
         <button
@@ -85,5 +91,32 @@
   button:hover,
   button:focus-visible {
     background: var(--hover);
+  }
+
+  .scrim {
+    display: none;
+  }
+
+  /* Phones: a centred one is a modal in the middle of the screen, as a view's ⋮ sheet is (ViewOptionsSheet). */
+  @media (max-width: 700px) {
+    .scrim {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: 46;
+      background: rgb(0 0 0 / 0.4);
+    }
+
+    .centred {
+      inset: 0 16px;
+      height: fit-content;
+      max-height: calc(100% - 32px);
+      margin: auto 0;
+      overflow-y: auto;
+    }
+
+    .centred button {
+      min-height: 48px;
+    }
   }
 </style>

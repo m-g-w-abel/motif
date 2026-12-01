@@ -244,7 +244,7 @@ export class Downloads {
       all
         ? { label: 'Remove download', run: () => void this.remove(members) }
         : { label: 'Download', run: () => (this.set(members, true), toasts.show('Added to Downloaded')) },
-      { label: 'Download quality…', items, run: () => contextMenu.show(items, contextMenu.x, contextMenu.y, document.activeElement as HTMLElement | null) },
+      { label: 'Download quality…', items, run: () => contextMenu.show(items, contextMenu.x, contextMenu.y, document.activeElement as HTMLElement | null, true) },
     ];
   }
 }

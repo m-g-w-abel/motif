@@ -3,7 +3,7 @@ export interface MenuItem {
   run: () => void;
   /** Draws a tick (checked) or blank space (unchecked) before the label. */
   checked?: boolean;
-  /** A menu of its own, which `run` opens where the context menu was; {@link runItem} opens it by the button pressed. */
+  /** A menu of its own, which `run` opens where the context menu was; {@link runItem} opens it by the button pressed (centred on phones). */
   items?: MenuItem[];
 }
 
@@ -12,11 +12,14 @@ class ContextMenuState {
   items = $state<MenuItem[]>([]);
   x = $state(0);
   y = $state(0);
+  /** On phones, a modal in the middle of the screen, as a view's ⋮ sheet is there (`ViewOptionsSheet`). */
+  centred = $state(false);
   /** Gets the focus back when the menu closes. */
   #origin: HTMLElement | null = null;
 
-  show(items: MenuItem[], x: number, y: number, origin: HTMLElement | null) {
+  show(items: MenuItem[], x: number, y: number, origin: HTMLElement | null, centred = false) {
     this.items = items;
+    this.centred = centred;
     this.x = x;
     this.y = y;
     this.#origin = origin;
@@ -36,7 +39,7 @@ export function runItem(item: MenuItem, e: MouseEvent) {
   if (!item.items) return item.run();
   const button = e.currentTarget as HTMLElement;
   const box = button.getBoundingClientRect();
-  contextMenu.show(item.items, box.left, box.bottom + 4, button);
+  contextMenu.show(item.items, box.left, box.bottom + 4, button, true);
 }
 
 /**
