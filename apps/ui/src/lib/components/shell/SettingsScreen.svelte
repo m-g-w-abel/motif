@@ -1,5 +1,6 @@
 <script lang="ts">
   import { PRESETS, presetOf } from '../../access';
+  import { QUALITIES } from '../../downloads.svelte';
   import { getApp } from '../../context';
   import type { Preset } from '../../protocol/Preset';
   import type { Quality } from '../../protocol/Quality';
@@ -43,13 +44,6 @@
   let panel = $state<HTMLElement>();
 
   const groups = SETTINGS_GROUPS.map((id) => ({ id, label: GROUP_INFO[id].label }));
-  const QUALITIES: [Quality, string][] = [
-    ['original', 'Original'],
-    ['opus256', 'Opus 256 kbps'],
-    ['opus192', 'Opus 192 kbps'],
-    ['opus128', 'Opus 128 kbps'],
-    ['opus96', 'Opus 96 kbps'],
-  ];
 
   // The phone's search icon swaps the title for a box that filters settings by name.
   let searching = $state(false);

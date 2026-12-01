@@ -343,9 +343,13 @@ async fn art(
     if let Err(err) = state.remote.cover(&state.pairing, &library, &key).await {
         tracing::debug!(key, %err, "can't fetch cover");
     }
-    let image = tokio::task::spawn_blocking(move || library.art_image(&key, params.size)).await;
+    // The resize holds the slot: a client that gives up (a card scrolled past)
+    // can't cancel it, and freeing the slot early let a fast fling start dozens
+    // at once, starving a phone's UI of CPU (#278).
+    let image =
+        tokio::task::spawn_blocking(move || (library.art_image(&key, params.size), slot)).await;
     match image {
-        Ok(Ok((bytes, media_type))) => {
+        Ok((Ok((bytes, media_type)), slot)) => {
             let length = bytes.len().to_string();
             let headers = [
                 (header::CONTENT_LENGTH, length.as_str()),

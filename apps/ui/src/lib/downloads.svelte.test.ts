@@ -4,9 +4,12 @@ import type { EngineClient } from './engine.svelte';
 import type { Downloadable } from './protocol/Downloadable';
 import type { LibraryQuery } from './protocol/LibraryQuery';
 import type { LibraryTrack } from './protocol/LibraryTrack';
+import type { Quality } from './protocol/Quality';
 import type { TrackRef } from './protocol/TrackRef';
 
 const album: Downloadable = { kind: 'album', album: 'Low\u001fBlue' };
+/** A member as the engine lists it, at `quality` (null: the setting). */
+const inAt = (member: Downloadable, quality: Quality | null = null) => ({ member, quality });
 
 function engine(members: Downloadable[] = [], folder = '/music/Motif') {
   const sent: LibraryQuery[] = [];
@@ -17,7 +20,7 @@ function engine(members: Downloadable[] = [], folder = '/music/Motif') {
     can: () => true,
     query: vi.fn(async (q: LibraryQuery) => {
       sent.push(q);
-      return q.type === 'downloaded' ? { type: 'downloaded', members } : { type: 'done' };
+      return q.type === 'downloaded' ? { type: 'downloaded', members: members.map((m) => inAt(m)) } : { type: 'done' };
     }),
   } as unknown as EngineClient;
   return { e, sent };
@@ -39,12 +42,52 @@ describe('downloads', () => {
     expect(add.label).toBe('Download');
     add.run();
     expect(downloads.has(album)).toBe(true);
-    const [remove] = downloads.items([album]);
+    const [remove, quality] = downloads.items([album]);
+    expect(quality.label).toBe('Download quality…');
     expect(remove.label).toBe('Remove download');
     remove.run();
     await vi.waitFor(() => expect(downloads.has(album)).toBe(false));
     await vi.waitFor(() => expect(sent.filter((q) => q.type === 'set_downloaded')).toHaveLength(2));
-    expect(sent.at(-1)).toEqual({ type: 'set_downloaded', member: album, downloaded: false });
+    expect(sent.at(-1)).toEqual({ type: 'set_downloaded', member: album, downloaded: false, quality: null });
+  });
+
+  it('downloads at a quality picked, ticks it, and Default follows the setting', async () => {
+    const { e, sent } = engine();
+    (e as unknown as { pairing: unknown }).pairing = { devices: [], net: { links: ['desk'], quality: { download: 'opus256' } } };
+    const downloads = new Downloads(e);
+    const picks = downloads.items([album])[1].items!;
+    expect(picks.map((i) => i.label)).toEqual(['Default (Opus 256 kbps)', 'Original', 'Opus 256 kbps', 'Opus 192 kbps', 'Opus 128 kbps', 'Opus 96 kbps']);
+    expect(picks.some((i) => i.checked)).toBe(false);
+    picks[4].run();
+    expect(downloads.has(album)).toBe(true);
+    expect(downloads.quality(album)).toBe('opus128');
+    expect(downloads.qualityItems([album]).filter((i) => i.checked).map((i) => i.label)).toEqual(['Opus 128 kbps']);
+    await vi.waitFor(() => expect(sent.at(-1)).toEqual({ type: 'set_downloaded', member: album, downloaded: true, quality: 'opus128' }));
+    downloads.qualityItems([album])[0].run();
+    expect(downloads.quality(album)).toBe(null);
+    await vi.waitFor(() => expect(sent.at(-1)).toEqual({ type: 'set_downloaded', member: album, downloaded: true, quality: null }));
+  });
+
+  it('keeps the quality of a member in already when a mixed pick is downloaded', async () => {
+    const track: Downloadable = { kind: 'track', path: 'remote:k:1' };
+    const { e, sent } = engine([album]);
+    const downloads = new Downloads(e);
+    downloads.set([album], true, 'original');
+    downloads.items([album, track])[0].run();
+    expect(downloads.quality(album)).toBe('original');
+    expect(downloads.quality(track)).toBe(null);
+    await vi.waitFor(() => expect(sent.filter((q) => q.type === 'set_downloaded')).toHaveLength(2));
+    expect(sent.at(-1)).toEqual({ type: 'set_downloaded', member: track, downloaded: true, quality: null });
+  });
+
+  it('reads each member\'s quality from the engine', async () => {
+    const { e } = engine();
+    (e as unknown as { query: unknown }).query = vi.fn(async (q: LibraryQuery) =>
+      q.type === 'downloaded' ? { type: 'downloaded', members: [inAt(album, 'opus96')] } : { type: 'tracks', total: 0, offset: 0, tracks: [] },
+    );
+    const downloads = new Downloads(e);
+    downloads.sync();
+    await vi.waitFor(() => expect(downloads.quality(album)).toBe('opus96'));
   });
 
   it('removes a mixed pick only when every one is in', () => {
@@ -91,7 +134,7 @@ describe('downloads', () => {
     (e as unknown as { query: unknown }).query = vi.fn(async (q: LibraryQuery) => {
       sent.push(q);
       if (q.type === 'album_tracks') return { type: 'tracks', total: 1, offset: 0, tracks: [copy] };
-      return q.type === 'downloaded' ? { type: 'downloaded', members: [album] } : { type: 'done' };
+      return q.type === 'downloaded' ? { type: 'downloaded', members: [inAt(album)] } : { type: 'done' };
     });
     const confirm = vi.fn(async () => false);
     const downloads = new Downloads(e, confirm);
@@ -109,7 +152,7 @@ describe('downloads', () => {
     const { e } = engine([album]);
     const rows = [{ track: { source: 'local', id: 'remote:k:1' }, devices: ['desk'] }, { track: { source: 'local', id: '/music/Motif/2.opus' }, devices: [] }];
     (e as unknown as { query: unknown }).query = vi.fn(async (q: LibraryQuery) =>
-      q.type === 'album_tracks' ? { type: 'tracks', total: 2, offset: 0, tracks: rows } : q.type === 'downloaded' ? { type: 'downloaded', members: [album] } : { type: 'done' },
+      q.type === 'album_tracks' ? { type: 'tracks', total: 2, offset: 0, tracks: rows } : q.type === 'downloaded' ? { type: 'downloaded', members: [inAt(album)] } : { type: 'done' },
     );
     const downloads = new Downloads(e);
     expect(downloads.state(album)).toEqual({ kind: 'off' });
@@ -122,7 +165,7 @@ describe('downloads', () => {
     const row = (id: string, devices: string[]) => ({ track: { source: 'local', id }, devices });
     const answers: ((rows: unknown[]) => void)[] = [];
     (e as unknown as { query: unknown }).query = vi.fn(async (q: LibraryQuery) => {
-      if (q.type === 'downloaded') return { type: 'downloaded', members: [album] };
+      if (q.type === 'downloaded') return { type: 'downloaded', members: [inAt(album)] };
       if (q.type !== 'album_tracks') return { type: 'done' };
       const rows = await new Promise<unknown[]>((answer) => answers.push(answer));
       return { type: 'tracks', total: rows.length, offset: 0, tracks: rows };
@@ -155,7 +198,7 @@ describe('downloads', () => {
       { track: copy, devices: [] },
     ];
     (e as unknown as { query: unknown }).query = vi.fn(async (q: LibraryQuery) =>
-      q.type === 'album_tracks' ? { type: 'tracks', total: 3, offset: 0, tracks: rows } : q.type === 'downloaded' ? { type: 'downloaded', members: [album] } : { type: 'done' },
+      q.type === 'album_tracks' ? { type: 'tracks', total: 3, offset: 0, tracks: rows } : q.type === 'downloaded' ? { type: 'downloaded', members: [inAt(album)] } : { type: 'done' },
     );
     e.library!.downloads.fetching = [{ source: 'remote:k:1', percent: 40 }];
     const downloads = new Downloads(e);
@@ -173,7 +216,7 @@ describe('downloads', () => {
     const remote = (id: number) => ({ source: 'local', id: `remote:k:${id}`, keys: { audio_hash: `h${id}` } }) as unknown as TrackRef;
     const rows = [1, 2].map((id) => ({ track: remote(id), devices: ['desk'] }));
     (e as unknown as { query: unknown }).query = vi.fn(async (q: LibraryQuery) =>
-      q.type === 'album_tracks' ? { type: 'tracks', total: 2, offset: 0, tracks: rows } : q.type === 'downloaded' ? { type: 'downloaded', members: [album], excluded: [] } : { type: 'done' },
+      q.type === 'album_tracks' ? { type: 'tracks', total: 2, offset: 0, tracks: rows } : q.type === 'downloaded' ? { type: 'downloaded', members: [inAt(album)], excluded: [] } : { type: 'done' },
     );
     const downloads = new Downloads(e);
     downloads.sync();
@@ -204,7 +247,7 @@ describe('downloads', () => {
       q.type === 'album_tracks'
         ? { type: 'tracks', total: 2, offset: 0, tracks: rows }
         : q.type === 'downloaded'
-          ? { type: 'downloaded', members: [album], excluded: ['remote:k:2'] }
+          ? { type: 'downloaded', members: [inAt(album)], excluded: ['remote:k:2'] }
           : { type: 'done' },
     );
     const downloads = new Downloads(e);

@@ -5,7 +5,7 @@
   import { switchTo } from '../../engines';
   import { deviceRows, REACH_LABELS } from '../../devices';
   import { HELP_URL, openUrl } from '../../openUrl';
-  import type { MenuItem } from '../../contextMenu.svelte';
+  import { runItem, type MenuItem } from '../../contextMenu.svelte';
   import { pickActions, runPick, type PickAction, type Picking } from '../../picking';
   import type { TrackRef } from '../../protocol/TrackRef';
   import { markActions, type MarkAction } from '../../ratings';
@@ -58,7 +58,8 @@
   const downloadItems = $derived.by(() => {
     if (!more || !shown) return [];
     const on = shown.picking;
-    return (on.members ? downloads.items(on.members()) : downloads.songItems(picked)).map((item) => ({ ...item, run: () => (item.run(), on.done()) }));
+    const done = (item: MenuItem): MenuItem => ({ ...item, items: item.items?.map(done), run: () => (item.run(), on.done()) });
+    return (on.members ? downloads.items(on.members()) : downloads.songItems(picked)).map(done);
   });
   const MARK_LABELS: Record<MarkAction, string> = { love: 'Love', unlove: 'Unlove', clear: 'Clear rating' };
 
@@ -117,7 +118,7 @@
       <button class="item" onclick={() => mark(action)}>{MARK_LABELS[action]}</button>
     {/each}
     {#each downloadItems as item (item.label)}
-      <button class="item" onclick={() => choose(item)}>{item.label}</button>
+      <button class="item" onclick={(e) => (item.items ? ((views.menu = null), runItem(item, e)) : choose(item))}>{item.label}</button>
     {/each}
   {:else if choices}
     <!-- By position: playlists may share a name. -->

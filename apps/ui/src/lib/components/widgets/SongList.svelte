@@ -11,7 +11,7 @@
   import { trackTitle } from '../../format';
   import { gesture, mapped, swipeRow } from '../../gestures';
   import { navTarget, scrollInto } from '../../keynav';
-  import { menu } from '../../contextMenu.svelte';
+  import { menu, runItem } from '../../contextMenu.svelte';
   import { playTracks, queueTracks, trackMenu } from '../../menus';
   import { starsLabel, starsOf } from '../../ratings';
   import type { TrackRef } from '../../protocol/TrackRef';
@@ -347,7 +347,7 @@
           <button aria-haspopup="menu" onclick={addToPlaylist}>Add to playlist…</button>
         {/if}
         {#each downloads.songItems(chosen()) as item (item.label)}
-          <button disabled={!picked.size} onclick={() => (item.run(), (selecting = false))}>{item.label}</button>
+          <button disabled={!picked.size} aria-haspopup={item.items ? 'menu' : undefined} onclick={(e) => (runItem(item, e), item.items || (selecting = false))}>{item.label}</button>
         {/each}
         {#if onremove}
           <button class="danger" disabled={!picked.size} title="Delete from this playlist" onclick={remove}>Delete</button>

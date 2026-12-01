@@ -785,9 +785,15 @@ pub enum LibraryQuery {
     /// Adds to or removes from the Downloaded group: linked engines' tracks
     /// it takes in are downloaded here, and copies no member needs any more
     /// deleted. Safe to repeat.
+    /// Adding one already in sets its download quality: `None` follows the
+    /// download quality setting. Where members overlap, a song comes at the
+    /// highest any of them asks for; one already here at another quality is
+    /// downloaded again, the old copy playing until the new one replaces it.
     SetDownloaded {
         member: Downloadable,
         downloaded: bool,
+        #[serde(default)]
+        quality: Option<Quality>,
     },
     /// Where downloads are saved (a library folder; Music/Motif by default).
     SetDownloadFolder {
@@ -817,6 +823,15 @@ pub enum Downloadable {
     Artist { name: String },
     /// One library track, by path.
     Track { path: String },
+}
+
+/// A member of the Downloaded group and the quality it downloads at
+/// (`None`: the download quality setting).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DownloadMember {
+    pub member: Downloadable,
+    pub quality: Option<Quality>,
 }
 
 /// How downloading the Downloaded group is going.
@@ -864,7 +879,7 @@ pub enum QueryResult {
         status: LibraryStatus,
     },
     Downloaded {
-        members: Vec<Downloadable>,
+        members: Vec<DownloadMember>,
         /// The linked engines' rows of songs taken out of a member that
         /// takes them in (Remove download on the song), so they stay out.
         #[serde(default)]
