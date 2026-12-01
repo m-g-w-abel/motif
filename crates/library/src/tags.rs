@@ -55,7 +55,7 @@ pub struct Tags {
 /// Tags and audio properties. Files lofty can't parse still get a row
 /// (named after the file) so they stay playable.
 pub fn read(path: &Path) -> Tags {
-    let tagged = match lofty::read_from_path(path).or_else(|_| read_without_cover(path)) {
+    let tagged = match open(path).or_else(|_| read_without_cover(path)) {
         Ok(tagged) => tagged,
         Err(err) => {
             tracing::debug!(path = %path.display(), %err, "lofty can't read it, trying symphonia");
@@ -112,6 +112,48 @@ pub fn read(path: &Path) -> Tags {
         .or(pictures.first())
         .map(|p| (p.data().to_vec(), image_ext(p.data())));
     tags
+}
+
+/// lofty merges back-to-back ID3v2 tags with the later one winning; other
+/// players use the first (#280). Such a file is read from memory without the
+/// extra tags. Reads the whole file, but only for those rare ones.
+fn open(path: &Path) -> Result<lofty::file::TaggedFile, lofty::error::FileParseError> {
+    use lofty::probe::Probe;
+    match without_extra_id3v2(path) {
+        Some(bytes) => Probe::new(std::io::Cursor::new(bytes))
+            .guess_file_type()?
+            .read(),
+        None => lofty::read_from_path(path),
+    }
+}
+
+/// The file's bytes minus every ID3v2 tag that directly follows the first, or
+/// `None` when there is no such tag.
+fn without_extra_id3v2(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = fs::File::open(path).ok()?;
+    let mut head = [0u8; 10];
+    file.read_exact(&mut head).ok()?;
+    let len = |h: &[u8]| -> Option<usize> {
+        (h.starts_with(b"ID3") && h[6..10].iter().all(|b| b & 0x80 == 0)).then(|| {
+            let size = h[6..10]
+                .iter()
+                .fold(0usize, |n, b| n << 7 | usize::from(*b));
+            10 + size + if h[5] & 0x10 != 0 { 10 } else { 0 }
+        })
+    };
+    let first = len(&head)?;
+    let mut bytes = head.to_vec();
+    file.read_to_end(&mut bytes).ok()?;
+    let mut end = first;
+    while let Some(n) = bytes.get(end..end + 10).and_then(len) {
+        end += n;
+    }
+    if end == first {
+        return None;
+    }
+    bytes.drain(first..end.min(bytes.len()));
+    Some(bytes)
 }
 
 /// Second try for files whose comment header is over lofty's 16 MiB limit (a huge
@@ -475,4 +517,32 @@ fn opus_with_oversized_cover_still_gets_its_tags() {
     assert_eq!(tags.codec.as_deref(), Some("Opus"));
     assert!(tags.duration_ms.is_some());
     assert!(tags.picture.is_none(), "oversized covers are skipped");
+}
+
+#[cfg(test)]
+fn id3v2(version: u8, title: &str) -> Vec<u8> {
+    let mut frame = b"TIT2".to_vec();
+    frame.extend(((1 + title.len()) as u32).to_be_bytes()); // v2.3 and v2.4 differ only past 127 bytes
+    frame.extend([0, 0, 3]);
+    frame.extend(title.as_bytes());
+    let mut tag = vec![b'I', b'D', b'3', version, 0, 0, 0, 0, 0, frame.len() as u8];
+    tag.extend(frame);
+    tag
+}
+
+#[cfg(test)]
+#[test]
+fn the_first_of_two_id3v2_tags_wins() {
+    // Silent MPEG-1 Layer III frames (128 kbit/s, 44.1 kHz, 417 bytes each).
+    let frame = [&[0xFF, 0xFB, 0x90, 0x00][..], &[0u8; 413]].concat();
+    let mut bytes = id3v2(3, "First");
+    bytes.extend(id3v2(4, "Stale"));
+    for _ in 0..10 {
+        bytes.extend(&frame);
+    }
+    let path = std::env::temp_dir().join(format!("motif-two-id3-{}.mp3", std::process::id()));
+    fs::write(&path, bytes).unwrap();
+    let tags = read(&path);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(tags.title.as_deref(), Some("First"));
 }
