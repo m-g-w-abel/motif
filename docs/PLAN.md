@@ -383,6 +383,7 @@ language for phone and desktop, not a separate mobile UI.
 - [x] Android background-audio spike (results below)
 - [x] P2P spike: iroh on desktop and Android (#234, results below; go)
 - [x] iroh transport between linked engines (#236): `crates/net`, notes below
+- [x] Jam spike: browser iroh, browser Opus, clock sync, rate correction (#328, results below; go, with an own relay for big internet jams)
 
 ### Webview stress test (2026-10-24)
 
@@ -1092,6 +1093,125 @@ encoded to Opus 256 (`transcode::Encode`, 8.9 MB out):
   10 ms Wi-Fi round trip, 2.5 MB/s at 100 ms (a sleeping phone radio or the
   relay). Not measured on the phone yet (it wasn't connected): whether a
   download goes direct or through the relay is checked with #313.
+
+### Jam spike (#328, 2026-12-01)
+
+Branch `claude/spike-jam-328` (not for merging): `spike/jam/` has the test
+pages (`opus.html`, `iroh.html`, `clock.html`), a small result server
+(`serve.mjs`), the raw results (`results.jsonl`) and `spike/jam/iroh`, a
+separate crate on iroh 1.4.1 that builds as a native host/guest and as a wasm
+guest. `crates/engine/examples/jam_spike_{rate,latency}.rs` cover the engine.
+Desktop: Linux Mint, PipeWire (cpal's ALSA host). Phone: Sony XQ-DC54 on the
+same Wi-Fi. Everything muted (gain 0 / silence); no mobile data used.
+
+- [x] **iroh in the browser: go.** Built for `wasm32-unknown-unknown` (iroh
+  with only `tls-ring`; ring's C needs a wasm-capable clang, the NDK's works).
+  4.56 MB wasm, **1.26 MB gzipped**, before `wasm-opt`. Public relay
+  `euc1-1`, relay only, guest and host on this desktop:
+
+  | Browser | Connect | Round trip | Download | Clock error |
+  |---|---|---|---|---|
+  | Chromium 158 | 229 ms | 43 ms | 1.0 Mbit/s | ≤ 0.24 ms |
+  | Firefox 161 | 224 ms | 44 ms | 1.0 Mbit/s | 0.6–1.1 ms (timer rounding) |
+  | WebKitGTK 2.52 (MiniBrowser) | 191 ms | 43 ms | 1.0 Mbit/s | 0.4–0.9 ms |
+  | Phone Chrome 158 (Wi-Fi) | 326 ms | 47 ms | 1.0 Mbit/s | (below) |
+  | Native, for comparison | 123 ms | 43 ms | 1.0 Mbit/s | ≤ 0.1 ms |
+
+  Endpoint bind 1–25 ms; wasm init 80–640 ms. **WebKit can't reach a relay
+  whose host name ends in a dot**, as iroh's default URLs do
+  (`https://euc1-1.relay.n0.iroh.link./`): it times out; without the dot it
+  works. Strip the dot in tickets. Safari/iOS not tested (no Mac).
+  Our `crates/net` doesn't build for wasm as it is: the workspace's tokio
+  (`net`, `rt-multi-thread`) pulls in mio. The guest side needs its own
+  wasm-friendly target section (iroh, n0-future, wasm-bindgen) or a small
+  client crate.
+- [x] **Relay load: no-go for 32 internet guests on the public relay.**
+  The public relay now holds one endpoint to **~1 Mbit/s** (it was ~4 in
+  #234), and that is the host's total, shared by all its guests (one copy
+  per guest, 15 s of paced 20 ms packets):
+
+  | Guests × Opus | Delivered | Late (p99) | Behind at end |
+  |---|---|---|---|
+  | 2 × 256 | 255 kbit/s each | 3 ms | 1 ms |
+  | 3 × 256 | 255 | 54 ms (bursts to 94) | 1 ms |
+  | 4 × 256 | 232 | 1.5 s | 1.5 s, growing |
+  | 6 × 128 | 128 | 220 ms (bursts to 255) | 1 ms |
+  | 8 × 128 | 104 | 3.4 s | 3.4 s, growing |
+  | 32 × 256, own relay (`iroh-relay --dev` 1.4.1, localhost) | 256 | 1.3 ms | 1 ms |
+
+  So the public relay carries about 3 guests at Opus 256 or 6 at 128. 32
+  needs an own relay (no limit of its own; then the host's upload is the
+  limit: 8.2 Mbit/s at 256, 4.1 at 128), or guests that aren't on the relay
+  (LAN page, app guests on a direct path). Decision asked in #336.
+- [x] **Opus in browsers: go, no fallback decoder needed.** WebCodecs
+  `AudioDecoder` with `codec: "opus"` (OpusHead as `description`) and an
+  `AudioWorklet` work everywhere tested; 10 s of Opus 256 stereo:
+
+  | Browser | Decode speed | `outputLatency` | `baseLatency` | Context rate |
+  |---|---|---|---|---|
+  | Chromium 158 (desktop) | 77–111× real time | 24–40 ms (settles) | 10.7 ms | 48 kHz |
+  | Firefox 161 | 31× | 44.8 ms | 0 | 48 kHz |
+  | WebKitGTK 2.52 | 164× | **0** (not reported) | 2.9 ms | 44.1 kHz |
+  | Android Chrome 158 | 15× | 24 ms | 4 ms | 48 kHz |
+
+  WebKitGTK reports no output latency and its `getOutputTimestamp` drifts,
+  so WebKit guests rely on the manual offset (or a fixed default). WebKit
+  also doesn't drop the Opus pre-skip (312 frames, 6.5 ms) the others drop:
+  trim it ourselves there or the browser plays 6.5 ms late. Its context runs
+  at 44.1 kHz here (it resamples). All but Chromium start the context
+  suspended without a tap. The phone's WebView (157) is the same engine as
+  the Chrome run; tested in Chrome, not inside our app. iOS Safari not tested.
+- [x] **Clock sync: go, well inside 20 ms.** NTP-style, best 5 of 40
+  exchanges by round trip:
+  - Same desktop (true offset 0): iroh direct 0.003 ms error, own relay
+    0.03 ms, public relay ≤ 0.1 ms native, ≤ 1.1 ms in browsers (timer
+    rounding), despite a 43 ms round trip: the relay path is symmetric.
+  - Phone (Chrome) ↔ desktop: LAN over HTTP 1595.5 ± 1 ms across runs; over
+    the public relay with iroh wasm 1595.6 ms (46 ms round trip): the two
+    paths agree within 0.5 ms. An independent `adb shell` reference said
+    1591.9 ± 5.5 ms (its own round trip is 11 ms, and asymmetric).
+  - **Sync the clocks the audio uses, not wall clocks:** Node's
+    `performance.timeOrigin + now()` ran 17.9 ms off the system clock, and
+    browsers' differ from `Date.now()` by 0.3–0.6 ms. Measure the offset
+    between the host's playback clock and the guest's (`performance.now()`
+    / the AudioContext clock), never through `Date`.
+  - Not done: two devices playing into one mic (the tests stay muted). The
+    remaining error is output latency, see above and below.
+- [x] **Rate correction in the engine: go, no new dependency.** The
+  pipeline's `rubato::Fft` is fixed-ratio (`as_adjustable()` is `None`), but
+  rubato 5.0.1, already in, has `Async` with `set_resample_ratio_relative`.
+  1 kHz sine (worst case), 48 kHz stereo, steps to ±0.1 % and ±0.5 % with
+  ramping:
+
+  | Resampler | THD+N while correcting | Clicks at a step | CPU (per second of audio) |
+  |---|---|---|---|
+  | `Async` sinc 256 | −135 dB | none (at the −70 dB floor) | 7–11 ms |
+  | `Async` sinc 128 | −138 dB | none | 5 ms |
+  | `Async` cubic polynomial | −114 dB | none | 1.2 ms |
+  | `Slip` (drops/repeats frames) | −30 dB | none | 0.8 ms |
+
+  Use `Async` sinc 128 for listen-along (it must run at 48→48 kHz too, where
+  the pipeline resamples nothing today). `Slip` is audible at these rates.
+- [x] **Output latency from cpal: yes on every backend.** cpal 0.18.2 fills
+  `OutputCallbackInfo::timestamp().playback`; `playback − callback` here
+  (ALSA via PipeWire, 1024-frame buffer) is **21–32 ms**. AAudio computes it
+  from `AAudioStream_getTimestamp`, WASAPI from buffered frames + stream
+  latency, CoreAudio from buffer + device latency (read in cpal's source;
+  only ALSA measured, the phone's native output not run). The engine doesn't
+  read these timestamps yet.
+- [x] **GitHub Pages: branch deploys need Actions.** GitHub's docs: every
+  Pages site deploys through an Actions workflow run, even from a branch, and
+  with Actions disabled for a repo no workflow runs. Motif's case is
+  different: only the CI workflow is disabled (`disabled_manually`); Actions
+  itself is on, so a branch deploy (GitHub's own `pages-build-deployment`)
+  should run and needs no workflow file. Not tried on a repo (that publishes
+  a site).
+
+**Go**, with changes carried into the tickets: strip the trailing dot from
+relay URLs (#336, #337); a wasm-friendly client side for `crates/net`
+(#336); `Async` sinc resampling and cpal's playback timestamps (#333);
+WebKit's missing `outputLatency` and pre-skip (#335); and a decision on
+internet jams past ~3 guests at Opus 256 (#336).
 
 ## Phase 1 plan: desktop player
 
