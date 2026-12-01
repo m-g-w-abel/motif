@@ -9,7 +9,6 @@ use lofty::{
     id3::v2::{Frame, SyncTextContentType, SynchronizedTextFrame, TimestampFormat},
     mpeg::MpegFile,
     prelude::ItemKey,
-    probe::Probe,
 };
 use protocol::LyricsLine;
 
@@ -182,9 +181,13 @@ pub fn embedded(path: &Path) -> Vec<Vec<LyricsLine>> {
     let mp3 = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
-    if mp3
-        && let Ok(mut file) = fs::File::open(path)
-        && let Ok(mpeg) = MpegFile::read_from(&mut file, options)
+    let mpeg = mp3
+        .then(|| match crate::tags::without_extra_id3v2(path) {
+            Some(bytes) => MpegFile::read_from(&mut std::io::Cursor::new(bytes), options).ok(),
+            None => MpegFile::read_from(&mut fs::File::open(path).ok()?, options).ok(),
+        })
+        .flatten();
+    if let Some(mpeg) = mpeg
         && let Some(id3) = mpeg.id3v2()
     {
         for frame in id3 {
@@ -207,8 +210,7 @@ pub fn embedded(path: &Path) -> Vec<Vec<LyricsLine>> {
             }
         }
     }
-    let tagged = Probe::open(path).ok().map(|p| p.options(options));
-    let Some(tagged) = tagged.and_then(|p| p.guess_file_type().ok()?.read().ok()) else {
+    let Ok(tagged) = crate::tags::open_with(path, options) else {
         return found;
     };
     for tag in tagged.tags() {

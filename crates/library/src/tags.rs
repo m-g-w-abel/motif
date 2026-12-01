@@ -118,19 +118,30 @@ pub fn read(path: &Path) -> Tags {
 /// players use the first (#280). Such a file is read from memory without the
 /// extra tags. Reads the whole file, but only for those rare ones.
 fn open(path: &Path) -> Result<lofty::file::TaggedFile, lofty::error::FileParseError> {
+    open_with(path, lofty::config::ParseOptions::new())
+}
+
+pub(crate) fn open_with(
+    path: &Path,
+    options: lofty::config::ParseOptions,
+) -> Result<lofty::file::TaggedFile, lofty::error::FileParseError> {
     use lofty::probe::Probe;
     match without_extra_id3v2(path) {
         Some(bytes) => Probe::new(std::io::Cursor::new(bytes))
+            .options(options)
             .guess_file_type()?
             .read(),
-        None => lofty::read_from_path(path),
+        None => Probe::open(path)?
+            .options(options)
+            .guess_file_type()?
+            .read(),
     }
 }
 
 /// The file's bytes minus every ID3v2 tag that directly follows the first, or
 /// `None` when there is no such tag.
-fn without_extra_id3v2(path: &Path) -> Option<Vec<u8>> {
-    use std::io::Read;
+pub(crate) fn without_extra_id3v2(path: &Path) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
     let mut file = fs::File::open(path).ok()?;
     let mut head = [0u8; 10];
     file.read_exact(&mut head).ok()?;
@@ -143,14 +154,17 @@ fn without_extra_id3v2(path: &Path) -> Option<Vec<u8>> {
         })
     };
     let first = len(&head)?;
-    let mut bytes = head.to_vec();
+    // Only a file with a second tag is read whole.
+    file.seek(SeekFrom::Start(first as u64)).ok()?;
+    let mut next = [0u8; 10];
+    file.read_exact(&mut next).ok()?;
+    len(&next)?;
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     let mut end = first;
     while let Some(n) = bytes.get(end..end + 10).and_then(len) {
         end += n;
-    }
-    if end == first {
-        return None;
     }
     bytes.drain(first..end.min(bytes.len()));
     Some(bytes)
@@ -232,7 +246,7 @@ pub fn embedded(path: &Path, key: &str) -> Option<Vec<u8>> {
 /// Every picture embedded in a file, in tag order, with a file extension
 /// and what its picture type says it shows.
 pub fn pictures(path: &Path) -> Vec<(Vec<u8>, &'static str, Option<ImageKind>)> {
-    let Ok(tagged) = lofty::read_from_path(path) else {
+    let Ok(tagged) = open(path) else {
         return Vec::new();
     };
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
@@ -543,6 +557,24 @@ fn the_first_of_two_id3v2_tags_wins() {
     let path = std::env::temp_dir().join(format!("motif-two-id3-{}.mp3", std::process::id()));
     fs::write(&path, bytes).unwrap();
     let tags = read(&path);
+    let pic = pictures(&path);
     fs::remove_file(&path).unwrap();
     assert_eq!(tags.title.as_deref(), Some("First"));
+    assert!(pic.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn a_single_id3v2_tag_reads_as_before() {
+    let frame = [&[0xFF, 0xFB, 0x90, 0x00][..], &[0u8; 413]].concat();
+    let mut bytes = id3v2(3, "Only");
+    for _ in 0..10 {
+        bytes.extend(&frame);
+    }
+    let path = std::env::temp_dir().join(format!("motif-one-id3-{}.mp3", std::process::id()));
+    fs::write(&path, bytes).unwrap();
+    assert!(without_extra_id3v2(&path).is_none());
+    let tags = read(&path);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(tags.title.as_deref(), Some("Only"));
 }
