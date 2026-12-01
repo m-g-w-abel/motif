@@ -302,7 +302,7 @@
                 {#if song?.kind === 'downloading'}<span class="device" title="Downloading" aria-label="Downloading"><Ring share={song.share} size={13} /></span>{:else if mark && !song}<span class="device" title={mark.title} aria-label={mark.title}><Icon name="cloud" size={13} /></span>{/if}
                 {#if settings.current.ratings === 'hearts' ? details?.favourite : details?.rating}
                   <span class="marks" aria-label={settings.current.ratings === 'hearts' ? 'Loved' : starsLabel(starsOf(details?.rating))}>
-                    {#if settings.current.ratings === 'hearts'}<Icon name="heart" size={12} solid />{:else}<span class="stars">{'★'.repeat(starsOf(details?.rating))}</span>{/if}
+                    {#if settings.current.ratings === 'hearts'}<Icon name="heart-on" size={12} />{:else}<span class="stars">{'★'.repeat(starsOf(details?.rating))}</span>{/if}
                   </span>
                 {/if}
                 <span class="info">{error ?? songInfo(track, details, inAlbum)}</span>

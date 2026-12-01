@@ -693,7 +693,7 @@
                       <Icon name={engine.player?.status === 'playing' ? 'play' : 'pause'} size={10} />
                     {:else if column === 'rating'}
                       {#if settings.current.ratings === 'hearts'}
-                        {#if details?.favourite}<span class="loved" aria-label="Loved"><Icon name="heart" size={13} solid /></span>{/if}
+                        {#if details?.favourite}<span class="loved" aria-label="Loved"><Icon name="heart-on" size={13} /></span>{/if}
                       {:else if track && engine.can('library')}
                         <Stars rating={details?.rating ?? null} size={13} tabbable={false} set={(rating) => library.setRating([track], rating)} />
                       {/if}

@@ -2,15 +2,15 @@ import type { IconName } from './components/Icon.svelte';
 import { SETTINGS_GROUPS, type SettingsGroup } from './settingsView.svelte';
 
 export const GROUP_INFO: Record<SettingsGroup, { label: string; summary: string; icon: IconName; colour: string }> = {
-  interface: { label: 'Interface', summary: 'Theme, scale, font, colours', icon: 'columns', colour: '#e0629a' },
+  interface: { label: 'Interface', summary: 'Theme, scale, font, colours', icon: 'palette', colour: '#e0629a' },
   library: { label: 'Library', summary: 'Music folders, scanning, downloads', icon: 'library', colour: '#4aa3df' },
   playback: { label: 'Playback', summary: 'Output, ReplayGain, decoders', icon: 'music', colour: '#e8a03c' },
   keyboard: { label: 'Keyboard', summary: 'Shortcuts, vim keys', icon: 'list', colour: '#8d8d99' },
-  gestures: { label: 'Gestures', summary: 'Swipes and holds on touch screens', icon: 'grid', colour: '#7bc96f' },
+  gestures: { label: 'Gestures', summary: 'Swipes and holds on touch screens', icon: 'swipe', colour: '#7bc96f' },
   integrations: { label: 'Integrations', summary: 'Lyrics, scrobbling, Discord', icon: 'lyrics', colour: '#a07be0' },
-  devices: { label: 'Devices', summary: 'Engines, pairing, LAN, MPD', icon: 'split', colour: '#3fc1b0' },
+  devices: { label: 'Devices', summary: 'Engines, pairing, LAN, MPD', icon: 'devices', colour: '#3fc1b0' },
   technical: { label: 'Technical', summary: 'Engine connection', icon: 'settings', colour: '#d9695f' },
-  about: { label: 'About', summary: 'What Motif is', icon: 'info', colour: '#6f8fe0' },
+  about: { label: 'About', summary: 'What Motif is', icon: 'about', colour: '#6f8fe0' },
 };
 
 /** Every setting by name, for the phone's search. Keep in step with the labels in `SettingsScreen.svelte`. */

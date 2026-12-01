@@ -1040,6 +1040,10 @@
           <span class="label">Motif</span>
           <p class="status">A music player for collectors.</p>
         </div>
+        <div class="row">
+          <span class="label">Icons</span>
+          <p class="status">Material Symbols by Google, under the Apache License 2.0.</p>
+        </div>
       {/if}
     </div>
     <Scrollbar target={panel} />

@@ -6,7 +6,7 @@
 </script>
 
 <button class="icon-button heart" aria-label="Unlove" title="Unlove" onclick={unlove}>
-  <Icon name="heart" {size} solid />
+  <Icon name="heart-on" {size} />
 </button>
 
 <style>

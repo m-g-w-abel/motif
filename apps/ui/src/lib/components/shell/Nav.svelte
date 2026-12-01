@@ -105,7 +105,7 @@
         <Icon name="list" size={16} />
       </button>
       <button class="icon-button" aria-label="Help (opens the docs online)" title="Help" onclick={() => openUrl(HELP_URL)}>
-        <Icon name="info" size={16} />
+        <Icon name="help" size={16} />
       </button>
       <button
         class="icon-button"

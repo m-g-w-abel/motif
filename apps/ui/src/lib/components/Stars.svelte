@@ -1,5 +1,6 @@
 <script lang="ts">
   import { nextRating, STARS, starsLabel, starsOf } from '../ratings';
+  import Icon from './Icon.svelte';
 
   /**
    * Five stars, filled up to the rating and open after it; pressing one rates that many, pressing the one the
@@ -27,7 +28,7 @@
         set(nextRating(rating, n));
       }}
     >
-      <svg viewBox="0 0 24 24" width={size} height={size}><path d="M12 3l2.7 5.8 6.3.7-4.7 4.3 1.3 6.3L12 17l-5.6 3.1 1.3-6.3L3 9.5l6.3-.7z" /></svg>
+      <Icon name="star" {size} />
     </button>
   {/each}
 </div>
@@ -49,17 +50,12 @@
     cursor: pointer;
   }
 
-  svg {
+  .star :global(svg) {
     display: block;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.6;
-    stroke-linejoin: round;
-    opacity: 0.5;
+    opacity: 0.3;
   }
 
-  .on svg {
-    fill: currentColor;
+  .on :global(svg) {
     opacity: 1;
   }
 

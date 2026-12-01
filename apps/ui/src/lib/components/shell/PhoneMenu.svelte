@@ -154,7 +154,7 @@
     {:else}
       <button class="item" onclick={settings}><Icon name="settings" size={20} />Settings</button>
       <button class="item" onclick={changelog}><Icon name="list" size={20} />Changelog</button>
-      <button class="item" onclick={help}><Icon name="info" size={20} />Help</button>
+      <button class="item" onclick={help}><Icon name="help" size={20} />Help</button>
     {/if}
   {/if}
 </div>
