@@ -5,7 +5,7 @@
 //! (`identity.key`, `pairing.json`).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -171,6 +171,9 @@ struct Inner {
     net: Option<net::Net>,
     /// [`NetState::metered`].
     metered: bool,
+    /// Linked engines that said on meeting that they don't sync with this
+    /// one ([`Pairing::syncs_with`]); till then they are taken to.
+    sync_off_there: HashSet<String>,
 }
 
 impl Pairing {
@@ -238,6 +241,7 @@ impl Pairing {
                 iroh_port: None,
                 net: None,
                 metered: false,
+                sync_off_there: HashSet::new(),
             }),
             state: watch::Sender::new(PairingState::default()),
             store: crate::files::Store::new(streams),
@@ -292,6 +296,45 @@ impl Pairing {
             .iter()
             .find(|d| linked_key(d) == Some(key));
         linked.map(|d| d.device.name.clone())
+    }
+
+    /// Whether this engine syncs with the linked engine with `key`: it has
+    /// [`Scope::Sync`] (Full) here. Serving it library, files and art needs it.
+    pub(crate) fn syncs_here(&self, key: &str) -> bool {
+        self.lock()
+            .saved
+            .devices
+            .iter()
+            .any(|d| linked_key(d) == Some(key) && d.device.scopes.contains(&Scope::Sync))
+    }
+
+    /// Whether the two engines sync: both ways or not at all, so it is Full
+    /// on both sides ([`Pairing::syncs_here`], and what it said on meeting).
+    pub(crate) fn syncs_with(&self, key: &str) -> bool {
+        self.syncs_here(key) && !self.lock().sync_off_there.contains(key)
+    }
+
+    /// The linked engines this one syncs with ([`Pairing::syncs_with`]),
+    /// and where they were last: those asked for library, files and art.
+    pub(crate) fn syncing(&self) -> Vec<(String, net::PeerAddr)> {
+        let linked = self.linked();
+        linked
+            .into_iter()
+            .filter(|(key, _)| self.syncs_with(key))
+            .collect()
+    }
+
+    /// Records whether the linked engine with `key` syncs with this one, as
+    /// it said on meeting or by refusing.
+    pub(crate) fn set_sync_there(&self, key: &str, on: bool) {
+        let mut inner = self.lock();
+        let changed = match on {
+            true => inner.sync_off_there.remove(key),
+            false => inner.sync_off_there.insert(key.to_owned()),
+        };
+        if changed {
+            self.publish(&inner);
+        }
     }
 
     pub(crate) fn is_linked(&self, key: &str) -> bool {

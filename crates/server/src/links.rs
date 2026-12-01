@@ -113,13 +113,13 @@ async fn publish_rates(transfers: Arc<library::downloads::Transfers>, library: L
     }
 }
 
-/// Drops the catalogs of engines no longer linked, whenever the links
-/// change (and at start, for ones unlinked while it was off).
+/// Drops the catalogs of engines no longer linked or synced with, whenever
+/// that changes (and at start, for ones unlinked while it was off).
 async fn drop_unlinked_catalogs(pairing: Pairing, library: Library) {
     let mut states = pairing.subscribe();
     let mut kept = None;
     loop {
-        let mut linked: Vec<String> = pairing.linked().into_iter().map(|(key, _)| key).collect();
+        let mut linked: Vec<String> = pairing.syncing().into_iter().map(|(key, _)| key).collect();
         linked.sort();
         if kept.as_ref() != Some(&linked) {
             let (library, keep) = (library.clone(), linked.clone());
@@ -139,15 +139,17 @@ async fn drop_unlinked_catalogs(pairing: Pairing, library: Library) {
 struct Live {
     conn: Connection,
     dialler: String,
+    /// Whether this engine said on it that it syncs ([`Pairing::syncs_here`]).
+    announced: bool,
 }
 
 #[derive(Default)]
 struct Links {
     live: HashMap<String, Live>,
     dialling: HashSet<String>,
-    /// Sync, catalog and file connections other engines opened, to close
-    /// when one is forgotten.
-    accepted: Vec<Connection>,
+    /// Sync, catalog, file and remote connections other engines opened, to
+    /// close when one is forgotten (or, but remote, no longer synced with).
+    accepted: Vec<(Alpn, Connection)>,
 }
 
 async fn keep_links(
@@ -167,10 +169,15 @@ async fn keep_links(
         tokio::select! {
             accepted = net.accept() => {
                 let Some((alpn, conn)) = accepted else { return };
+                let serves = matches!(alpn, Alpn::Sync | Alpn::Catalog | Alpn::Files | Alpn::Art);
+                if serves && !pairing.syncs_here(&net::key(&conn)) {
+                    net::sync_off(&conn);
+                    continue;
+                }
                 if alpn != Alpn::Link {
                     let mut shared = lock(&links);
-                    shared.accepted.retain(|c| c.close_reason().is_none());
-                    shared.accepted.push(conn.clone());
+                    shared.accepted.retain(|(_, c)| c.close_reason().is_none());
+                    shared.accepted.push((alpn, conn.clone()));
                 }
                 match (alpn, library) {
                     (Alpn::Link, _) => {
@@ -192,7 +199,7 @@ async fn keep_links(
                     }
                     (Alpn::Files, Some(library)) => {
                         let gate = pairing.clone();
-                        let linked: net::Linked = Arc::new(move |key| gate.is_linked(key));
+                        let linked: net::Linked = Arc::new(move |key| gate.syncs_here(key));
                         let transfers = pairing.store().transfers();
                         tasks.spawn(files::serve(library.clone(), conn, linked, None, transfers));
                     }
@@ -204,7 +211,7 @@ async fn keep_links(
                     },
                     (Alpn::Art, Some(library)) => {
                         let gate = pairing.clone();
-                        let linked: net::Linked = Arc::new(move |key| gate.is_linked(key));
+                        let linked: net::Linked = Arc::new(move |key| gate.syncs_here(key));
                         tasks.spawn(art::serve(library.clone(), conn, linked));
                     }
                     _ => conn.close(2u32.into(), b"not yet"),
@@ -326,14 +333,22 @@ fn forget_unlinked(pairing: &Pairing, links: &Arc<Mutex<Links>>, tasks: &mut Joi
                 pairing.told(&key);
             });
         }
-        linked
-    });
-    shared.accepted.retain(|conn| {
-        let linked = pairing.is_linked(&net::key(conn));
-        if !linked {
-            net::unlinked(conn);
+        // Met again to say this engine syncs now, or no longer: the other
+        // one learns it from the hello.
+        let again = linked && live.announced != pairing.syncs_here(key);
+        if again {
+            live.conn.close(0u32.into(), b"again");
         }
-        linked && conn.close_reason().is_none()
+        linked && !again
+    });
+    shared.accepted.retain(|(alpn, conn)| {
+        let key = net::key(conn);
+        if !pairing.is_linked(&key) {
+            net::unlinked(conn);
+        } else if *alpn != Alpn::Remote && !pairing.syncs_here(&key) {
+            net::sync_off(conn);
+        }
+        conn.close_reason().is_none()
     });
 }
 
@@ -349,7 +364,7 @@ async fn keep(
     dialler: String,
 ) {
     let key = net::key(&conn);
-    {
+    let announced = {
         let mut shared = lock(&links);
         let preferred = net.key().min(key.clone());
         if let Some(old) = shared.live.get(&key) {
@@ -362,17 +377,26 @@ async fn keep(
         let live = Live {
             conn: conn.clone(),
             dialler,
+            announced: pairing.syncs_here(&key),
         };
+        let sync = live.announced;
         shared.live.insert(key.clone(), live);
-    }
+        sync
+    };
     let mine = Hello {
         addr: net.addr(),
         name: Some(pairing.engine_name()),
+        sync: announced,
     };
     match net::hello(&conn, &mine).await {
-        Ok(Hello { addr, name }) => pairing.met(&key, addr, name.as_deref()),
+        Ok(Hello { addr, name, sync }) => {
+            pairing.set_sync_there(&key, sync);
+            pairing.met(&key, addr, name.as_deref());
+        }
         Err(err) => tracing::debug!(%key, %err, "iroh: no hello"),
     }
+    // Both ways or not at all; either end saying otherwise meets again.
+    let library = library.filter(|_| pairing.syncs_with(&key));
     tokio::select! {
         () = net::follow_reach(&conn, |reach| pairing.set_reach(&key, reach)) => {}
         () = keep_in_step(&net, &pairing, library.as_ref(), &key, Alpn::Sync) => {}
@@ -401,6 +425,14 @@ struct Hello {
     /// Missing from engines before names.
     #[serde(default)]
     name: Option<String>,
+    /// Whether the sender syncs with this engine ([`Pairing::syncs_here`]);
+    /// engines from before always did.
+    #[serde(default = "yes")]
+    sync: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The engine with `key` said it isn't linked with this one (it forgot this
@@ -434,8 +466,18 @@ async fn keep_in_step(
         let mut failed = false;
         if let Some((_, addr)) = addr {
             let synced = match net.connect(key, &addr, alpn).await {
-                Ok(conn) if alpn == Alpn::Catalog => catalog::session(library, &conn, true).await,
-                Ok(conn) => sync::session(library, &conn, true).await,
+                Ok(conn) => {
+                    let done = match alpn {
+                        Alpn::Catalog => catalog::session(library, &conn, true).await,
+                        _ => sync::session(library, &conn, true).await,
+                    };
+                    if net::is_sync_off(&conn) {
+                        // It changed its mind before the link said so.
+                        pairing.set_sync_there(key, false);
+                        return std::future::pending().await;
+                    }
+                    done
+                }
                 Err(err) if err.refused => {
                     unlinked_by(pairing, key);
                     return std::future::pending().await;
@@ -957,5 +999,98 @@ mod tests {
         })
         .await
         .expect("the endpoint stayed up");
+    }
+
+    /// The engines' own tracks seen in `library`, by engine.
+    fn holders(library: &Library) -> Vec<Vec<String>> {
+        let protocol::QueryResult::Tracks { tracks, .. } = library
+            .query(protocol::LibraryQuery::Tracks {
+                search: None,
+                sort: vec![],
+                filter: Default::default(),
+                offset: 0,
+                limit: 10,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        tracks.into_iter().map(|t| t.devices).collect()
+    }
+
+    fn create(library: &Library, id: &str) {
+        library
+            .query(protocol::LibraryQuery::CreatePlaylist {
+                id: id.into(),
+                name: id.into(),
+                paths: vec![],
+            })
+            .unwrap();
+    }
+
+    /// Sync goes both ways or not at all: lowering either side below Full
+    /// stops it both ways but keeps the link (control, the tunnel) and the
+    /// pairing; raising it back resumes it without pairing again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn below_full_either_way_stops_sync_both_ways_and_full_resumes_it() {
+        let (a, b) = (Pairing::in_memory(), Pairing::in_memory());
+        for p in [&a, &b] {
+            p.command(protocol::PairingCommand::SetInternet { allowed: false })
+                .unwrap();
+        }
+        let ((library_a, dir_a), (library_b, dir_b)) = (library("lower-a"), library("lower-b"));
+        library_a.set_device(a.engine_key()).unwrap();
+        library_b.set_device(b.engine_key()).unwrap();
+        // Paired both ways: each holds a token for the other.
+        b.keep("A", a.engine_key(), &[], "token for a").unwrap();
+        tokio::spawn(run(b.clone(), 0, Some(library_b.clone()), None));
+        let b_port = bound(&b).await;
+        let at_b = [format!("127.0.0.1:{b_port}")];
+        a.keep("B", b.engine_key(), &at_b, "token for b").unwrap();
+        tokio::spawn(run(a.clone(), 0, Some(library_a.clone()), None));
+        let music = dir_a.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::write(music.join("tone.wav"), wav()).unwrap();
+        let path = music.to_string_lossy().into_owned();
+        library_a
+            .query(protocol::LibraryQuery::AddRoot { path })
+            .unwrap();
+        create(&library_a, "one");
+        let a_holds = vec![vec![a.engine_key().to_string()]];
+        until("catalog", &library_b, |l| holders(l) == a_holds).await;
+        until("synced", &library_b, |l| playlists(l) == ["one"]).await;
+
+        // A lowers B: B drops A's catalog, and neither syncs to the other.
+        let b_on_a = a.subscribe().borrow().devices[0].id.clone();
+        let set = |preset| {
+            a.command(protocol::PairingCommand::SetPreset {
+                device: b_on_a.clone(),
+                preset,
+            })
+            .unwrap()
+        };
+        set(protocol::Preset::ControlPlayback);
+        until("catalog dropped", &library_b, |l| holders(l).is_empty()).await;
+        create(&library_a, "two");
+        create(&library_b, "three");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(playlists(&library_b), ["one", "three"], "nothing from A");
+        assert_eq!(playlists(&library_a), ["one", "two"], "nothing from B");
+        // Still linked and paired: the link carries control and the tunnel.
+        assert!(a.is_linked(b.engine_key()) && b.is_linked(a.engine_key()));
+        wait_for(&b, |s| {
+            s.net.links.iter().any(|l| l.reach != Reach::Unreachable)
+        })
+        .await;
+        assert_eq!((a.controlled().len(), b.controlled().len()), (1, 1));
+
+        // Full again: everything catches up.
+        set(protocol::Preset::Full);
+        until("catalog back", &library_b, |l| holders(l) == a_holds).await;
+        until("caught up", &library_b, |l| playlists(l).len() == 3).await;
+        until("caught up", &library_a, |l| playlists(l).len() == 3).await;
+        for dir in [dir_a, dir_b] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

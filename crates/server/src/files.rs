@@ -412,7 +412,7 @@ async fn dial(
     };
     let mut reasons = Vec::new();
     for (key, id) in copies {
-        let addr = pairing.linked().into_iter().find(|(k, _)| *k == key);
+        let addr = pairing.syncing().into_iter().find(|(k, _)| *k == key);
         let Some((_, addr)) = addr else { continue };
         let locate = locate(pairing.clone(), key.clone());
         let from = (pairing.linked_name(&key).unwrap_or_default(), tell.clone());
@@ -500,8 +500,8 @@ type Locate = Arc<dyn Fn() -> Result<(Net, net::PeerAddr), String> + Send + Sync
 
 fn locate(pairing: Pairing, key: String) -> Locate {
     Arc::new(move || {
-        let addr = pairing.linked().into_iter().find(|(k, _)| *k == key);
-        let (_, addr) = addr.ok_or("the engine with it is no longer linked")?;
+        let addr = pairing.syncing().into_iter().find(|(k, _)| *k == key);
+        let (_, addr) = addr.ok_or("the engine with it is no longer synced with")?;
         let net = pairing
             .net()
             .ok_or("on a linked engine, but not connected to any now")?;

@@ -246,7 +246,7 @@ impl Remote {
         }
         let dialled = async {
             let (_, addr) = pairing
-                .linked()
+                .syncing()
                 .into_iter()
                 .find(|(key, _)| key == owner)
                 .ok_or("the engine with it is no longer linked")?;

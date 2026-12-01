@@ -194,7 +194,7 @@ async fn download(
         ..Default::default()
     };
     let copies: Vec<_> = (library.copies(&track).into_iter())
-        .filter(|(key, _)| pairing.is_linked(key))
+        .filter(|(key, _)| pairing.syncs_with(key))
         .collect();
     if copies.is_empty() {
         return Err("no linked engine has it".into());

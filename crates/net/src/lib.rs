@@ -217,6 +217,23 @@ fn not_linked(err: &ConnectionError) -> bool {
 
 /// The close code of [`unlinked`] and the gate's refusal.
 const NOT_LINKED: u32 = 1;
+/// The close code of [`sync_off`].
+const SYNC_OFF: u32 = 3;
+
+/// Closes `conn`, a sync, catalog, files or art connection, as this engine
+/// doesn't sync with the one at the other end (it isn't Full here). Still
+/// linked: it can tell ([`is_sync_off`]) and stops asking.
+pub fn sync_off(conn: &Connection) {
+    conn.close(SYNC_OFF.into(), b"sync off");
+}
+
+/// Whether the engine at the other end closed `conn` with [`sync_off`].
+pub fn is_sync_off(conn: &Connection) -> bool {
+    conn.close_reason().is_some_and(|e| {
+        matches!(e, ConnectionError::ApplicationClosed(c)
+            if c.error_code == SYNC_OFF.into() && &c.reason[..] == b"sync off")
+    })
+}
 
 /// The key (hex) of the engine at the other end.
 pub fn key(conn: &Connection) -> String {

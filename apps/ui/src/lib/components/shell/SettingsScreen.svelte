@@ -361,7 +361,8 @@
                 {#if row.browser}<span class="badge">browser</span>{/if}
                 {#if device}<span class="badge" title="Can control this engine">controls this · {linkOnly ? 'link only' : preset ? PRESETS.find(([v]) => v === preset)![1] : 'Custom'}</span>{/if}
                 {#if saved}<span class="badge">you control it</span>{/if}
-                {#if row.linked}<span class="badge syncs" title="Shares its library and synced data with this device">⇄ linked</span>{/if}
+                <!-- Sync is both ways or none: below Full on either side, linked engines don't sync. -->
+                {#if row.linked && device?.scopes.includes('sync')}<span class="badge syncs" title="Shares its library and synced data with this device">⇄ linked</span>{/if}
                 {#if row.reach}
                   <span class:online={row.reach !== 'unreachable'} title="Over the encrypted link between the engines">{REACH_LABELS[row.reach]}</span>
                 {/if}
