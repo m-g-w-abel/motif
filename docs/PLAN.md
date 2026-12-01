@@ -327,6 +327,10 @@ Milestone "Phase 7"; a spike comes first and blocks the rest.
 - **Guest page off the LAN:** a static build on GitHub Pages by default, or a
   URL the user sets; the ticket sits in the URL fragment so the page's host
   never sees it. On the LAN the host serves the page itself.
+- **Relay listeners (2026-12-01, after #328):** listeners on the relay get
+  Opus 128; past ~5 of them "Play here too" is refused with a reason and a
+  hint to set an own relay, which allows the full 32. LAN and direct
+  listeners keep Opus 256. The jam without audio still takes 32 guests.
 
 ## UI rework decisions (2026-11-08)
 
