@@ -103,14 +103,23 @@ class Engines {
       const { invoke } = await import('@tauri-apps/api/core');
       const controlled = () => invoke<SavedEngine[]>('controlled_engines');
       let kept = await controlled();
+      /** Tokens its engine didn't take this time: listed still, and handed over again on the next start. */
+      const failed: SavedEngine[] = [];
       if (!localStorage.getItem(HANDED_OVER_KEY)) {
-        for (const e of toHandOver(this.list, kept)) await invoke('keep_engine', { key: e.id, name: e.name, addresses: e.addresses, token: e.token });
+        for (const e of toHandOver(this.list, kept)) {
+          try {
+            await invoke('keep_engine', { key: e.id, name: e.name, addresses: e.addresses, token: e.token });
+          } catch (err) {
+            console.warn(`can't hand ${e.name} to this app's engine:`, err);
+            failed.push(e);
+          }
+        }
         kept = await controlled();
-        localStorage.setItem(HANDED_OVER_KEY, '1');
+        if (!failed.length) localStorage.setItem(HANDED_OVER_KEY, '1');
       }
-      this.update((list) => withControlled(list, kept));
+      this.update((list) => withControlled(list, [...kept, ...failed]));
     } catch (e) {
-      // The headless engine serves this app (it keeps its own list), or the hand-over stopped: tried again on the next start.
+      // The headless engine serves this app: it keeps its own list.
       console.warn("can't read the engines this app's engine keeps:", e);
     }
   }

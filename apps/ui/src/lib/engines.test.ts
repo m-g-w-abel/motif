@@ -127,8 +127,16 @@ describe('engines kept by this app\'s engine', () => {
   });
 
   it('hands over the saved tokens its engine lacks', () => {
-    const list = addEngine(addEngine(loadEngines(null, 'own'), desk), { ...phone, token: null });
-    expect(toHandOver(list, [])).toEqual([desk]);
-    expect(toHandOver(list, [desk]), 'already there').toEqual([]);
+    const keyed = { ...desk, id: 'cd'.repeat(32) };
+    const list = addEngine(addEngine(loadEngines(null, 'own'), keyed), { ...phone, id: 'ef'.repeat(32), token: null });
+    expect(toHandOver(list, [])).toEqual([keyed]);
+    expect(toHandOver(list, [keyed]), 'already there').toEqual([]);
+  });
+
+  it('skips entries that are no engine key, which its engine would refuse (?dev-engine=host:port)', () => {
+    const key = 'ab'.repeat(32);
+    const dev = { ...desk, id: '127.0.0.1:7711' };
+    const list = addEngine(addEngine(loadEngines(null, null), dev), { ...desk, id: key });
+    expect(toHandOver(list, []).map((e) => e.id)).toEqual([key]);
   });
 });

@@ -77,9 +77,12 @@ export function withControlled(list: EngineList, controlled: SavedEngine[]): Eng
   return { engines, current: engines.some((e) => e.id === list.current) ? list.current : LOCAL_ID };
 }
 
-/** The tokens this app saved itself (before its engine kept them) that its engine lacks. */
+/** An ed25519 engine key (hex), the only id this app's engine keeps; `?dev-engine` entries are named by their address. */
+const isEngineKey = (id: string) => /^[0-9a-f]{64}$/i.test(id);
+
+/** The tokens this app saved itself (before its engine kept them) that its engine lacks and would take. */
 export const toHandOver = (list: EngineList, controlled: SavedEngine[]): SavedEngine[] =>
-  list.engines.filter((e) => e.id !== LOCAL_ID && e.token !== null && !controlled.some((c) => c.id === e.id));
+  list.engines.filter((e) => isEngineKey(e.id) && e.token !== null && !controlled.some((c) => c.id === e.id));
 
 /** Where a connection goes: this device's own engine, an address on the LAN, or the tunnel over iroh (through this app's engine). */
 export type Route = { kind: 'own' } | { kind: 'lan'; address: string } | { kind: 'tunnel' };
