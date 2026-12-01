@@ -301,6 +301,33 @@ Tickets #233–#248 (milestone "Phase 6").
 - **Scrobbles:** a device with an account scrobbles synced plays too and
   marks them done, so each listen is sent once.
 
+## Phase 7 decisions (2026-12-01)
+
+Milestone "Phase 7"; a spike comes first and blocks the rest.
+- **Scope:** jam (shared queue), listen-along, browser guests (LAN and
+  internet), and browser remote control of your own engine over the internet.
+  Jam search covers the host's combined library; streaming sources wait for
+  phase 8.
+- **Hosts:** desktop and headless host jam and listen-along; the phone hosts
+  jam only (no listen-along hosting, no LAN listener: its guests come through
+  iroh, browsers through the hosted page).
+- **One session:** every guest is in the jam; "Play here too" makes a guest
+  listen along. Lasts until the host ends it or quits; the ticket dies with
+  it. At most 32 guests.
+- **Queue:** the host's real queue. Guests' songs play round-robin by guest
+  (the host counts as one). Guests add freely by default; host options, off by
+  default: approval for adds, vote to skip (threshold settable), guest
+  skip/pause. No up/down votes.
+- **Guests:** a name prompt prefilled from the device name (or a random one);
+  app guests are remembered by device key. The host can kick or block. Guests
+  search and browse the host's library read-only, with Add.
+- **Listen-along sync:** within ~20 ms; small rate corrections, a hard seek
+  past ~200 ms. Output latency: what the platform reports, plus a manual
+  offset per device.
+- **Guest page off the LAN:** a static build on GitHub Pages by default, or a
+  URL the user sets; the ticket sits in the URL fragment so the page's host
+  never sees it. On the LAN the host serves the page itself.
+
 ## UI rework decisions (2026-11-08)
 
 Phase 5 ends with a new navigation and look, designed from the user's phone
