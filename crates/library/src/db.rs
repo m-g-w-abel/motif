@@ -294,7 +294,7 @@ pub fn resolve(file: &str, hash: &str) -> String {
 
 /// Bumped when the scanner reads files better, so rows it got wrong are
 /// re-read at the next scan, or when the table changes.
-const VERSION: i32 = 17;
+const VERSION: i32 = 18;
 
 fn upgrade(conn: &Connection) -> rusqlite::Result<()> {
     let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -306,7 +306,16 @@ fn upgrade(conn: &Connection) -> rusqlite::Result<()> {
              ALTER TABLE downloads ADD COLUMN quality TEXT;",
         )?;
     }
-    // Steps for later versions go here, e.g. `if version < 17 { UPDATE tracks SET mtime = -1 … }`.
+    if version < 18 {
+        // Files with two ID3v2 tags were read from the wrong one (#280). Size and
+        // mtime are unchanged, so a never-equal mtime makes the next scan re-read
+        // every MP3.
+        conn.execute(
+            "UPDATE tracks SET mtime = -1 WHERE lower(path) LIKE '%.mp3'",
+            [],
+        )?;
+    }
+    // Steps for later versions go here, e.g. `if version < 19 { UPDATE tracks SET mtime = -1 … }`.
     if version < VERSION {
         conn.pragma_update(None, "user_version", VERSION)?;
     }
