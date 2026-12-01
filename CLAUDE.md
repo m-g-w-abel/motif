@@ -110,9 +110,11 @@ for now, so these local runs are the only check. If no Rust changed (no
 `*.rs` or `Cargo.*` files), `cargo clippy` and `cargo test` can be skipped.
 In a new git worktree, run `scripts/seed-build.sh` before the first build: it
 copies the main checkout's compiled dependencies (never share one build folder
-between checkouts; cargo would mix their workspace crates).
+between checkouts; cargo would mix their workspace crates). Add `--android` only in
+a worktree that builds APKs.
 `scripts/prune-builds.sh` (run weekly by a user systemd timer) deletes the build
-folders of removed worktrees and cleans our own crates in the rest; never delete
+folders of removed worktrees, cleans our own crates in the rest, and rebuilds the
+main checkout's debug build from scratch so seeds stay lean; never delete
 single build files by age instead (it breaks build-script outputs).
 Never use `pkill -f` or `pgrep -f`: the pattern is in the shell's own command
 line, so it matches that shell, killing it or never ending a wait loop (which

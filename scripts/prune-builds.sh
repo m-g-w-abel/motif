@@ -4,6 +4,8 @@
 # and a removed worktree leaves its folder behind. This deletes the folders of
 # checkouts that no longer exist and cleans our own crates in the rest (cargo clean
 # waits for a running build; third-party builds stay, so rebuilds take minutes).
+# The main checkout's host debug build is cleaned fully and rebuilt with the usual
+# commands, so `seed-build.sh` copies only current builds into new worktrees.
 # Never delete single files by age instead: a build script's output is only read
 # when its crate recompiles, and cargo doesn't notice it's gone.
 # Run weekly by ~/.config/systemd/user/motif-prune-builds.timer; safe to run any time.
@@ -30,6 +32,9 @@ print(" ".join("-p " + p["name"] for p in m["packages"]))')
   read -ra packages <<< "${info[1]}"
   keep+=("$dir")
   [ -d "$dir" ] || continue
+  if [ "$checkout" = "$main" ]; then
+    cargo clean --manifest-path "$checkout/Cargo.toml" --profile dev 2>&1 | tail -n 1
+  fi
   cargo clean --manifest-path "$checkout/Cargo.toml" "${packages[@]}" 2>&1 | tail -n 1
   # Each cross build is a folder named after its target (Android's aarch64 one).
   for t in "$dir"/*/debug; do
@@ -46,5 +51,12 @@ for dir in "$root"/*/*/; do
   echo "Deleting $dir (its checkout is gone)"
   rm -rf "$dir"
 done
+# The usual commands' builds (CLAUDE.md, Commands; `npm run tauri dev` builds -p desktop).
+# A failing build (broken master) still leaves the rest of the seed.
+(cd "$main" && for build in "clippy --workspace --all-targets" "test --workspace --no-run" \
+  "build -p headless" "build -p desktop"; do
+  cargo $build --quiet 2>&1 | tail -n 3 || true
+done)
+
 find "$root" -mindepth 1 -maxdepth 1 -type d -empty -delete
 du -sh "$root"
