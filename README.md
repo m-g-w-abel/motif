@@ -194,9 +194,7 @@ Some of the measured results (details in [docs/PLAN.md](docs/PLAN.md)):
 
 ## Roadmap
 
-Next: a combined library and file sync between devices over
-[iroh](https://iroh.computer) (encrypted, no account), shared jam sessions and
-synchronised listen-along, more sources (internet radio, Subsonic/Jellyfin),
+Next: shared jam sessions and synchronised listen-along, more sources (internet radio, Subsonic/Jellyfin),
 and audiophile output (bit-perfect/exclusive, EQ, crossfade). The full plan is
 in [docs/PLAN.md](docs/PLAN.md).
 
