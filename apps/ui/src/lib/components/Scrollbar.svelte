@@ -32,6 +32,7 @@
   let hovered = $state(false);
   let scrolling = $state(false);
   let dragging = $state(false);
+  let touched = $state(false);
   let idle: ReturnType<typeof setTimeout> | undefined;
 
   const minThumb = () => (matchMedia('(pointer: coarse)').matches ? 48 : 32);
@@ -104,6 +105,7 @@
     const el = target;
     thumb.setPointerCapture(e.pointerId);
     dragging = true;
+    touched = e.pointerType === 'touch';
     lastLabel = '';
     const startY = e.clientY;
     const grabbed = offset;
@@ -165,7 +167,7 @@
       style:transform="translateY({offset}px)"
       onpointerdown={drag}
     >
-      {#if bubble}<span class="bubble">{bubble}</span>{/if}
+      {#if bubble}<span class="bubble" class:touched style:--lift="{Math.min(offset, 56)}px">{bubble}</span>{/if}
     </div>
   </div>
 {/if}
@@ -202,6 +204,13 @@
   .dragging .thumb,
   .dragging:hover .thumb {
     background: var(--accent);
+  }
+
+  /* Under a finger the bubble rises clear of it; --lift keeps it on screen at the top of the list. */
+  .bubble.touched {
+    top: 0;
+    right: calc(100% + 24px);
+    transform: translateY(calc(-1 * var(--lift)));
   }
 
   .bubble {
