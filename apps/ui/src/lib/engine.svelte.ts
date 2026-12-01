@@ -13,7 +13,7 @@ import type { QueryResult } from './protocol/QueryResult';
 import type { PlayerState } from './protocol/PlayerState';
 import type { QueueItem } from './protocol/QueueItem';
 import type { ServerMessage } from './protocol/ServerMessage';
-import { currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt, setName, setToken, type EngineList, type Route } from './engines';
+import { addEngine, currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt, setName, setToken, toHandOver, withControlled, type EngineList, type Route, type SavedEngine } from './engines';
 import { toasts } from './toast.svelte';
 
 export type ConnectionStatus = 'connecting' | 'open' | 'closed';
@@ -36,6 +36,8 @@ const VIA_POLL_MS = 5000;
 const ENGINES_KEY = 'engines';
 /** Where the token lived before there was a list of engines. */
 const LEGACY_TOKEN_KEY = 'pairing-token';
+/** Set once this app has handed the tokens it saved to its engine, which keeps them from then on (#288). */
+const HANDED_OVER_KEY = 'engines-handed-over';
 
 /** The engines this device can control, and which one is in control; switching remounts the app (see `Root.svelte`). */
 class Engines {
@@ -67,14 +69,55 @@ class Engines {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke('unlink_engine', { key: id });
+      await this.sync();
     } catch (e) {
       // The headless engine serves this app: nothing here was linked.
       console.warn("can't unlink the engines:", e);
     }
   }
+
+  /** Adds a newly paired engine: this app's engine keeps it (and links to it), else (a browser) this device's storage. */
+  async keep(engine: SavedEngine) {
+    if ('__TAURI_INTERNALS__' in window) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('keep_engine', { key: engine.id, name: engine.name, addresses: engine.addresses, token: engine.token });
+        await this.sync();
+        return;
+      } catch (e) {
+        // The headless engine serves this app: kept here, as in a browser.
+        console.warn("can't hand the token to this app's engine:", e);
+      }
+    }
+    this.update((list) => addEngine(list, engine));
+  }
+
+  /**
+   * Mirrors the engines this app's engine keeps. The first time, hands it the tokens this app saved itself
+   * before; a token stays here until its engine has it. Safe to repeat. Browsers keep their own list.
+   */
+  async sync() {
+    // No window under the unit tests.
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const controlled = () => invoke<SavedEngine[]>('controlled_engines');
+      let kept = await controlled();
+      if (!localStorage.getItem(HANDED_OVER_KEY)) {
+        for (const e of toHandOver(this.list, kept)) await invoke('keep_engine', { key: e.id, name: e.name, addresses: e.addresses, token: e.token });
+        kept = await controlled();
+        localStorage.setItem(HANDED_OVER_KEY, '1');
+      }
+      this.update((list) => withControlled(list, kept));
+    } catch (e) {
+      // The headless engine serves this app (it keeps its own list), or the hand-over stopped: tried again on the next start.
+      console.warn("can't read the engines this app's engine keeps:", e);
+    }
+  }
 }
 
 export const engines = new Engines();
+void engines.sync();
 
 /** This device's token from pairing (`POST /pair`) with the page's host; loopback pages need none. */
 export function saveToken(token: string | null) {
@@ -255,7 +298,7 @@ export class EngineClient {
    */
   async #link() {
     const { id, name, addresses } = engines.current;
-    if (this.#linked || !addresses.length || !('__TAURI_INTERNALS__' in window)) return;
+    if (this.#linked || id === LOCAL_ID || !('__TAURI_INTERNALS__' in window)) return;
     this.#linked = true;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -263,7 +306,9 @@ export class EngineClient {
       // would refuse an engine it doesn't know, which unlinks it here.
       const key = await invoke<string>('own_engine_key');
       if (await this.pair({ type: 'set_engine_key', key })) {
-        await invoke('link_engine', { key: id, name, addresses });
+        // Pairing is mutual: the other engine gets the token to control this app's.
+        const token = await invoke<string | null>('link_engine', { key: id, name, addresses });
+        if (token) await this.pair({ type: 'set_engine_key', key, token });
       }
     } catch (e) {
       // The headless engine serves this app: nothing here to link.

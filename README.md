@@ -95,6 +95,8 @@ control isn't an add-on: it's the normal code path.
   tokens (Full, Control playback, View only). Discovery over mDNS. Each
   engine has one name (its computer's, or the phone's model, until renamed)
   that every list shows, and renames reach the other devices when they meet.
+  Pairing two apps is mutual: one step, and each can control the other, with
+  the tokens kept by the engines beside their keys.
 - Linked engines (your desktop and phone) reach each other over
   [iroh](https://iroh.computer) on their identity keys: end-to-end encrypted,
   directly or through a relay (public, or your own), with no account or

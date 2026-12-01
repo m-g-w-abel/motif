@@ -4,7 +4,6 @@ import type { Scope } from "./Scope";
 export type PairedDevice = { id: string, name: string, 
 /**
  * Its engine's key, if it has one (Motif apps); with [`Scope::Sync`]
- * the engines are linked. A linked engine this one paired with has no
- * token here.
+ * the engines are linked, and each holds a token to control the other.
  */
 public_key: string | null, scopes: Array<Scope>, paired_at_ms: number, last_seen_ms: number | null, };

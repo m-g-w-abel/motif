@@ -130,6 +130,8 @@ pub fn run() {
             remote::own_engine_key,
             remote::own_engine_name,
             remote::link_engine,
+            remote::keep_engine,
+            remote::controlled_engines,
             remote::unlink_engine,
             remote::tunnel,
             remote::tunnel_reach

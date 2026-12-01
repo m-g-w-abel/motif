@@ -120,16 +120,42 @@ pub fn own_engine_key(own: tauri::State<'_, OwnEngine>) -> Result<String, String
 /// Records the engine with `key`, which this app controls with Sync and
 /// which has this app's engine key, as linked to its own engine.
 /// `addresses` are where this app reached it, which its own engine
-/// remembers. Safe to repeat.
+/// remembers. Answers the token that engine gets to control this app's
+/// (`PairingCommand::SetEngineKey`), if it needs one. Safe to repeat.
 #[tauri::command]
 pub fn link_engine(
     own: tauri::State<'_, OwnEngine>,
     key: String,
     name: String,
     addresses: Vec<String>,
+) -> Result<Option<String>, String> {
+    let pairing = own.0.as_ref().ok_or("this app's engine runs elsewhere")?;
+    pairing.link(&name, &key, &addresses)?;
+    Ok(pairing.grant(&key))
+}
+
+/// Hands this app's `token` for the engine with `key` to its own engine,
+/// which keeps it (and links the two): after pairing, and once for the
+/// tokens this app kept itself before. Safe to repeat.
+#[tauri::command]
+pub fn keep_engine(
+    own: tauri::State<'_, OwnEngine>,
+    key: String,
+    name: String,
+    addresses: Vec<String>,
+    token: String,
 ) -> Result<(), String> {
     let pairing = own.0.as_ref().ok_or("this app's engine runs elsewhere")?;
-    pairing.link(&name, &key, &addresses)
+    pairing.keep(&name, &key, &addresses, &token)
+}
+
+/// The engines this app can control, which its own engine keeps.
+#[tauri::command]
+pub fn controlled_engines(
+    own: tauri::State<'_, OwnEngine>,
+) -> Result<Vec<server::Controlled>, String> {
+    let pairing = own.0.as_ref().ok_or("this app's engine runs elsewhere")?;
+    Ok(pairing.controlled())
 }
 
 /// Unlinks this app's engine from the engine with `key`, which this app

@@ -78,6 +78,7 @@
       {/if}
       <p class="code">Code <strong class="selectable">{code.code.slice(0, 4)} {code.code.slice(4)}</strong></p>
       <p class="hint">Expires in {formatTime(left)}</p>
+      <p class="hint">A Motif app paired this way can control this device, and this device can control it.</p>
     {:else if !pairing?.pending.length}
       <p class="hint">{code ? 'The code expired.' : 'The code was used or withdrawn.'}</p>
     {/if}
