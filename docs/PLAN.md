@@ -269,6 +269,8 @@ Tickets #117–#133 (milestone "Phase 5").
 
 ## Phase 6 decisions (2026-11-20)
 
+*Done 2026-12-01: every ticket in the milestone is closed.*
+
 Tickets #233–#248 (milestone "Phase 6").
 - **Track identity across devices:** lossy files hash their compressed
   packets (libopus decodes differently on ARM, so `pcm-b3:` of Opus never

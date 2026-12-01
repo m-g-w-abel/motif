@@ -7,8 +7,8 @@ Android, remote control, no central server. Architecture and roadmap:
 [docs/ANIMATION.md](docs/ANIMATION.md).
 
 Status: phases 1 (desktop player), 2 (looks great), 3 (cheap wins), 4 (remote control:
-pairing, LAN, MPD) and 5 (Android) are done; see the notes and measurements in `docs/PLAN.md`.
-Phase 6 (P2P + sync) is next. Local files play for real (decoder plugins → `pipeline.rs` →
+pairing, LAN, MPD), 5 (Android) and 6 (P2P + sync) are done; see the notes and measurements in `docs/PLAN.md`.
+Phase 7 (jam / listen-along) is next. Local files play for real (decoder plugins → `pipeline.rs` →
 cpal, in `crates/engine/src/audio/`), and the library (`crates/library`) is
 scanned from the folders added in Settings. Data lives in the OS data
 directory (`MOTIF_DATA_DIR` overrides it, handy for tests).
