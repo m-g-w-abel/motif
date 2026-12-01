@@ -7,9 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [lib]
-# staticlib/cdylib are needed for the Android build (phase 5).
+# cdylib is the Android build's library (phase 5); staticlib would be iOS's.
 name = "desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "motif"

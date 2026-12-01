@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Seeds a new worktree's cargo build folder from the main checkout's (or from the
 # checkout given as the argument), so third-party dependencies don't compile again:
-# the host build and every cross build in it (Android's aarch64 one). Run it in the
-# worktree before its first build; run it again to add what the source built since.
+# the host build, plus Android's aarch64 one with `--android` (only a checkout that
+# builds APKs needs it: 1.2 GB). Run it in the worktree before its first build; run it
+# again to add what the source built since.
 #
 # The workspace crates' build records are deleted so they always rebuild from this
 # checkout's code: cargo hashes workspace crates without the checkout path, so a
@@ -26,6 +27,8 @@ if [ -z "${SEED_LOCKED:-}" ]; then
   SEED_LOCKED=1 exec flock /var/tmp/motif-build/.seed.lock nice -n 19 ionice -c 3 "$0" "$@"
 fi
 
+android=
+if [ "${1:-}" = --android ]; then android=1; shift; fi
 here=$(git rev-parse --show-toplevel)
 main=${1:-$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")}
 if [ "$here" = "$main" ]; then
@@ -49,7 +52,9 @@ for package in ${dst[1]}; do
   excludes+=("--exclude=/.fingerprint/${package}-$hash" "--exclude=/build/${package}-$hash")
 done
 mkdir -p "${dst[0]}"
-for profile in "${src[0]}"/debug "${src[0]}"/*/debug; do
+profiles=("${src[0]}"/debug)
+[ -n "$android" ] && profiles+=("${src[0]}"/*/debug)
+for profile in "${profiles[@]}"; do
   [ -d "$profile" ] || continue
   rel=${profile#"${src[0]}"/}
   mkdir -p "${dst[0]}/$rel"
