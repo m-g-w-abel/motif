@@ -4,7 +4,7 @@
  * from Settings overwrite them at runtime.
  */
 
-/* Allo (fonts/OFL.txt): a variable font, offered in Settings → Interface and usable in themes. */
+/* Allo (fonts/OFL.txt): the default font, a variable one; themes and Settings → Interface can pick others. */
 @font-face {
   font-family: 'Allo';
   src: url('./fonts/AlloVariable.woff2') format('woff2');
@@ -12,7 +12,7 @@
   font-display: swap;
 }
 :root {
-  --font-sans: 'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-sans: 'Allo', 'Inter', 'Noto Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Code', monospace;
 
   --radius-sm: 2px;
