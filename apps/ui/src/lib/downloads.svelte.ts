@@ -55,6 +55,10 @@ export class Downloads {
   /** How far each song still coming has got, so its ring only goes forward (not reactive: read with the status). */
   #shown = new Map<string, number>();
   #synced = '';
+  /** The syncs asked for and the latest shown: one still on its way when the library changes again is shown,
+   * unless a later one already is, so counts keep up while songs land (#310). */
+  #asked = 0;
+  #shownSync = 0;
   private engine: EngineClient;
   /** Asks the user to confirm `action`, `detail` saying why; true to go ahead. */
   private confirm: (title: string, detail: string, action: string) => Promise<boolean>;
@@ -75,16 +79,18 @@ export class Downloads {
     const key = status && this.engine.status === 'open' ? `${status.revision}/${status.playlists}` : '';
     if (!key || key === this.#synced) return;
     this.#synced = key;
+    const n = ++this.#asked;
     this.engine
       .query({ type: 'downloaded' })
       .then(async (r) => {
-        if (r.type !== 'downloaded') return;
+        if (r.type !== 'downloaded' || n < this.#shownSync) return;
         this.members = r.members;
         // Songs taken out of their member are no longer its.
         const out = new Set(r.excluded ?? []);
         const songsOf = (m: Downloadable) => this.tracksOf(m).then((rows) => rows.filter((row) => !out.has(row.track.id)));
         const songs = await Promise.all(r.members.map((m) => songsOf(m).catch(() => undefined)));
-        if (this.#synced !== key) return;
+        if (n < this.#shownSync) return;
+        this.#shownSync = n;
         this.progress = new Map(r.members.flatMap((m, i) => (songs[i] ? [[keyOf(m), progress(songs[i])]] : [])));
         const all = songs.flatMap((s) => s ?? []);
         this.#coming = new Set(all.filter(elsewhere).map((r) => r.track.id));

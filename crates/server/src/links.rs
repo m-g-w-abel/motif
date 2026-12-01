@@ -51,6 +51,7 @@ pub(crate) async fn run(
 ) {
     if let Some(library) = &library {
         tokio::spawn(drop_unlinked_catalogs(pairing.clone(), library.clone()));
+        tokio::spawn(publish_rates(pairing.store().transfers(), library.clone()));
     }
     let mut states = pairing.subscribe();
     loop {
@@ -97,6 +98,18 @@ pub(crate) async fn run(
         for (key, _) in pairing.linked() {
             pairing.set_reach(&key, Reach::Unreachable);
         }
+    }
+}
+
+/// Shows how fast songs move to and from linked engines, once a second
+/// (#310): an atomic swap while idle, and no change sent.
+async fn publish_rates(transfers: Arc<library::downloads::Transfers>, library: Library) {
+    let mut ticks = tokio::time::interval(Duration::from_secs(1));
+    let mut last = tokio::time::Instant::now();
+    loop {
+        let now = ticks.tick().await;
+        library.publish_rates(&transfers, now - last);
+        last = now;
     }
 }
 
@@ -180,7 +193,8 @@ async fn keep_links(
                     (Alpn::Files, Some(library)) => {
                         let gate = pairing.clone();
                         let linked: net::Linked = Arc::new(move |key| gate.is_linked(key));
-                        tasks.spawn(files::serve(library.clone(), conn, linked, None));
+                        let transfers = pairing.store().transfers();
+                        tasks.spawn(files::serve(library.clone(), conn, linked, None, transfers));
                     }
                     (Alpn::Remote, _) => match tunnels {
                         Some(tunnels) => {

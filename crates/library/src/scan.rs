@@ -32,8 +32,9 @@ pub enum Request {
     Hold(bool),
 }
 
-/// Waits this long after the last file change before rescanning, so copying
-/// an album triggers one scan, not one per file.
+/// Waits this long after the first file change before rescanning, so copying
+/// an album triggers one scan, not one per file, and files that keep coming
+/// (downloads landing) still show every few seconds, not only once they stop.
 const SETTLE: Duration = Duration::from_secs(3);
 
 /// Scan progress is published every this many files, not every file, so a
@@ -82,7 +83,9 @@ pub fn run(
         };
         match request {
             Ok(Request::Rescan) => pending = true,
-            Ok(Request::Changed) => changed_at = Some(Instant::now()),
+            Ok(Request::Changed) => {
+                changed_at.get_or_insert_with(Instant::now);
+            }
             Ok(Request::Hold(now)) => held = now,
             Ok(Request::Roots) => {
                 rewatch(&mut watcher, &notify_tx, &conn);
@@ -468,6 +471,54 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(image.is_some(), folder.is_some());
         embedded.is_some_and(|side| embedded_wins(&png(side), image.as_ref()))
+    }
+
+    /// A tenth of a second of silence, as a WAV file.
+    fn silence() -> Vec<u8> {
+        let data = vec![0u8; 4410 * 4];
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&[1, 0, 2, 0]);
+        wav.extend_from_slice(&44_100u32.to_le_bytes());
+        wav.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&[4, 0, 16, 0]);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&data);
+        wav
+    }
+
+    #[test]
+    fn files_landing_one_after_another_show_while_they_keep_coming() {
+        let dir = std::env::temp_dir().join(format!("motif-settle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let music = dir.join("music");
+        fs::create_dir_all(&music).unwrap();
+        let library = crate::Library::open(&dir).unwrap();
+        let path = music.to_string_lossy().into_owned();
+        library
+            .query(protocol::LibraryQuery::AddRoot { path })
+            .unwrap();
+        let settled = |l: &crate::Library| !l.status().scanning;
+        while !settled(&library) || library.status().roots.is_empty() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // A song a second for five seconds (downloads landing): some show
+        // before the last one lands, not only once they stop.
+        let mut shown_while_coming = 0;
+        for n in 0..5 {
+            fs::write(music.join(format!("{n}.wav")), silence()).unwrap();
+            let _ = library.scanner.send(Request::Changed);
+            std::thread::sleep(Duration::from_secs(1));
+            shown_while_coming = library.status().tracks;
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            shown_while_coming >= 3,
+            "{shown_while_coming} of 5 showed while files kept coming"
+        );
     }
 
     #[test]

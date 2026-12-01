@@ -836,6 +836,14 @@ pub struct DownloadStatus {
     pub fetching: Vec<Fetching>,
     /// Why the last one failed (the disk is full, its engine is unreachable).
     pub error: Option<String>,
+    /// Bytes per second of songs coming in from linked engines and going
+    /// out to them, over the last second; 0 while nothing moves.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub received: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub sent: u64,
 }
 
 /// A track downloading now and how far it is.

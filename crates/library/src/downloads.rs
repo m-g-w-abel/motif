@@ -8,6 +8,7 @@
 //! `downloads` are ever deleted, never the user's own files.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use protocol::{DownloadStatus, Downloadable, Fetching, Quality, QueryResult};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -70,6 +71,24 @@ pub fn put_cover(file: &Path, image: &[u8]) -> std::io::Result<()> {
         "jpg"
     };
     std::fs::write(dir.join(format!("cover.{ext}")), image)
+}
+
+/// Bytes of songs moved to and from linked engines since the last
+/// [`Library::publish_rates`] (#310).
+#[derive(Default)]
+pub struct Transfers {
+    down: AtomicU64,
+    up: AtomicU64,
+}
+
+impl Transfers {
+    pub fn received(&self, bytes: usize) {
+        self.down.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    pub fn sent(&self, bytes: usize) {
+        self.up.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
 }
 
 impl Wanted {
@@ -654,11 +673,30 @@ impl Library {
             error,
             auto_mb: self.download_auto(),
             fetching: Vec::new(),
+            received: 0,
+            sent: 0,
         };
         self.shared.status.send_if_modified(|s| {
             now.fetching = std::mem::take(&mut s.downloads.fetching);
+            (now.received, now.sent) = (s.downloads.received, s.downloads.sent);
             let changed = s.downloads != now;
             s.downloads = now;
+            changed
+        });
+    }
+
+    /// Shows the rates of what `transfers` counted over `over`, and counts
+    /// from nothing again. Sends no change while nothing moves.
+    pub fn publish_rates(&self, transfers: &Transfers, over: std::time::Duration) {
+        let rate = |bytes: &AtomicU64| {
+            let bytes = bytes.swap(0, Ordering::Relaxed);
+            (bytes as f64 / over.as_secs_f64().max(0.001)) as u64
+        };
+        let (received, sent) = (rate(&transfers.down), rate(&transfers.up));
+        self.shared.status.send_if_modified(|s| {
+            let d = &mut s.downloads;
+            let changed = (d.received, d.sent) != (received, sent);
+            (d.received, d.sent) = (received, sent);
             changed
         });
     }
@@ -1479,5 +1517,34 @@ mod tests {
         assert_eq!(safe(".."), "_");
         assert_eq!(safe(" What? "), "What_");
         assert_eq!(safe("Etc..."), "Etc");
+    }
+    #[test]
+    fn transfer_rates_are_the_bytes_moved_per_second_and_drop_to_nothing_when_idle() {
+        let (library, dir) = library("rates");
+        let transfers = Transfers::default();
+        let rates = |l: &Library| {
+            let d = l.status().downloads;
+            (d.received, d.sent)
+        };
+        // 3 MB in over two seconds, 0.5 MB out.
+        for _ in 0..3 {
+            transfers.received(1_000_000);
+        }
+        transfers.sent(500_000);
+        library.publish_rates(&transfers, std::time::Duration::from_secs(2));
+        assert_eq!(rates(&library), (1_500_000, 250_000));
+        // Nothing moved since: nothing shown, and no change sent again.
+        library.publish_rates(&transfers, std::time::Duration::from_secs(1));
+        assert_eq!(rates(&library), (0, 0));
+        let mut seen = library.subscribe();
+        seen.mark_unchanged();
+        library.publish_rates(&transfers, std::time::Duration::from_secs(1));
+        assert!(!seen.has_changed().unwrap());
+        // A status change keeps the rates.
+        transfers.received(10);
+        library.publish_rates(&transfers, std::time::Duration::from_secs(1));
+        library.set_download_status(1, None);
+        assert_eq!(rates(&library), (10, 0));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
