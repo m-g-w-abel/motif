@@ -942,7 +942,7 @@ async function menuMorph(name, button, box, close) {
 
 try {
   // Debugging: STEPS=steps.mjs runs that module's default export with these helpers instead.
-  if (process.env.STEPS) await (await import(path.resolve(process.env.STEPS))).default({ send, run, until, open, swipe, drag, dragBy, sleep, settled, card, undeclared, heldFrames, tapBar, fingerScale, menuMorph, closesOnOneCover });
+  if (process.env.STEPS) await (await import(path.resolve(process.env.STEPS))).default({ send, run, until, open, check, swipe, drag, dragBy, sleep, settled, card, undeclared, heldFrames, tapBar, fingerScale, menuMorph, closesOnOneCover });
   else {
     // At the Scale setting's default and above it (the root's zoom; on Android it includes the system font size),
     // and in a font whose glyphs sit differently in their line than the default's (Roboto's on phones do).
@@ -995,7 +995,9 @@ try {
         }, 0);
       }
       // An album page always opens at the top, so what flies to it lands where it rests: scrolled down, back, and open again.
-      await open("dev-view=albums", 384, 560);
+      // A short page, the same in CSS pixels at every Scale: a 384×560 window at 125% leaves the first card's title
+      // and artist, and the album page's artist, under the bar, so only what shows could fly there (#281).
+      await open("dev-view=albums", (384 * scale) / 100, (560 * scale) / 100);
       await until(`!!${card}?.querySelector('img')?.complete`);
       await check(`${phone_}: open an album to scroll`, tap(card), 3);
       const scroller = "[...document.querySelectorAll('main > .screen:not([inert]) *')].find((e) => e.scrollHeight > e.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(e).overflowY))";
