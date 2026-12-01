@@ -1126,13 +1126,15 @@ fn remove(inner: &mut Inner, which: impl Fn(&PairedDevice) -> bool) -> Vec<Store
     gone
 }
 
-/// The key of a linked engine: one with [`Scope::Sync`].
+/// The key of a linked engine: one with [`Scope::Sync`], or one this
+/// machine holds a token for (pairing is mutual, so lowering what it may
+/// do here doesn't unlink it; only removing it does).
 fn linked_key(stored: &Stored) -> Option<&str> {
     let device = &stored.device;
     device
         .public_key
         .as_deref()
-        .filter(|_| device.scopes.contains(&Scope::Sync))
+        .filter(|_| device.scopes.contains(&Scope::Sync) || stored.token.is_some())
 }
 
 /// What a pairing QR code holds: a phone's camera opens it in a browser, and
@@ -1948,6 +1950,60 @@ mod tests {
 
     fn desk_here_id(pairing: &Pairing) -> String {
         pairing.subscribe().borrow().devices[0].id.clone()
+    }
+
+    /// Access levels are per direction: lowering what the desk may do on
+    /// the phone keeps the link (a refused dial would make the desk forget
+    /// the phone) and both tokens. Only Remove ends the relationship.
+    #[tokio::test]
+    async fn lowering_one_direction_keeps_the_pairing() {
+        let phone = Pairing::in_memory();
+        let desk = Pairing::in_memory();
+        desk.command(PairingCommand::SetAutoApprove {
+            preset: Some(Preset::Full),
+        })
+        .unwrap();
+        let request = PairRequest {
+            public_key: Some(phone.engine_key().into()),
+            ..request(&desk.start().code)
+        };
+        let paired = desk.redeem(request, peer()).await.unwrap();
+        phone
+            .keep("Desk", desk.engine_key(), &[], &paired.token)
+            .unwrap();
+        let grant = phone.grant(desk.engine_key()).unwrap();
+        desk.command_as(
+            &Who::Device(paired.device.clone()),
+            PairingCommand::SetEngineKey {
+                key: phone.engine_key().into(),
+                token: Some(grant.clone()),
+            },
+        )
+        .unwrap();
+
+        let desk_here = desk_here_id(&phone);
+        let lower = |preset| {
+            phone.command(PairingCommand::SetPreset {
+                device: desk_here.clone(),
+                preset,
+            })
+        };
+        lower(Preset::ControlPlayback).unwrap();
+        let desk_on_phone = Who::Device(phone.authenticate(&grant).unwrap());
+        assert!(phone.allows(&desk_on_phone, Scope::Playback));
+        assert!(!phone.allows(&desk_on_phone, Scope::Pairing), "lowered");
+        // The phone still answers the desk's dials, so neither forgets.
+        assert!(phone.is_linked(desk.engine_key()));
+        assert!(desk.is_linked(phone.engine_key()));
+        assert_eq!(phone.controlled().len(), 1);
+        assert_eq!(desk.controlled().len(), 1);
+        let phone_on_desk = Who::Device(desk.authenticate(&paired.token).unwrap());
+        assert_eq!(desk.scopes(&phone_on_desk), Preset::Full.scopes());
+        assert!(desk.lan_wanted().0, "the desk still has a device");
+
+        lower(Preset::Full).unwrap();
+        assert!(phone.is_linked(desk.engine_key()));
+        assert!(phone.allows(&desk_on_phone, Scope::Sync));
     }
 
     /// An engine whose app paired here the old way already has its own

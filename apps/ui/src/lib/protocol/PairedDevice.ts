@@ -3,7 +3,8 @@ import type { Scope } from "./Scope";
 
 export type PairedDevice = { id: string, name: string, 
 /**
- * Its engine's key, if it has one (Motif apps); with [`Scope::Sync`]
- * the engines are linked, and each holds a token to control the other.
+ * Its engine's key, if it has one (Motif apps). Paired both ways, the
+ * engines are linked and each holds a token to control the other,
+ * whatever their scopes; [`NetState::links`] lists the linked ones.
  */
 public_key: string | null, scopes: Array<Scope>, paired_at_ms: number, last_seen_ms: number | null, };
