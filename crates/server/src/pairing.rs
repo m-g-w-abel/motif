@@ -5,7 +5,7 @@
 //! (`identity.key`, `pairing.json`).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -182,6 +182,13 @@ struct Inner {
     sync_off_there: HashSet<String>,
     /// The jam session open now; it ends with the engine.
     jam: Option<crate::jam::Session>,
+    /// Its guests' connections that listen along (#333): connection id,
+    /// key, and whether it came through the relay.
+    listeners: Vec<(u32, Option<String>, bool)>,
+    /// The songs told to listeners last (library ids), which they may fetch.
+    told: VecDeque<i64>,
+    /// Another engine's jam this one plays along with (listen.rs).
+    listening: Option<crate::listen::Along>,
 }
 
 impl Pairing {
@@ -251,6 +258,9 @@ impl Pairing {
                 metered: false,
                 sync_off_there: HashSet::new(),
                 jam: None,
+                listeners: Vec::new(),
+                told: VecDeque::new(),
+                listening: None,
             }),
             state: watch::Sender::new(PairingState::default()),
             store: crate::files::Store::new(streams),
@@ -406,7 +416,8 @@ impl Pairing {
                 .to_tell
                 .values()
                 .any(|&at| now.saturating_sub(at) < TELL_FOR_MS)
-            || inner.jam.is_some();
+            || inner.jam.is_some()
+            || inner.listening.is_some();
         needed.then(|| match (saved.internet, &saved.own_relay) {
             (false, _) => net::Relays::Off,
             (true, Some(url)) => net::Relays::Own(url.clone()),
@@ -515,6 +526,107 @@ impl Pairing {
     pub(crate) fn jam_proves(&self, proof: &[u8]) -> bool {
         let inner = self.lock();
         inner.jam.as_ref().is_some_and(|s| s.proves(proof))
+    }
+
+    /// Lets a guest's connection listen along, if there is room: past
+    /// [`crate::listen::RELAY_LISTENERS`] through the public relay, the
+    /// host's upload there can't carry more.
+    pub(crate) fn jam_listen(
+        &self,
+        connection: u32,
+        key: Option<&str>,
+        relayed: bool,
+    ) -> Result<(), String> {
+        let mut inner = self.lock();
+        inner.listeners.retain(|(c, ..)| *c != connection);
+        let on_relay = inner.listeners.iter().filter(|(.., r)| *r).count();
+        if relayed && inner.saved.own_relay.is_none() && on_relay >= crate::listen::RELAY_LISTENERS
+        {
+            return Err(format!(
+                "{on_relay} guests already play along through the public relay, which can't \
+                 carry more: the host can set an own relay in Settings, or join on the same \
+                 network"
+            ));
+        }
+        inner
+            .listeners
+            .push((connection, key.map(str::to_owned), relayed));
+        Ok(())
+    }
+
+    /// Whether the jam guest with `key` comes through the relay now.
+    pub(crate) fn jam_relayed(&self, key: &str) -> bool {
+        self.lock().jam.as_ref().is_some_and(|s| s.relayed(key))
+    }
+
+    pub(crate) fn jam_unlisten(&self, connection: u32) {
+        self.lock().listeners.retain(|(c, ..)| *c != connection);
+    }
+
+    /// Whether the engine with `key` listens along here: it may fetch the
+    /// songs, though not linked.
+    pub(crate) fn jam_listening(&self, key: &str) -> bool {
+        let inner = self.lock();
+        inner.jam.is_some()
+            && inner
+                .listeners
+                .iter()
+                .any(|(_, k, _)| k.as_deref() == Some(key))
+    }
+
+    /// Listeners are told this song plays: they may fetch it, and the one
+    /// before (still finishing), but no others.
+    pub(crate) fn jam_told(&self, file: i64) {
+        let mut inner = self.lock();
+        if inner.told.back() != Some(&file) {
+            inner.told.push_back(file);
+            if inner.told.len() > 2 {
+                inner.told.pop_front();
+            }
+        }
+    }
+
+    /// Whether the engine with `key`, listening along, may fetch song `file`.
+    pub(crate) fn jam_may_fetch(&self, key: &str, file: i64) -> bool {
+        self.jam_listening(key) && self.lock().told.contains(&file)
+    }
+
+    /// The jam this engine plays along with, as asked.
+    pub(crate) fn along(&self) -> Option<crate::listen::Along> {
+        self.lock().listening.clone()
+    }
+
+    /// Whether this engine plays along with the jam of the engine with `key`.
+    pub(crate) fn along_with(&self, key: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .listening
+            .as_ref()
+            .is_some_and(|a| a.ticket.engine_key == key)
+    }
+
+    /// Whether it plays along now, or why not.
+    pub(crate) fn set_along(&self, result: Result<(), String>) {
+        let mut inner = self.lock();
+        let Some(along) = &mut inner.listening else {
+            return;
+        };
+        let (playing, problem) = (result.is_ok(), result.err());
+        if along.playing != playing || along.problem != problem {
+            along.playing = playing;
+            along.problem = problem;
+            self.publish(&inner);
+        }
+    }
+
+    /// Where to dial the engine with `key`: a linked one, or the host this
+    /// engine plays along with.
+    pub(crate) fn address(&self, key: &str) -> Option<net::PeerAddr> {
+        let linked = self.syncing().into_iter().find(|(k, _)| k == key);
+        linked.map(|(_, addr)| addr).or_else(|| {
+            let along = self.along()?;
+            (along.ticket.engine_key == key).then(|| along.address())
+        })
     }
 
     /// Keeps a guest's iroh connection, to close when it leaves or the
@@ -1134,6 +1246,15 @@ impl Pairing {
             PairingCommand::UnblockGuest { key } => {
                 crate::jam::block(&mut inner.saved.jam_guests, &key, false);
             }
+            PairingCommand::ListenAlong {
+                ticket,
+                name,
+                offset_ms,
+            } => match &mut inner.listening {
+                Some(along) if along.ticket == ticket => along.offset_ms = offset_ms,
+                _ => inner.listening = Some(crate::listen::Along::new(ticket, name, offset_ms)),
+            },
+            PairingCommand::StopListening => inner.listening = None,
             PairingCommand::Disconnect { connection } => {
                 let (_, close) = inner
                     .connections
@@ -1267,6 +1388,7 @@ impl Pairing {
                     session.state(&self.0.engine_key, net, addresses)
                 }),
                 known: inner.saved.jam_guests.clone(),
+                listening: inner.listening.as_ref().map(crate::listen::Along::state),
             },
         });
     }

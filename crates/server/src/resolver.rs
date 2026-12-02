@@ -49,6 +49,15 @@ impl Resolver for LibraryResolver {
         if track.source == "demo" {
             return Ok(Playable::Simulated);
         }
+        // The song a jam host plays, played along with (listen.rs): `key:id`.
+        if track.source == "jam"
+            && let (Some(pairing), Some((key, id))) = (&self.pairing, track.id.split_once(':'))
+            && let Ok(id) = id.parse()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let source = files::source(pairing.clone(), vec![(key.to_owned(), id)], runtime);
+            return Ok(Playable::File(source, Default::default()));
+        }
         if let Some(path) = self.path(track) {
             let gain = self
                 .library
