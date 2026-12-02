@@ -42,6 +42,12 @@ pub enum ClientMessage {
         id: u32,
         pairing: PairingCommand,
     },
+    /// What jam guests send instead of queue commands, and the host's rules
+    /// for them; the host needs [`Scope::Pairing`].
+    Jam {
+        id: u32,
+        jam: JamCommand,
+    },
 }
 
 /// A message sent from the engine to a client.
@@ -280,6 +286,8 @@ pub enum Event {
         host: String,
         /// Every guest's name, this one's too, in order of joining.
         guests: Vec<String>,
+        /// The jam's rules; `pending` holds this guest's own adds only.
+        rules: JamRules,
     },
 }
 
@@ -1337,6 +1345,101 @@ pub struct JamSession {
     pub ticket: JamTicket,
     /// In order of joining; at most 32.
     pub guests: Vec<JamGuest>,
+    pub rules: JamRules,
+}
+
+/// What a jam does with the host's real queue. Every option starts off and
+/// the host changes them during the session ([`JamCommand::SetOptions`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamOptions {
+    /// Guests' adds wait in [`JamRules::pending`] for the host.
+    pub approve_adds: bool,
+    /// Guests may vote to skip the playing song ([`JamCommand::VoteSkip`]).
+    pub vote_skip: bool,
+    /// Votes that skip it, the host's included; half of those who can vote
+    /// (the host and the guests, rounded up) if `None`.
+    #[ts(optional)]
+    pub skip_votes: Option<u32>,
+    /// Guests may skip, pause and play on their own.
+    pub guest_transport: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamRules {
+    pub options: JamOptions,
+    /// Who added each upcoming queue entry a guest added; any other entry
+    /// is the host's. Entries leave this with the queue.
+    pub added: Vec<JamAdded>,
+    /// Adds waiting for the host, oldest first.
+    pub pending: Vec<PendingAdd>,
+    /// The votes to skip the playing song so far, if any.
+    pub skip: Option<SkipVotes>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JamAdded {
+    #[ts(type = "number")]
+    pub item: u64,
+    /// The guest's [`JamGuest::id`]; it may have left since.
+    pub guest: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PendingAdd {
+    pub id: u32,
+    pub guest: u32,
+    pub name: String,
+    pub tracks: Vec<TrackRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkipVotes {
+    /// The playing [`QueueItem::id`] they are for.
+    #[ts(type = "number")]
+    pub item: u64,
+    pub votes: u32,
+    /// How many skip it, with who can vote now.
+    pub needed: u32,
+}
+
+/// What a jam guest (or the host) asks of a jam; every one is safe to
+/// repeat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum JamCommand {
+    /// Adds tracks, round-robin by guest. `client_id` makes a retry a
+    /// no-op: use a new one for every add.
+    Add {
+        #[ts(type = "number")]
+        client_id: u64,
+        tracks: Vec<TrackRef>,
+    },
+    /// Takes back one of the sender's own adds waiting for approval.
+    Withdraw { pending: u32 },
+    /// Removes one of the sender's own queue entries.
+    RemoveOwn {
+        #[ts(type = "number")]
+        item_id: u64,
+    },
+    /// One vote, per sender and song, to skip the playing song `item_id`;
+    /// a vote for a song no longer playing does nothing.
+    VoteSkip {
+        #[ts(type = "number")]
+        item_id: u64,
+    },
+    /// Host only: changes the options.
+    SetOptions { options: JamOptions },
+    /// Host only: queues a waiting add.
+    Approve { pending: u32 },
+    /// Host only: drops a waiting add.
+    Deny { pending: u32 },
 }
 
 /// What a guest needs to join: where the host is and the session secret.
