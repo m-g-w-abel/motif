@@ -63,7 +63,7 @@
       </button>
     </div>
     <ul class="sources">
-      {#each categoriesFor(settings.current.ratings) as category (category.kind)}
+      {#each categoriesFor(settings.current.ratings, engine.guest) as category (category.kind)}
         <li>
           <button
             class:active={current === category.kind && !settingsView.group}

@@ -341,7 +341,9 @@
         {/if}
         {#if engine.can('queue')}
           <button disabled={!picked.size} onclick={() => queueTracks(engine, chosen(), true)}>Queue next</button>
-          <button disabled={!picked.size} onclick={() => queueTracks(engine, chosen())}>Add to queue</button>
+        {/if}
+        {#if engine.canAdd}
+          <button disabled={!picked.size} onclick={() => queueTracks(engine, chosen())}>{engine.addLabel}</button>
         {/if}
         {#if playlists.canAdd(chosen())}
           <button aria-haspopup="menu" onclick={addToPlaylist}>Add to playlist…</button>

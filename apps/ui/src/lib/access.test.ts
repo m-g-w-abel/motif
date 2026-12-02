@@ -13,7 +13,9 @@ const SCOPES: Record<Preset, Scope[]> = {
   view_only: [],
 };
 
-const engineFor = (preset: Preset) => ({ can: (scope: Scope) => SCOPES[preset].includes(scope) }) as unknown as EngineClient;
+const engineFor = (preset: Preset) => ({ can: (scope: Scope) => SCOPES[preset].includes(scope), guest: false, owns: () => false }) as unknown as EngineClient;
+/** A jam guest, which added entry `mine`: no scopes, but it may add to the jam and remove its own songs. */
+const guest = (mine: number) => ({ can: () => false, guest: true, owns: (id: number) => id === mine }) as unknown as EngineClient;
 const item: QueueItem = {
   id: 1,
   track: { source: 'demo', id: 'a', keys: {} as QueueItem['track']['keys'], title: 'A', artist: 'B', album: null, duration_ms: 1000 },
@@ -35,6 +37,13 @@ describe('presets', () => {
       queued: ['Copy title', 'Copy artist – title'],
       album: ['Copy album title', 'Copy artist – album'],
     });
+  });
+
+  it('give a jam guest Add to jam, and removing only its own songs', () => {
+    const album = albumMenu(guest(1), { title: 'X', artist: 'Y' }, () => {}, async () => []).map((i) => i.label);
+    expect(album).toEqual(['Add to jam', 'Copy album title', 'Copy artist – album']);
+    expect(queueMenu(guest(1), item, true).map((i) => i.label)).toEqual(['Remove my song', 'Copy title', 'Copy artist – title']);
+    expect(queueMenu(guest(2), item, true).map((i) => i.label)).toEqual(['Copy title', 'Copy artist – title']);
   });
 
   it('are recognised from scopes', () => {

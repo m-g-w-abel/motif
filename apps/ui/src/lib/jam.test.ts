@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { jamLink, jamMark, votesNeeded } from './jam';
+import { gone, jamLink, jamMark, parseJamLink, votesNeeded } from './jam';
 import type { JamSession } from './protocol/JamSession';
 import type { JamTicket } from './protocol/JamTicket';
 
@@ -16,6 +16,33 @@ describe('jamLink', () => {
 
   it('falls back to the given origin without a LAN address', () => {
     expect(jamLink({ ...ticket, lan: [] }, 'https://x.test')).toMatch(/^https:\/\/x\.test\/jam#t=/);
+  });
+});
+
+describe('parseJamLink', () => {
+  it('reads back what jamLink makes, unicode too', () => {
+    const named = { ...ticket, relay: 'https://relay.test/', direct: ['1.2.3.4:5'], secret: 'ü' };
+    expect(parseJamLink(jamLink(named))).toEqual(named);
+  });
+
+  it('takes the app link, with the ticket in the query, and spaces around', () => {
+    const link = jamLink(ticket).replace('http://', 'motif://').replace('#t=', '?t=');
+    expect(parseJamLink(` ${link}\n`)).toEqual(ticket);
+  });
+
+  it('refuses anything else', () => {
+    const good = jamLink(ticket);
+    for (const text of ['', 'hello', good.replace('/jam', '/pair'), good.replace('#t=', '#x='), 'http://h/jam#t=!!!', `http://h/jam#t=${btoa('{"secret":"x"}')}`, `http://h/jam#t=${btoa('null')}`]) {
+      expect(parseJamLink(text), text).toBeNull();
+    }
+  });
+});
+
+describe('gone', () => {
+  it('reads why the host closed a guest', () => {
+    expect(gone(4001)).toBe('kicked');
+    expect(gone(4002)).toBe('ended');
+    expect(gone(1006)).toBeNull();
   });
 });
 

@@ -148,6 +148,13 @@ control isn't an add-on: it's the normal code path.
   shows whether it goes over the LAN, the internet or a relay.
 - A linked engine's covers and seek bar waveforms are fetched from the owner on
   first view (one more ALPN) and cached like local ones.
+- **Jam as a guest**: open a host's jam link (or scan its QR on a phone), pick a
+  name, and the app shows the host's now playing, its queue with who added
+  what, and its library to search and browse read-only, with Add. Joining
+  pairs and links nothing: on the LAN it posts the ticket's secret for a
+  session token, away from home the app's engine dials the host over iroh
+  and proves the secret on every stream. Approvals, vote to skip, kicks and
+  the end of the jam all show.
 - An **MPD server**, so existing MPD clients can drive Motif.
 - Scrobbling to Last.fm, ListenBrainz and Libre.fm, with an offline queue.
 - Discord Rich Presence, plus OS media controls (MPRIS, SMTC, macOS Now

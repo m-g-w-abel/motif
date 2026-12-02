@@ -16,6 +16,11 @@ import type { QueueItem } from './protocol/QueueItem';
 import type { ServerMessage } from './protocol/ServerMessage';
 import { addEngine, currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt, setName, setToken, toHandOver, withControlled, type EngineList, type Route, type SavedEngine } from './engines';
 import { toasts } from './toast.svelte';
+import { gone } from './jam';
+import type { JamJoined } from './protocol/JamJoined';
+import type { JamRules } from './protocol/JamRules';
+import type { JamTicket } from './protocol/JamTicket';
+import type { TrackRef } from './protocol/TrackRef';
 
 export type ConnectionStatus = 'connecting' | 'open' | 'closed';
 /** How an open connection to another device's engine goes: the LAN, or the tunnel over the internet, directly or through a relay. */
@@ -39,11 +44,126 @@ const ENGINES_KEY = 'engines';
 const LEGACY_TOKEN_KEY = 'pairing-token';
 /** Set once this app has handed the tokens it saved to its engine, which keeps them from then on (#288). */
 const HANDED_OVER_KEY = 'engines-handed-over';
+/** The jam this window is a guest in; for this window's life only, like the token. */
+const GUEST_KEY = 'jam-guest';
+
+/** This app as a guest in someone's jam: its connection stands in for the engine in control until it leaves. Never saved as an engine, paired or linked. */
+export interface JamGuest {
+  ticket: JamTicket;
+  token: string;
+  /** This guest's id in the jam (`JamGuest.id`). */
+  id: number;
+  /** The name it joined under, to join again under. */
+  name: string;
+  /** What the host engine is called, once it says. */
+  host: string | null;
+}
+
+/** The id the jam's connection goes under while it is in control. */
+export const JAM_ID = 'jam';
+
+function loadGuest(): JamGuest | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(GUEST_KEY) ?? 'null');
+  } catch {
+    return null;
+  }
+}
 
 /** The engines this device can control, and which one is in control; switching remounts the app (see `Root.svelte`). */
 class Engines {
   list = $state.raw<EngineList>(Engines.#load());
-  current = $derived(currentEngine(this.list));
+  /** The jam this app is a guest in, which is in control while there is one. */
+  guest = $state.raw<JamGuest | null>(typeof sessionStorage === 'undefined' ? null : loadGuest());
+  current = $derived<SavedEngine>(
+    this.guest ? { id: JAM_ID, name: this.guest.host ?? 'the host', addresses: this.guest.ticket.lan, token: this.guest.token } : currentEngine(this.list),
+  );
+  /** What the app starts over on: switching engines, joining or leaving a jam. */
+  key = $derived(this.guest ? `${JAM_ID}:${this.guest.ticket.secret}` : this.list.current);
+
+  #setGuest(guest: JamGuest | null) {
+    this.guest = guest;
+    try {
+      if (guest) sessionStorage.setItem(GUEST_KEY, JSON.stringify(guest));
+      else sessionStorage.removeItem(GUEST_KEY);
+    } catch {
+      // Lasts until reload.
+    }
+  }
+
+  /**
+   * Joins the jam in `ticket` as `name`: on each of the host's LAN addresses in turn, then in the app over
+   * iroh through this app's engine; a browser joins its page's host. Resolves to the reason it failed, if it did.
+   */
+  async join(ticket: JamTicket, name: string): Promise<string | null> {
+    const body = { secret: ticket.secret, name };
+    if (!canTunnel()) {
+      // The host's own page, or the dev server's proxy: the host sends no CORS headers for other pages.
+      try {
+        const response = await fetch('/jam', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (!response.ok) return (await response.text()) || response.statusText;
+        const joined = (await response.json()) as JamJoined;
+        this.#joined(ticket, name, joined);
+        return null;
+      } catch (e) {
+        return `can't reach the host: ${e}`;
+      }
+    }
+    const { invoke } = await import('@tauri-apps/api/core');
+    let reason = "can't reach the host";
+    for (let i = 0; i <= ticket.lan.length; i++) {
+      try {
+        const address = i < ticket.lan.length ? ticket.lan[i] : await invoke<string>('jam_tunnel', { ticket });
+        const joined = await invoke<JamJoined>('join_jam', { address, ...body });
+        this.#joined(ticket, name, joined);
+        return null;
+      } catch (e) {
+        reason = String(e);
+        // Only "can't reach" moves on to the next way there.
+        if (!reason.startsWith("can't reach")) break;
+      }
+    }
+    return reason;
+  }
+
+  #joined(ticket: JamTicket, name: string, joined: JamJoined) {
+    const host = this.guest?.ticket.secret === ticket.secret ? this.guest.host : null;
+    this.#setGuest({ ticket, token: joined.token, id: joined.guest, name, host });
+  }
+
+  /**
+   * Joins the jam again for a new token: the host lets a guest go with its last connection (a reload, a
+   * dropped network). Resolves to why it can't: the host is out of reach, or it refused (the jam ended,
+   * or it blocked this device).
+   */
+  async rejoin(): Promise<'kicked' | 'ended' | 'unreachable' | null> {
+    const guest = this.guest;
+    if (!guest) return 'ended';
+    const why = await this.join(guest.ticket, guest.name);
+    if (!why) return null;
+    if (why.startsWith("can't reach")) return 'unreachable';
+    return why.includes('blocked') ? 'kicked' : 'ended';
+  }
+
+  /** Leaves the jam: its connection closes as the app starts over on the engine in control before. */
+  leave() {
+    this.#setGuest(null);
+    if (canTunnel()) void import('@tauri-apps/api/core').then(({ invoke }) => invoke('leave_jam')).catch(() => {});
+  }
+
+  /** The host let this guest go: shown until it leaves, but a reload starts on the engine in control before. */
+  letGo() {
+    try {
+      sessionStorage.removeItem(GUEST_KEY);
+    } catch {
+      // Nothing was kept.
+    }
+  }
+
+  /** Names the jam's host by what it calls itself. */
+  nameHost(host: string) {
+    if (this.guest && this.guest.host !== host) this.#setGuest({ ...this.guest, host });
+  }
 
   static #load(): EngineList {
     try {
@@ -172,6 +292,12 @@ export class EngineClient {
   pairing = $state.raw<PairingState | null>(null);
   /** The engine refused this device: never paired, or its token was revoked. */
   unpaired = $state(false);
+  /** In a jam as a guest: the host's name, who else is in, and the rules (`pending` holds only this guest's adds). */
+  jamView = $state.raw<{ host: string; guests: string[]; rules: JamRules } | null>(null);
+  /** Why the host let this guest go; it doesn't try again. */
+  gone = $state<'kicked' | 'ended' | null>(null);
+  /** This connection is a guest in a jam, not a device in control. */
+  readonly guest = !!engines.guest;
   /** Where the engine serves HTTP (artwork), e.g. `http://127.0.0.1:7700`. */
   httpBase = $state('');
   /** Engine clock minus ours, so snapshot times (`sampled_at_ms`) can be read on our clock. */
@@ -203,7 +329,9 @@ export class EngineClient {
       return Promise.reject(new Error('not connected to the engine'));
     }
     // Controls are hidden where the scope is missing; gestures (double-click to play) are only ignored.
-    if (!this.can(COMMAND_SCOPES[command.type])) return Promise.resolve();
+    // A jam guest's play, pause and next go through where the host allows them; the host refuses the rest.
+    const guestMay = this.guest && !!this.jamRules?.options.guest_transport;
+    if (!this.can(COMMAND_SCOPES[command.type]) && !guestMay) return Promise.resolve();
     this.#noteClear(command.type);
     const id = this.#nextId++;
     const message: ClientMessage = { id, command };
@@ -227,6 +355,32 @@ export class EngineClient {
   /** Whether this connection may do what needs `scope`. */
   can(scope: Scope): boolean {
     return this.scopes?.includes(scope) ?? true;
+  }
+
+  /** Whether this connection may add songs: to the queue, or as a guest to the jam. */
+  get canAdd(): boolean {
+    return this.guest || this.can('queue');
+  }
+
+  /** What adding songs is called here. */
+  get addLabel(): string {
+    return this.guest ? 'Add to jam' : 'Add to queue';
+  }
+
+  /** The jam's rules, host or guest; `null` without a jam. */
+  get jamRules(): JamRules | null {
+    return this.pairing?.jam.session?.rules ?? this.jamView?.rules ?? null;
+  }
+
+  /** Whether this guest added queue entry `id` itself. */
+  owns(id: number): boolean {
+    return this.guest && !!this.jamRules?.added.some((a) => a.item === id && a.guest === engines.guest?.id);
+  }
+
+  /** A guest adds songs to the jam; resolves to whether the host took them (or holds them for approval). */
+  addToJam(tracks: TrackRef[]): Promise<boolean> {
+    // A new id for every add; a retry of the same message is a no-op on the host.
+    return this.jam({ type: 'add', client_id: Math.floor(Math.random() * Number.MAX_SAFE_INTEGER), tracks });
   }
 
   /** Sends a pairing command; resolves to whether the engine carried it out. */
@@ -344,6 +498,8 @@ export class EngineClient {
     if (route.kind === 'own') return ownEngineUrl();
     if (route.kind === 'lan') return `ws://${route.address}/ws`;
     const { invoke } = await import('@tauri-apps/api/core');
+    const guest = engines.guest;
+    if (guest) return `ws://${await invoke<string>('jam_tunnel', { ticket: guest.ticket })}/ws`;
     return `ws://${await invoke<string>('tunnel', { key: engines.current.id })}/ws`;
   }
 
@@ -366,6 +522,17 @@ export class EngineClient {
 
   async #connect() {
     // Stays `closed` while reconnecting, so a lost engine reads as lost.
+    if (this.guest && this.#attempts > 0) {
+      // shortcut: a new token makes a new guest on the host, so songs added before no longer count as this guest's own; keep the guest's place on the host if that matters.
+      const why = await engines.rejoin();
+      if (this.#closed) return;
+      if (why === 'unreachable') return this.#retry();
+      if (why) {
+        this.gone = why;
+        engines.letGo();
+        return;
+      }
+    }
     let socket: WebSocket;
     const route = routeAt(engines.current, this.#attempts++, canTunnel());
     try {
@@ -389,13 +556,15 @@ export class EngineClient {
       clearTimeout(timeout);
       this.status = 'open';
       if (route.kind === 'lan') this.via = 'lan';
-      if (route.kind === 'tunnel') stopFollowing = this.#followTunnel();
+      // shortcut: a jam guest's tunnel always shows as the internet; ask the proxy how it goes if relayed guests need telling apart.
+      if (route.kind === 'tunnel' && this.guest) this.via = 'internet';
+      else if (route.kind === 'tunnel') stopFollowing = this.#followTunnel();
       this.error = null;
       this.#backoff = 250;
       if (this.#bands.size) this.#subscribe(true);
     };
     socket.onmessage = (e) => this.#handle(JSON.parse(e.data) as ServerMessage);
-    socket.onclose = () => {
+    socket.onclose = (e) => {
       clearTimeout(timeout);
       stopFollowing();
       this.via = null;
@@ -405,6 +574,12 @@ export class EngineClient {
       }
       this.#pending.clear();
       this.#queries.clear();
+      const why = this.guest ? gone(e.code) : null;
+      if (why) {
+        this.gone = why;
+        engines.letGo();
+        return;
+      }
       // A refused WebSocket says nothing about why: ask over HTTP whether it was the token.
       if (!opened) void this.#checkPaired();
       else this.#retry();
@@ -437,7 +612,8 @@ export class EngineClient {
         // shortcut: ignores network latency (ms on a LAN), measure round trips when listen-along needs tighter sync (phase 7).
         this.clockOffset = message.now_ms - Date.now();
         // Engines from before #237 send no name.
-        if (message.engine_name && engines.current.id !== LOCAL_ID) {
+        if (this.guest) engines.nameHost(message.engine_name);
+        else if (message.engine_name && engines.current.id !== LOCAL_ID) {
           engines.update((list) => setName(list, list.current, message.engine_name));
         }
         if (message.protocol_version !== PROTOCOL_VERSION) {
@@ -475,6 +651,9 @@ export class EngineClient {
           if (this.scopes.includes('sync')) void this.#link();
         } else if (message.event.type === 'pairing') {
           this.pairing = message.event.state;
+        } else if (message.event.type === 'jam') {
+          const { host, guests, rules } = message.event;
+          this.jamView = { host, guests, rules };
         } else if (message.event.type === 'bands') {
           for (const listener of this.#bands) listener(message.event.bands);
         }

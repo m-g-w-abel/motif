@@ -2,6 +2,7 @@ import { MediaQuery } from 'svelte/reactivity';
 import type { IconName } from './components/Icon.svelte';
 import type { Picking } from './picking';
 import type { RatingStyle } from './ratings';
+import type { JamTicket } from './protocol/JamTicket';
 
 /**
  * What the music area shows. All Songs (`songs`) is the library view that
@@ -33,8 +34,12 @@ export const CATEGORIES: { kind: Category; label: string; icon: IconName; colour
   { kind: 'downloaded', label: 'Downloaded', icon: 'cloud-done', colour: '#2f7a78' },
 ];
 
-/** The Library home's entries for the Hearts or Stars setting: Favourites are loved songs, so Stars hides them. */
-export const categoriesFor = (style: RatingStyle) => CATEGORIES.filter((c) => c.kind !== 'favourites' || style === 'hearts');
+/**
+ * The Library home's entries for the Hearts or Stars setting: Favourites are loved songs, so Stars hides them.
+ * A jam guest doesn't get the host's listening history or downloads.
+ */
+export const categoriesFor = (style: RatingStyle, guest = false) =>
+  CATEGORIES.filter((c) => (c.kind !== 'favourites' || style === 'hearts') && !(guest && (c.kind === 'played' || c.kind === 'downloaded')));
 
 const HOME: View = { kind: 'home' };
 
@@ -80,6 +85,14 @@ export class Views {
   }
   /** The jam dialog is open (from the left panel, the phone menu or the player bar's mark). */
   jam = $state(false);
+  /** A jam to join, from a link or QR: the jam dialog asks for a name first. */
+  jamTicket = $state.raw<JamTicket | null>(null);
+
+  /** Opens the jam dialog to join the jam in `ticket`. */
+  joinJam(ticket: JamTicket) {
+    this.jamTicket = ticket;
+    this.jam = true;
+  }
   /** The changelog dialog is open (from the phone menu or the left panel). */
   changelog = $state(false);
   /** Where back goes; the Library home is under every view, even when it isn't on the stack. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { devViews, parseViewLink, viewLink, Views, viewTitle } from './views.svelte';
+import { categoriesFor, devViews, parseViewLink, viewLink, Views, viewTitle } from './views.svelte';
 
 const album = { kind: 'album', key: 'a1', title: 'Amnesiac' } as const;
 
@@ -105,6 +105,14 @@ describe('views', () => {
     expect(viewTitle({ kind: 'songs' })).toBe('All Songs');
     expect(viewTitle(album)).toBe('Amnesiac');
     expect(viewTitle({ kind: 'album', key: 'x', title: '' })).toBe('Unknown album');
+  });
+});
+
+describe('categoriesFor', () => {
+  it("leaves out the host's history and downloads for a jam guest", () => {
+    const kinds = (guest: boolean) => categoriesFor('hearts', guest).map((c) => c.kind);
+    expect(kinds(false)).toEqual(['songs', 'albums', 'playlists', 'played', 'added', 'favourites', 'downloaded']);
+    expect(kinds(true)).toEqual(['songs', 'albums', 'playlists', 'added', 'favourites']);
   });
 });
 
