@@ -42,8 +42,8 @@ use engine::Engine;
 use futures_util::{SinkExt, StreamExt};
 use library::Library;
 use protocol::{
-    ClientMessage, Command, Event, IntegrationSettings, LibraryQuery, PROTOCOL_VERSION,
-    PairRequest, QueryResult, Scope, ServerMessage,
+    ClientMessage, Command, Event, IntegrationSettings, JamCommand, JamOptions, LibraryQuery,
+    PROTOCOL_VERSION, PairRequest, QueryResult, Scope, ServerMessage,
 };
 use tokio::sync::{Semaphore, mpsc, watch};
 use tower_http::services::{ServeDir, ServeFile};
@@ -89,6 +89,8 @@ struct AppState {
     art_slots: Arc<Semaphore>,
     /// Covers and waveforms of linked engines' tracks.
     remote: Arc<art::Remote>,
+    /// Held while a jam add finds out which queue entries are new.
+    jam_turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Artwork requests served at once, each until its body is sent. A browser
@@ -170,6 +172,7 @@ fn app(live: live::Live, config: Config) -> Router {
             pairing: config.pairing,
             art_slots: Arc::new(Semaphore::new(ART_SLOTS)),
             remote: Arc::new(art::Remote::new()),
+            jam_turn: Arc::default(),
         });
     match config.ui {
         Some(Ui::Dir(dir)) => {
@@ -512,21 +515,33 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
         },
         ClientMessage::Subscribe { .. } => None,
         ClientMessage::SetIntegrations { .. } => Some(Scope::Settings),
-        ClientMessage::Pairing { .. } => Some(Scope::Pairing),
+        ClientMessage::Pairing { .. } | ClientMessage::Jam { .. } => Some(Scope::Pairing),
     }
 }
 
-/// What a jam guest may send: searching and browsing the library, and
-/// adding to the queue. Anything not listed is refused, new queries too:
-/// not the host's folders, listening history or downloads.
-fn guest_may(message: &ClientMessage) -> bool {
+/// What a jam guest may send: searching and browsing the library, and the
+/// jam commands that are theirs (adding goes through the rules, never the
+/// queue commands). Skipping and pausing, and voting to skip, only where
+/// the host's `options` grant them. Anything not listed is refused, new
+/// queries too: not the host's folders, listening history or downloads.
+fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
     match message {
         ClientMessage::Command { command, .. } => {
-            matches!(
-                command,
-                Command::Enqueue { .. } | Command::EnqueueNext { .. }
-            )
+            options.guest_transport
+                && matches!(
+                    command,
+                    Command::Next | Command::Play | Command::Pause | Command::TogglePlayback
+                )
         }
+        ClientMessage::Jam { jam, .. } => match jam {
+            JamCommand::Add { .. } | JamCommand::Withdraw { .. } | JamCommand::RemoveOwn { .. } => {
+                true
+            }
+            JamCommand::VoteSkip { .. } => options.vote_skip,
+            JamCommand::SetOptions { .. }
+            | JamCommand::Approve { .. }
+            | JamCommand::Deny { .. } => false,
+        },
         ClientMessage::Query { query, .. } => matches!(
             query,
             LibraryQuery::Status
@@ -550,8 +565,8 @@ fn guest_may(message: &ClientMessage) -> bool {
 /// Why `who` may not send `message`, if it may not.
 fn refusal(pairing: &Pairing, who: &Who, message: &ClientMessage) -> Option<String> {
     match (who, required_scope(message)) {
-        (Who::Guest(_), _) if !guest_may(message) => {
-            Some("not allowed: jam guests can only add".into())
+        (Who::Guest(_), _) if !guest_may(message, &pairing.jam_options()) => {
+            Some("not allowed: the host's jam rules don't let guests do that".into())
         }
         (Who::Guest(_), _) | (_, None) => None,
         (who, Some(scope)) => (!pairing.allows(who, scope))
@@ -659,8 +674,8 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
                         }
                     }
                     if let Who::Guest(guest) = publisher_who {
-                        let Some((host, guests)) = pairing_handle.jam_view(guest) else { continue };
-                        let event = Event::Jam { host, guests };
+                        let Some((host, guests, rules)) = pairing_handle.jam_view(guest) else { continue };
+                        let event = Event::Jam { host, guests, rules };
                         if jam.as_ref() == Some(&event) {
                             continue;
                         }
@@ -706,7 +721,8 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
                 ClientMessage::Command { id, .. }
                 | ClientMessage::Subscribe { id, .. }
                 | ClientMessage::SetIntegrations { id, .. }
-                | ClientMessage::Pairing { id, .. } => ServerMessage::Response { id, error },
+                | ClientMessage::Pairing { id, .. }
+                | ClientMessage::Jam { id, .. } => ServerMessage::Response { id, error },
             };
             if out_tx.send(reply).await.is_err() {
                 break;
@@ -775,6 +791,10 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
                 });
                 ServerMessage::Response { id, error: None }
             }
+            Ok(ClientMessage::Jam { id, jam }) => ServerMessage::Response {
+                id,
+                error: jam::run(&state, &who, jam).await.err(),
+            },
             Ok(ClientMessage::Pairing { id, pairing }) => ServerMessage::Response {
                 id,
                 error: state.pairing.command_as(&who, pairing).err(),
@@ -793,7 +813,11 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
     }
 
     match who {
-        Who::Guest(guest) => state.pairing.jam_disconnected(guest, connection),
+        Who::Guest(guest) => {
+            state.pairing.jam_disconnected(guest, connection);
+            // Fewer voters may make the votes enough.
+            jam::settle(&state).await;
+        }
         _ => state.pairing.disconnected(connection),
     }
     publisher.abort();
@@ -1015,6 +1039,10 @@ mod tests {
     /// Serves to clients that all appear to come from another machine, with
     /// the LAN open.
     async fn lan_server(pairing: Pairing) -> SocketAddr {
+        lan_server_for(Engine::spawn(engine::LocalFiles), pairing).await
+    }
+
+    async fn lan_server_for(engine: Engine, pairing: Pairing) -> SocketAddr {
         pairing.set_lan(Some(Vec::new()));
         let config = Config {
             addr: "127.0.0.1:0".parse().unwrap(),
@@ -1023,12 +1051,9 @@ mod tests {
             integrations: watch::channel(Default::default()).0,
             pairing,
         };
-        let app = router(Engine::spawn(engine::LocalFiles), config).layer(
-            axum::extract::connect_info::MockConnectInfo(SocketAddr::from((
-                [192, 168, 1, 20],
-                5000,
-            ))),
-        );
+        let app = router(engine, config).layer(axum::extract::connect_info::MockConnectInfo(
+            SocketAddr::from(([192, 168, 1, 20], 5000)),
+        ));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await });
@@ -1620,7 +1645,7 @@ mod tests {
         let (mut ws, _) = connect_async(&url).await.unwrap();
         loop {
             if let ServerMessage::Event {
-                event: Event::Jam { host, guests },
+                event: Event::Jam { host, guests, .. },
             } = next_message(&mut ws).await
             {
                 assert_eq!(
@@ -1630,11 +1655,15 @@ mod tests {
                 break;
             }
         }
-        let add =
-            r#"{"id":1,"command":{"type":"enqueue","tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
+        let add = r#"{"id":1,"jam":{"type":"add","client_id":1,"tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
         assert_eq!(reply_error(&mut ws, add).await, None);
         for json in [
+            // Adds go through the jam's rules, not the queue.
+            r#"{"id":1,"command":{"type":"enqueue","tracks":[]}}"#,
             r#"{"id":1,"command":{"type":"play"}}"#,
+            r#"{"id":1,"jam":{"type":"set_options","options":{"approve_adds":true,"vote_skip":true,"guest_transport":true}}}"#,
+            r#"{"id":1,"jam":{"type":"approve","pending":1}}"#,
+            r#"{"id":1,"jam":{"type":"vote_skip","item_id":1}}"#,
             r#"{"id":1,"command":{"type":"clear_queue"}}"#,
             r#"{"id":1,"pairing":{"type":"end_jam"}}"#,
             r#"{"id":1,"query":{"type":"rescan"}}"#,
@@ -1657,6 +1686,101 @@ mod tests {
             .unwrap();
         closes(&mut ws).await;
         assert!(connect_async(&url).await.is_err(), "the token died with it");
+    }
+
+    /// Guests add through the rules: the host's real queue ends up in
+    /// round-robin order, and the host's options widen what guests may do.
+    #[tokio::test]
+    async fn jam_adds_go_round_robin_into_the_real_queue() {
+        let pairing = Pairing::in_memory();
+        let engine = Engine::spawn(engine::LocalFiles);
+        let addr = lan_server_for(engine.clone(), pairing.clone()).await;
+        let track = |t: &str| TrackRef {
+            source: "demo".into(),
+            id: format!("/{t}.flac"),
+            title: Some(t.into()),
+            ..Default::default()
+        };
+        // The host's own queue before the jam (nothing plays here).
+        let host = ["h1", "h2", "h3"].map(track).to_vec();
+        engine
+            .send(Command::Enqueue { tracks: host })
+            .await
+            .unwrap();
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let secret = jam_secret(&pairing);
+        let mut guests = Vec::new();
+        for name in ["Ann", "Bob"] {
+            let body = format!(r#"{{"secret":"{secret}","name":"{name}"}}"#);
+            let response = http(addr, "POST", "/jam", &body).await;
+            let joined: protocol::JamJoined =
+                serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            let url = format!("ws://{addr}/ws?token={}", joined.token);
+            guests.push(connect_async(&url).await.unwrap().0);
+        }
+        let add = |id: u32, titles: &[&str]| {
+            let tracks =
+                serde_json::to_string(&titles.iter().map(|t| track(t)).collect::<Vec<_>>());
+            format!(
+                r#"{{"id":1,"jam":{{"type":"add","client_id":{id},"tracks":{}}}}}"#,
+                tracks.unwrap()
+            )
+        };
+        let (bob, ann) = (guests.pop().unwrap(), guests.pop().unwrap());
+        let (mut ann, mut bob) = (ann, bob);
+        assert_eq!(reply_error(&mut ann, &add(1, &["a1", "a2"])).await, None);
+        // A retry of the same add changes nothing.
+        assert_eq!(reply_error(&mut ann, &add(1, &["a1", "a2"])).await, None);
+        assert_eq!(reply_error(&mut bob, &add(1, &["b1"])).await, None);
+        let titles = || {
+            let queue = engine.subscribe_queue();
+            let queue = queue.borrow();
+            queue
+                .iter()
+                .map(|i| i.track.title.clone().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(), ["h1", "a1", "b1", "h2", "a2", "h3"]);
+
+        // Skipping and pausing aren't theirs until the host says so.
+        let next = r#"{"id":1,"command":{"type":"next"}}"#;
+        assert!(
+            reply_error(&mut ann, next)
+                .await
+                .unwrap()
+                .starts_with("not allowed")
+        );
+        let options = protocol::JamOptions {
+            guest_transport: true,
+            ..Default::default()
+        };
+        pairing.with_jam(|s| s.rules.options = options).unwrap();
+        assert_eq!(reply_error(&mut ann, next).await, None);
+        // Guests remove their own songs, not the host's.
+        let id_of = |t: &str| {
+            let queue = engine.subscribe_queue();
+            let queue = queue.borrow();
+            queue
+                .iter()
+                .find(|i| i.track.title.as_deref() == Some(t))
+                .map(|i| i.id)
+        };
+        let remove =
+            |id: u64| format!(r#"{{"id":1,"jam":{{"type":"remove_own","item_id":{id}}}}}"#);
+        let theirs = id_of("b1").unwrap();
+        assert!(
+            reply_error(&mut ann, &remove(theirs))
+                .await
+                .unwrap()
+                .contains("host")
+        );
+        assert_eq!(reply_error(&mut bob, &remove(theirs)).await, None);
+        assert_eq!(
+            reply_error(&mut bob, &remove(theirs)).await,
+            None,
+            "a retry"
+        );
+        assert!(!titles().contains(&"b1".to_owned()));
     }
 
     /// Whether `conn` gets closed soon (a wrong secret, the session ended).
@@ -1756,7 +1880,7 @@ mod tests {
         let (mut ws, _) = tokio_tungstenite::client_async(&url, open(&conn, &ticket.secret).await)
             .await
             .unwrap();
-        let add = r#"{"id":1,"command":{"type":"enqueue_next","tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
+        let add = r#"{"id":1,"jam":{"type":"add","client_id":1,"tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
         assert_eq!(reply_error(&mut ws, add).await, None);
 
         // Ending drops the guest and refuses new connections.
