@@ -3,6 +3,14 @@
 New features and notable changes in Motif, newest first (bug fixes are left
 out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
+## Phase 7: Jam
+
+- **Join a jam**: open a jam link from a friend's Motif (or scan its QR code
+  on your phone), pick a name, and add songs to their queue from their
+  library. Your songs play in turn with everyone else's; the host may approve
+  them first, let you vote to skip, or let you pause and skip. Joining
+  doesn't pair your device, and Leave jam takes you back to your own music.
+
 ## Phase 6: Sync
 
 - **A new look for text**: Motif now uses Allo, a rounded variable typeface

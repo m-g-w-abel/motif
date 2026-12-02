@@ -59,12 +59,16 @@ export async function queueTracks(
   next = false,
   label?: string,
 ) {
-  if (!engine.can('queue')) return;
+  if (!engine.canAdd) return;
   try {
     const list = await tracks;
     if (!list.length) return;
-    engine.run({ type: next ? 'enqueue_next' : 'enqueue', tracks: list });
     const what = label ?? (list.length === 1 ? trackTitle(list[0]) : `${list.length} tracks`);
+    if (engine.guest) {
+      if (await engine.addToJam(list)) toasts.show(`${engine.jamRules?.options.approve_adds ? 'Sent to the host' : 'Added to the jam'}: ${what}`);
+      return;
+    }
+    engine.run({ type: next ? 'enqueue_next' : 'enqueue', tracks: list });
     toasts.show(`${next ? 'Queued next' : 'Added to queue'}: ${what}`);
   } catch (e) {
     engine.error = (e as Error).message;
@@ -77,6 +81,8 @@ function playItem(engine: EngineClient, play: () => void): MenuItem[] {
 }
 
 function queueItems(engine: EngineClient, tracks: TrackRef[]): MenuItem[] {
+  // Guests' songs go round-robin: there is no next.
+  if (engine.guest) return [{ label: 'Add to jam', run: () => queueTracks(engine, tracks) }];
   if (!engine.can('queue')) return [];
   return [
     { label: 'Queue next', run: () => queueTracks(engine, tracks, true) },
@@ -152,7 +158,8 @@ export function queueMenu(engine: EngineClient, item: QueueItem, queued: boolean
   const { track } = item;
   const items = playItem(engine, () => engine.run({ type: 'play_item', item_id: item.id }));
   if (queued && engine.can('queue')) items.push({ label: 'Remove from queue', run: () => engine.run({ type: 'remove_item', item_id: item.id }) });
-  else items.push(...queueItems(engine, [track]));
+  else if (engine.owns(item.id)) items.push({ label: 'Remove my song', run: () => void engine.jam({ type: 'remove_own', item_id: item.id }) });
+  else if (!engine.guest) items.push(...queueItems(engine, [track]));
   if (track.source === 'local' && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
   return [...items, ...copyItems(track)];
 }
@@ -170,7 +177,8 @@ export function albumMenu(
 ): MenuItem[] {
   const label = count > 1 ? `${count} albums` : album.title || 'Unknown album';
   const items: MenuItem[] = [...playItem(engine, play)];
-  if (engine.can('queue')) {
+  if (engine.guest) items.push({ label: 'Add to jam', run: () => queueTracks(engine, tracks(), false, label) });
+  else if (engine.can('queue')) {
     items.push(
       { label: 'Queue next', run: () => queueTracks(engine, tracks(), true, label) },
       { label: 'Add to queue', run: () => queueTracks(engine, tracks(), false, label) },

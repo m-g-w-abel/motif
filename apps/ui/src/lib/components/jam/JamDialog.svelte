@@ -1,16 +1,72 @@
 <script lang="ts">
   import { renderSVG } from 'uqr';
   import { getApp } from '../../context';
-  import { jamLink, votesNeeded } from '../../jam';
+  import { guessName } from '../../deviceName';
+  import { openInAppLink, ownEngineName } from '../../discover';
+  import { engines } from '../../engine.svelte';
+  import { jamLink, parseJamLink, votesNeeded } from '../../jam';
+  import { isAndroid } from '../../platform';
+  import { openAppSettings, scanQr } from '../../scan';
   import { surface } from '../../motion/surface';
   import type { JamOptions } from '../../protocol/JamOptions';
   import CopyButton from '../CopyButton.svelte';
   import JamRequest from './JamRequest.svelte';
 
-  /** The host's jam: start one, the ticket as QR and link, options, guests, and End. */
+  /**
+   * The host's jam: start one, the ticket as QR and link, options, guests, and End. Or joining one as a
+   * guest (a link, or its QR on a phone, and a name), and as a guest: who's in, what the host allows, Leave.
+   */
   let { onClose }: { onClose: () => void } = $props();
 
-  const { engine } = getApp();
+  const { engine, views, settingsView } = getApp();
+
+  // Joining: a ticket from a link or QR, else the link pasted here.
+  let joining = $state(!!views.jamTicket);
+  let pasted = $state('');
+  const ticket = $derived(views.jamTicket ?? parseJamLink(pasted));
+  let name = $state(guessName());
+  // Prefilled with what this device's engine calls itself, where it has one.
+  ownEngineName().then((n) => n && (name = n));
+  let busy = $state(false);
+  let joinError = $state<string | null>(null);
+  let cameraDenied = $state(false);
+
+  async function join(e: SubmitEvent) {
+    e.preventDefault();
+    if (!ticket || !name.trim()) return;
+    busy = true;
+    joinError = null;
+    const why = await engines.join(ticket, name.trim());
+    busy = false;
+    // Joined: the app starts over as the guest, and this dialog goes with it.
+    if (why) joinError = why.charAt(0).toUpperCase() + why.slice(1);
+  }
+
+  async function scan() {
+    joinError = null;
+    cameraDenied = false;
+    try {
+      const text = await scanQr((on) => (settingsView.scanning = on));
+      if (text === 'denied') cameraDenied = true;
+      else if (text && !parseJamLink(text)) joinError = "That isn't a Motif jam QR code.";
+      else if (text) pasted = text;
+    } catch (err) {
+      joinError = (err as Error).message;
+    }
+  }
+
+  // A phone's browser that opened the host's QR: the app takes the ticket in the query, as fragments carry the intent.
+  const inApp = $derived(views.jamTicket && !('__TAURI_INTERNALS__' in window) && /Android/.test(navigator.userAgent) ? openInAppLink(jamLink(views.jamTicket).replace('#t=', '?t=')) : null);
+
+  function backFromJoin() {
+    joining = false;
+    views.jamTicket = null;
+    joinError = null;
+  }
+
+  const view = $derived(engine.jamView);
+  const host = $derived(view?.host ?? engines.current.name);
+  const leave = () => engines.leave();
   const jam = $derived(engine.pairing?.jam);
   const session = $derived(jam?.session ?? null);
   const options = $derived(session?.rules.options);
@@ -51,10 +107,67 @@
 <div class="backdrop" transition:surface={{ enter: 'fade' }} onclick={(e) => e.target === e.currentTarget && onClose()}>
   <div transition:surface={{ enter: 'grow' }} class="sheet" role="dialog" aria-label="Jam" tabindex="-1" use:focus>
     <h2>Jam</h2>
-    {#if !session || !options}
+    {#if engine.guest}
+      {#if engine.gone || engine.unpaired}
+        <p role="alert">
+          {engine.gone === 'kicked' ? `${host} took you out of the jam.` : engine.gone === 'ended' ? `${host} ended the jam.` : `You're no longer in ${host}'s jam.`}
+        </p>
+        <div class="actions"><button class="button primary" onclick={leave}>Back to my music</button></div>
+      {:else}
+        <p>You're a guest in <strong>{host}</strong>'s jam. Add songs from Search and the library; they play in turn with everyone else's.</p>
+        {#if view}
+          {@const o = view.rules.options}
+          <ul class="allowed">
+            {#if o.approve_adds}<li>{host} approves the songs you add first.</li>{/if}
+            {#if o.vote_skip}<li>You can vote to skip the playing song.</li>{/if}
+            {#if o.guest_transport}<li>You can play, pause and skip.</li>{/if}
+          </ul>
+          <h3>In the jam · {view.guests.length + 1}</h3>
+          <div class="row guest"><span class="name">{host}</span><span class="hint">host</span></div>
+          {#each view.guests as guest, i (i)}
+            <div class="row guest"><span class="name">{guest}</span></div>
+          {/each}
+        {/if}
+        <div class="actions">
+          <button class="button" onclick={onClose}>Done</button>
+          <button class="button danger" onclick={leave}>Leave jam</button>
+        </div>
+      {/if}
+    {:else if joining}
+      <form onsubmit={join}>
+        {#if views.jamTicket}
+          <p class="hint">Join the jam at {views.jamTicket.lan[0] ?? 'a host away from home'}.</p>
+          {#if inApp}
+            <a class="button primary open" href={inApp}>Open in Motif</a>
+            <p class="hint">Or join in this browser:</p>
+          {/if}
+        {:else}
+          <label>
+            <span>Link from the host</span>
+            <input class="field" bind:value={pasted} placeholder="http://…/jam#t=…" autocomplete="off" spellcheck="false" use:focus />
+          </label>
+          {#if pasted.trim() && !ticket}<p class="error" role="alert">That isn't a Motif jam link.</p>{/if}
+        {/if}
+        <label>
+          <span>Your name in the jam</span>
+          <input class="field" bind:value={name} maxlength="64" />
+        </label>
+        {#if cameraDenied}
+          <p class="error" role="alert">Motif isn't allowed to use the camera. Allow it in Android's settings: Permissions → Camera.</p>
+        {/if}
+        {#if joinError}<p class="error selectable" role="alert">{joinError}</p>{/if}
+        <div class="actions">
+          <button type="button" class="button" onclick={backFromJoin}>Back</button>
+          {#if cameraDenied}<button type="button" class="button" onclick={openAppSettings}>Open settings</button>{/if}
+          {#if isAndroid && !views.jamTicket}<button type="button" class="button" onclick={scan}>Scan QR</button>{/if}
+          <button class="button primary" disabled={!ticket || !name.trim() || busy}>{busy ? 'Joining…' : 'Join'}</button>
+        </div>
+      </form>
+    {:else if !session || !options}
       <p class="hint">Friends join with a link or QR code and add songs to this queue. It lasts until you end it or quit.</p>
       <div class="actions">
         <button class="button" onclick={onClose}>Close</button>
+        <button class="button" onclick={() => (joining = true)}>Join a jam</button>
         <button class="button primary" onclick={() => engine.pair({ type: 'start_jam' })}>Start a jam</button>
       </div>
     {:else}
@@ -244,6 +357,52 @@
     text-align: center;
   }
 
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .field {
+    height: 36px;
+    padding: 0 var(--space-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-2);
+    color: var(--text);
+    /* 16px keeps phones from zooming in on focus. */
+    font: inherit;
+    font-size: 16px;
+  }
+
+  .error {
+    color: var(--danger);
+  }
+
+  .open {
+    display: grid;
+    place-items: center;
+    text-decoration: none;
+  }
+
+  .allowed {
+    margin: 0;
+    padding-left: 1.2em;
+    color: var(--text-muted);
+  }
+
+  .allowed:empty {
+    display: none;
+  }
+
   .button.danger {
     border-color: var(--danger);
     color: var(--danger);
@@ -251,6 +410,7 @@
 
   .actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--space-2);
   }

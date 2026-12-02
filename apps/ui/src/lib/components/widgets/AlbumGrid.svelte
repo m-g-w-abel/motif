@@ -277,7 +277,9 @@
       return menu;
     }
     const label = keys.length > 1 ? `${keys.length} playlists` : album.title;
-    const queue: MenuItem[] = engine.can('queue')
+    const queue: MenuItem[] = engine.guest
+      ? [{ label: engine.addLabel, run: () => queueTracks(engine, albumTracks(keys), false, label) }]
+      : engine.can('queue')
       ? [
           { label: 'Queue next', run: () => queueTracks(engine, albumTracks(keys), true, label) },
           { label: 'Add to queue', run: () => queueTracks(engine, albumTracks(keys), false, label) },

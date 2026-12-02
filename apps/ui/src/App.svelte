@@ -54,7 +54,7 @@
   import PendingRequest from './lib/components/pairing/PendingRequest.svelte';
   import JamDialog from './lib/components/jam/JamDialog.svelte';
   import JamRequest from './lib/components/jam/JamRequest.svelte';
-  import { devJam } from './lib/jam';
+  import { devJam, parseJamLink } from './lib/jam';
 
   const engine = new EngineClient();
   const position = new PlaybackPosition(engine);
@@ -324,9 +324,10 @@
   }
 
   const remote = engines.current.id !== LOCAL_ID;
-  $effect(() => (remote ? routeVolumeKeys(engine) : undefined));
+  // A jam guest controls nothing of the host's: the phone's keys and notification stay its own.
+  $effect(() => (remote && !engine.guest ? routeVolumeKeys(engine) : undefined));
   // Apart from the updates below, so each change redraws the notification instead of hiding it first.
-  const remoteControls = $derived(remote && settings.current.remoteControls);
+  const remoteControls = $derived(remote && !engine.guest && settings.current.remoteControls);
   $effect(() => (remoteControls ? routeRemoteButtons(engine) : undefined));
   $effect(() => {
     if (!remoteControls) return;
@@ -342,15 +343,28 @@
     if (!text) return;
     const view = parseViewLink(text);
     const link = parsePairLink(text);
+    const jam = parseJamLink(text);
     if (view) {
       settingsView.close();
       sheet.collapse();
       views.show(view);
     } else if (link) settingsView.pairWith(link);
+    else if (jam) views.joinJam(jam);
     else toasts.show("That isn't a Motif link.");
   };
   (globalThis as { motifLinkArrived?: () => void }).motifLinkArrived = takeLink;
   takeLink();
+
+  // A jam's link opens the host's own page (or this dev server's) at /jam: join it.
+  const jamTicket = location.pathname === '/jam' ? parseJamLink(location.href) : null;
+  if (jamTicket) {
+    // Taken: leaving the jam later starts the app over without asking again.
+    history.replaceState(null, '', `/${location.search}`);
+    // `?dev-join=<name>` joins it at once, to look at the guest's view without clicking.
+    const devJoin = import.meta.env.DEV ? new URLSearchParams(location.search).get('dev-join') : null;
+    if (devJoin && !engines.guest) void engines.join(jamTicket, devJoin);
+    else if (!engines.guest) views.joinJam(jamTicket);
+  }
 
   let editing = $state(false);
 
@@ -471,7 +485,14 @@
   <Nav />
 
   <div class="body">
-    {#if remote && (engine.unpaired || engine.status === 'closed')}
+    {#if engine.guest}
+      {#if engine.status === 'closed' && !engine.gone && !engine.unpaired}
+        <div class="error" role="alert">
+          <span>Can't reach {engines.current.name}. Trying again…</span>
+          <button class="button" onclick={() => engines.leave()}>Leave jam</button>
+        </div>
+      {/if}
+    {:else if remote && (engine.unpaired || engine.status === 'closed')}
       <div class="error" role="alert">
         <span>{engine.unpaired ? `${engines.current.name} no longer accepts this device.` : `Can't reach ${engines.current.name}.`}</span>
         <button class="button" onclick={() => engines.update((list) => switchTo(list, LOCAL_ID))}>Switch to this device</button>
@@ -512,7 +533,8 @@
 </div>
 
 {#if helpOpen}<ShortcutHelp onClose={() => (helpOpen = false)} />{/if}
-{#if views.jam}<JamDialog onClose={() => (views.jam = false)} />{/if}
+<!-- A guest the host let go sees why at once. -->
+{#if views.jam || engine.gone || (engine.guest && engine.unpaired)}<JamDialog onClose={() => (views.jam = false)} />{/if}
 {#if views.changelog}<Changelog onClose={() => (views.changelog = false)} />{/if}
 
 <ContextMenu />

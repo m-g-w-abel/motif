@@ -118,6 +118,11 @@
       <button class="jam" title="{jamMark(jam)}: open the session" aria-label={jamMark(jam)} onclick={() => (views.jam = true)}>
         <Icon name="jam" size={16} /><span class="full">{jamMark(jam)}</span><span class="short">{jam.guests.length}</span>
       </button>
+    {:else if engine.jamView}
+      {@const mark = `Jam · ${engine.jamView.host}`}
+      <button class="jam" title="{mark}: you're a guest" aria-label={mark} onclick={() => (views.jam = true)}>
+        <Icon name="jam" size={16} /><span class="full">{mark}</span><span class="short">{engine.jamView.guests.length}</span>
+      </button>
     {/if}
 
     <div class="end" data-enter="fade">

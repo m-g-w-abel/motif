@@ -6,6 +6,7 @@
   import { engines } from '../../engine.svelte';
   import { switchTo } from '../../engines';
   import { isAndroid } from '../../platform';
+  import { openAppSettings, scanQr } from '../../scan';
 
   /** Add an engine from the LAN: pick one found over mDNS and type the code its host shows (or scan its QR), wait for the host to allow it. */
   let { onClose }: { onClose: () => void } = $props();
@@ -77,28 +78,18 @@
     if (!cancelled) error = reason.charAt(0).toUpperCase() + reason.slice(1);
   }
 
-  async function scanQr() {
+  async function scan() {
     error = null;
     cameraDenied = false;
-    let content: string;
+    let content: string | null;
     try {
-      const scanner = await import('@tauri-apps/plugin-barcode-scanner');
-      let permission = await scanner.checkPermissions();
-      if (permission !== 'granted') permission = await scanner.requestPermissions();
-      if (permission !== 'granted') {
-        cameraDenied = true;
-        return;
-      }
-      settingsView.scanning = true;
-      content = (await scanner.scan({ formats: [scanner.Format.QRCode] })).content;
+      content = await scanQr((on) => (settingsView.scanning = on));
     } catch (err) {
-      // Plugins reject with `{ message }`. Backing out of the camera rejects too; that needs no message.
-      const reason = (err as { message?: string } | null)?.message ?? String(err);
-      if (!/cancel/i.test(reason)) error = `Can't scan: ${reason}`;
+      error = (err as Error).message;
       return;
-    } finally {
-      settingsView.scanning = false;
     }
+    if (content === 'denied') cameraDenied = true;
+    if (!content || content === 'denied') return;
     const link = parsePairLink(content);
     if (!link) {
       error = "That isn't a Motif pairing QR. On the other computer: Settings → Devices → Pair a device.";
@@ -188,10 +179,10 @@
       {#if error}<p class="error selectable" role="alert">{error}</p>{/if}
       <div class="actions">
         {#if cameraDenied}
-          <button class="button" onclick={() => import('@tauri-apps/plugin-barcode-scanner').then((s) => s.openAppSettings())}>Open settings</button>
+          <button class="button" onclick={openAppSettings}>Open settings</button>
         {/if}
         {#if isAndroid}
-          <button class="button" onclick={scanQr}>Scan QR</button>
+          <button class="button" onclick={scan}>Scan QR</button>
         {/if}
         <button class="button primary" onclick={onClose}>Done</button>
       </div>

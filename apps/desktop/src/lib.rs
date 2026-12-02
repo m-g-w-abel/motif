@@ -120,6 +120,7 @@ pub fn run() {
             }
             app.manage(remote::OwnEngine(pairing));
             app.manage(remote::Tunnels::default());
+            app.manage(remote::JamProxy::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -134,7 +135,10 @@ pub fn run() {
             remote::controlled_engines,
             remote::unlink_engine,
             remote::tunnel,
-            remote::tunnel_reach
+            remote::tunnel_reach,
+            remote::jam_tunnel,
+            remote::leave_jam,
+            remote::join_jam
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app")

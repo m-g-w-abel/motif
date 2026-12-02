@@ -32,13 +32,14 @@ export type PickAction = { id: 'play' | 'queue' | 'playlist' | 'next' | 'all' | 
  * on the bar, the rest in its ⋮ menu, each only where this device may run it.
  * All of them show from the start, picks or not (`runPick`).
  */
-export function pickActions(p: Picking, can: { playback: boolean; queue: boolean; playlist: boolean }) {
+/** `can.queue`: may add songs, which a jam guest (`can.guest`) does only to the end of the jam's queue. */
+export function pickActions(p: Picking, can: { playback: boolean; queue: boolean; playlist: boolean; guest?: boolean }) {
   const bar: (PickAction & { icon: IconName })[] = [];
   const more: (PickAction & { id: Exclude<PickAction['id'], 'playlist'> })[] = [];
   if (can.playback) bar.push({ id: 'play', label: 'Play', icon: 'play' });
-  if (can.queue) bar.push({ id: 'queue', label: 'Add to queue', icon: 'queue-add' });
+  if (can.queue) bar.push({ id: 'queue', label: can.guest ? 'Add to jam' : 'Add to queue', icon: 'queue-add' });
   if (can.playlist) bar.push({ id: 'playlist', label: 'Add to playlist…', icon: 'playlist-add' });
-  if (can.queue) more.push({ id: 'next', label: 'Queue next' });
+  if (can.queue && !can.guest) more.push({ id: 'next', label: 'Queue next' });
   more.push({ id: 'all', label: p.all ? 'Select none' : 'Select all' });
   if (p.remove) more.push({ id: 'delete', label: 'Delete' });
   return { bar, more };

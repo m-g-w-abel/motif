@@ -149,21 +149,21 @@ fn app(live: live::Live, config: Config) -> Router {
             }
         });
     }
-    // A phone opening a pairing QR code GETs /pair: the UI answers it.
-    let pair_route = match &config.ui {
-        Some(Ui::Dir(dir)) => post(pair).get_service(ServeFile::new(dir.join("index.html"))),
+    // A phone opening a pairing or jam QR code GETs /pair or /jam: the UI answers it.
+    let page = |route: axum::routing::MethodRouter<AppState>| match &config.ui {
+        Some(Ui::Dir(dir)) => route.get_service(ServeFile::new(dir.join("index.html"))),
         Some(Ui::Assets(lookup)) => {
             let lookup = lookup.clone();
-            post(pair).get(move |uri: Uri| asset(lookup, uri))
+            route.get(move |uri: Uri| asset(lookup, uri))
         }
-        None => post(pair),
+        None => route,
     };
     let router = Router::new()
         .route("/ws", get(upgrade))
         .route("/art/{key}", get(art))
         .route("/images", get(images))
-        .route("/pair", pair_route)
-        .route("/jam", post(join_jam))
+        .route("/pair", page(post(pair)))
+        .route("/jam", page(post(join_jam)))
         .with_state(AppState {
             engine: live.engine().clone(),
             live,
@@ -616,6 +616,7 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
                 break;
             }
         }
+        sink
     });
 
     let hello = ServerMessage::Hello {
@@ -697,10 +698,15 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
 
     // Forwards visualiser bands while subscribed; dropping it unsubscribes.
     let mut bands: Option<tokio::task::JoinHandle<()>> = None;
+    // Told to close: a guest hears why.
+    let mut told = false;
     loop {
         let msg = tokio::select! {
             msg = stream.next() => msg,
-            () = close.notified() => break,
+            () = close.notified() => {
+                told = true;
+                break;
+            }
         };
         let text = match msg {
             Some(Ok(Message::Text(text))) => text,
@@ -825,8 +831,24 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
         task.abort();
     }
     drop(out_tx);
-    let _ = writer.await;
+    if let (Ok(mut sink), Who::Guest(_), true) = (writer.await, &who, told) {
+        // Kicks and ends both close it; only an end takes the session.
+        let code = if state.pairing.jam_on() {
+            GUEST_KICKED
+        } else {
+            GUEST_ENDED
+        };
+        let frame = axum::extract::ws::CloseFrame {
+            code,
+            reason: "".into(),
+        };
+        let _ = sink.send(Message::Close(Some(frame))).await;
+    }
 }
+
+/// Close codes that tell a jam guest why its connection ended (`gone` in the UI's jam.ts).
+const GUEST_KICKED: u16 = 4001;
+const GUEST_ENDED: u16 = 4002;
 
 #[cfg(test)]
 mod tests {
@@ -1284,6 +1306,8 @@ mod tests {
             .unwrap();
         tokio::spawn(serve);
         assert_eq!(http_status(addr, "/pair?code=ABCD&id=00").await, 200);
+        // A jam's QR too: the ticket is in the fragment, which never comes.
+        assert_eq!(http_status(addr, "/jam").await, 200);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1309,6 +1333,7 @@ mod tests {
         tokio::spawn(serve);
         for (path, mime, body) in [
             ("/pair?code=ABCD&id=00", "text/html", "<p>Motif</p>"),
+            ("/jam", "text/html", "<p>Motif</p>"),
             ("/assets/app.js", "text/javascript", "run()"),
             ("/some/route", "text/html", "<p>Motif</p>"),
         ] {
@@ -1684,8 +1709,35 @@ mod tests {
                 guest: joined.guest,
             })
             .unwrap();
-        closes(&mut ws).await;
+        assert_eq!(close_code(&mut ws).await, Some(GUEST_KICKED));
         assert!(connect_async(&url).await.is_err(), "the token died with it");
+
+        // Ending the session says so too.
+        let response = join(&jam_secret(&pairing)).await;
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        let joined: protocol::JamJoined = serde_json::from_str(body).unwrap();
+        let url = format!("ws://{addr}/ws?token={}", joined.token);
+        let (mut ws, _) = connect_async(&url).await.unwrap();
+        next_message(&mut ws).await;
+        pairing.command(protocol::PairingCommand::EndJam).unwrap();
+        assert_eq!(close_code(&mut ws).await, Some(GUEST_ENDED));
+    }
+
+    /// The code of the close frame the socket ends with, if any.
+    async fn close_code(
+        ws: &mut (
+                 impl StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin
+             ),
+    ) -> Option<u16> {
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(Ok(message)) = ws.next().await {
+                if let WsMessage::Close(frame) = message {
+                    return frame.map(|f| u16::from(f.code));
+                }
+            }
+            None
+        });
+        closed.await.expect("the socket stayed open")
     }
 
     /// Guests add through the rules: the host's real queue ends up in
@@ -1781,6 +1833,86 @@ mod tests {
             "a retry"
         );
         assert!(!titles().contains(&"b1".to_owned()));
+    }
+
+    /// A bound engine without internet, and its iroh port once it has one.
+    async fn offline_engine() -> Pairing {
+        let pairing = Pairing::in_memory();
+        pairing
+            .command(protocol::PairingCommand::SetInternet { allowed: false })
+            .unwrap();
+        let config = Config {
+            addr: "127.0.0.1:0".parse().unwrap(),
+            ui: None,
+            library: None,
+            integrations: watch::channel(Default::default()).0,
+            pairing: pairing.clone(),
+        };
+        let (_, serve) = bind(Engine::spawn(engine::LocalFiles), config)
+            .await
+            .unwrap();
+        tokio::spawn(serve);
+        pairing
+    }
+
+    async fn iroh_port_of(pairing: &Pairing) -> Option<u16> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match pairing.iroh_port() {
+                    Some(port) => return port,
+                    None => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .ok()
+    }
+
+    /// An app joins a jam over iroh through its own engine, which starts its
+    /// endpoint for it and stops it once the app leaves; it joins under its
+    /// engine's key and links nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_app_joins_a_jam_through_its_engines_tunnel() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (host, guest) = (offline_engine().await, offline_engine().await);
+        host.command(protocol::PairingCommand::StartJam).unwrap();
+        let port = iroh_port_of(&host)
+            .await
+            .expect("the jam started no endpoint");
+        let mut ticket = host
+            .subscribe()
+            .borrow()
+            .jam
+            .session
+            .clone()
+            .unwrap()
+            .ticket;
+        ticket.direct = vec![format!("127.0.0.1:{port}")];
+
+        let tunnel = guest.jam_tunnel(&ticket).await.unwrap();
+        let mut stream = tunnel.open().await.unwrap();
+        let body = format!(r#"{{"secret":"{}","name":"Ann"}}"#, ticket.secret);
+        let request = format!(
+            "POST /jam HTTP/1.1\r\nHost: motif\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let state = host.subscribe().borrow().clone();
+        let guests = state.jam.session.unwrap().guests;
+        assert_eq!(guests[0].key.as_deref(), Some(guest.engine_key()));
+        assert!(host.linked().is_empty() && guest.linked().is_empty());
+
+        guest.jam_left();
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while guest.iroh_port().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        assert!(stopped.await.is_ok(), "the endpoint kept running");
     }
 
     /// Whether `conn` gets closed soon (a wrong secret, the session ended).

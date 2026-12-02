@@ -9,7 +9,7 @@
   let { picking }: { picking: Picking } = $props();
   const { engine, playlists, views } = getApp();
 
-  const actions = $derived(pickActions(picking, { playback: engine.can('playback'), queue: engine.can('queue'), playlist: engine.can('library') }));
+  const actions = $derived(pickActions(picking, { playback: engine.can('playback'), queue: engine.canAdd, playlist: engine.can('library'), guest: engine.guest }));
   const open = $derived(views.menu === 'select');
   const choosing = $derived(views.menu === 'playlist');
   // Add to playlist asks which in the bar's menu, as ⋮ does; with nothing it can add, a tap does nothing.

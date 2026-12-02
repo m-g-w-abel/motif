@@ -30,6 +30,8 @@ export default defineConfig(({ command, mode }) => {
       '/images': `http://${ENGINE}`,
       // Redeeming a code; the page at GET /pair is the UI's own.
       '/pair': { target: `http://${ENGINE}`, bypass: (req) => (req.method === 'GET' ? req.url : undefined) },
+      // Joining a jam; the page at GET /jam (a jam link) is the UI's own.
+      '/jam': { target: `http://${ENGINE}`, bypass: (req) => (req.method === 'GET' ? req.url : undefined) },
     },
   },
   build: {

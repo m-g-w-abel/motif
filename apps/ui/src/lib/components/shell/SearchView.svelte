@@ -134,7 +134,9 @@
       const found = await engine.query({ type: 'tracks', search: searched, sort: [], filter: library.scope(), offset: 0, limit: songs.count });
       return found.type === 'tracks' ? found.tracks.map((t) => t.track) : [];
     };
-    const items: MenuItem[] = engine.can('queue')
+    const items: MenuItem[] = engine.guest
+      ? [{ label: 'Add songs to jam', run: () => queueTracks(engine, matching()) }]
+      : engine.can('queue')
       ? [
           { label: 'Queue songs next', run: () => queueTracks(engine, matching(), true) },
           { label: 'Add songs to queue', run: () => queueTracks(engine, matching()) },
@@ -235,7 +237,8 @@
       {/if}
     </label>
     <div class="chips" role="radiogroup" aria-label="Show">
-      {#each FILTERS as name (name)}
+      <!-- A jam guest doesn't get the host's folders. -->
+      {#each FILTERS.filter((f) => !(engine.guest && f === 'Folders')) as name (name)}
         <button
           role="radio"
           aria-checked={filter === name}

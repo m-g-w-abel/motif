@@ -362,7 +362,7 @@
   <div class="body" use:swap={show}>
     {#if view.kind === 'home'}
       <ul class="categories">
-        {#each categoriesFor(settings.current.ratings) as category (category.kind)}
+        {#each categoriesFor(settings.current.ratings, engine.guest) as category (category.kind)}
           <li>
             <button onclick={() => views.open({ kind: category.kind })}>
               <span class="dot" style:--c={category.colour} data-move={`dot:${category.kind}`}><Icon name={category.icon} size={18} /></span>

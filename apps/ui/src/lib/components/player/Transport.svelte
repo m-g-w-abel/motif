@@ -9,12 +9,23 @@
   const playing = $derived(engine.player?.status === 'playing');
   /** Stopped on a song whose device couldn't be reached: play becomes Retry. */
   const retry = $derived(!!engine.player?.unreachable?.stopped);
+  // A jam guest: play, pause and next only where the host allows them, and a vote to skip where that's on.
+  const options = $derived(engine.guest ? engine.jamRules?.options : null);
+  const controls = $derived(engine.can('playback') || !!options?.guest_transport);
+  const skip = $derived(engine.jamRules?.skip);
+  const current = $derived(engine.current?.id);
+  const votes = $derived(skip && skip.item === current ? `${skip.votes}/${skip.needed}` : '');
 </script>
 
 <!-- Hidden on devices that may only look (View only). -->
-{#if engine.can('playback')}
+{#if controls || (options?.vote_skip && !compact)}
 <div class="transport" style:--size="{size}px">
-  {#if !compact}
+  {#if !controls}
+    <button class="icon-button vote" aria-label="Vote to skip{votes ? ` (${votes} votes)` : ''}" title="Vote to skip" disabled={current == null} onclick={() => current != null && engine.jam({ type: 'vote_skip', item_id: current })}>
+      <Icon name="next" {size} />{#if votes}<span class="votes">{votes}</span>{/if}
+    </button>
+  {:else}
+  {#if !compact && !engine.guest}
     <button class="icon-button" aria-label="Previous" onclick={() => engine.run({ type: 'previous' })}>
       <Icon name="previous" {size} />
     </button>
@@ -35,6 +46,7 @@
       <Icon name="next" {size} />
     </button>
   {/if}
+  {/if}
 </div>
 {/if}
 
@@ -43,6 +55,23 @@
     display: flex;
     align-items: center;
     gap: 2px;
+  }
+
+  /* Alone in a row of controls a guest can't use (the phone sheet's): centred. */
+  .transport:has(.vote) {
+    margin-inline: auto;
+  }
+
+  .vote {
+    width: auto;
+    min-width: calc(var(--size) * 1.7);
+    gap: 4px;
+    padding: 0 6px;
+  }
+
+  .votes {
+    font-size: 0.8em;
+    font-variant-numeric: tabular-nums;
   }
 
   .icon-button {

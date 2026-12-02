@@ -28,7 +28,9 @@
   const { engine, settings } = getApp();
   const queue = $derived(engine.queue);
   // Who added each entry during a jam; the host's own entries have no name.
-  const added = $derived(addedBy(engine.pairing?.jam.session?.rules.added));
+  const added = $derived(addedBy(engine.jamRules?.added));
+  // A guest's own adds waiting for the host.
+  const waiting = $derived(engine.jamView?.rules.pending ?? []);
   const context = $derived(engine.player?.context ?? null);
   // shortcut: a context longer than the engine's window (200) only shows what the window holds; ask for more when someone needs it.
   const upcoming = $derived.by(() => {
@@ -88,10 +90,18 @@
     engine.run({ type: 'move_item', item_id: item.id, to });
   }
 
+  /** Whether this device may take `item` out of the queue: any, or as a jam guest its own. */
+  const removable = (item: QueueItem) => engine.can('queue') || engine.owns(item.id);
+
+  function remove(item: QueueItem) {
+    if (engine.guest) void engine.jam({ type: 'remove_own', item_id: item.id });
+    else engine.run({ type: 'remove_item', item_id: item.id });
+  }
+
   function keydown(e: KeyboardEvent, item: QueueItem, queued: boolean) {
-    if (queued && (e.key === 'Delete' || e.key === 'Backspace')) {
+    if (queued && removable(item) && (e.key === 'Delete' || e.key === 'Backspace')) {
       e.preventDefault();
-      engine.run({ type: 'remove_item', item_id: item.id });
+      remove(item);
     }
   }
 
@@ -104,13 +114,13 @@
   <div
     class="entry"
     data-move="row:{item.id}"
-    onpointerdown={queued && engine.can('queue')
+    onpointerdown={queued && removable(item)
       ? (e) =>
           gesture(
             e,
             mapped(settings.current.gestures, 'queued'),
             // Once the row has slid out: removing it sooner drops it mid-slide.
-            { remove: () => setTimeout(() => engine.run({ type: 'remove_item', item_id: item.id }), DURATION) },
+            { remove: () => setTimeout(() => remove(item), DURATION) },
             // The whole row goes, its drag handle too.
             swipeRow((e.currentTarget as HTMLElement).closest('li') ?? (e.currentTarget as HTMLElement), 'remove'),
           )
@@ -138,12 +148,12 @@
         <span class="time">{item.track.duration_ms == null ? '' : formatTime(item.track.duration_ms)}</span>
       {/if}
     </button>
-    {#if queued && engine.can('queue') && !nowPlaying}
+    {#if queued && removable(item) && !nowPlaying}
       <button
         class="remove"
         aria-label="Remove {trackTitle(item.track)} from the queue"
         title="Remove from queue"
-        onclick={() => engine.run({ type: 'remove_item', item_id: item.id })}
+        onclick={() => remove(item)}
       >
         <Icon name="close" size={12} />
       </button>
@@ -173,12 +183,23 @@
           <h2>{context?.label ?? engine.current.track.album ?? 'Now playing'}</h2>
           <div class="row">{@render entry(engine.current, false)}</div>
         {/if}
+        {#if waiting.length}
+          <div class="heading"><h3>Waiting for the host</h3></div>
+          <ul class="waiting" aria-label="Your songs waiting for the host">
+            {#each waiting as add (add.id)}
+              <li>
+                <span class="name">{add.tracks.map(trackTitle).join(', ')}</span>
+                <button class="link" onclick={() => engine.jam({ type: 'withdraw', pending: add.id })}>Withdraw</button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
         {#if queue.length}
           <div class="heading">
             <h3>Next in queue</h3>
             {#if engine.can('queue')}<button class="link" onclick={() => engine.run({ type: 'clear_queue' })}>Clear</button>{/if}
           </div>
-          <ReorderList items={queue} label="Queue" key={(item) => String(item.id)} onmove={move}>
+          <ReorderList items={queue} label="Queue" key={(item) => String(item.id)} onmove={move} locked={!engine.can('queue')}>
             {#snippet row(item)}{@render entry(item, true)}{/snippet}
           </ReorderList>
         {/if}
@@ -196,8 +217,8 @@
             <button class="link more" onclick={() => (showAll = true)}>Show all</button>
           {/if}
         {/if}
-        {#if !queue.length && !fromContext.length}
-          <p class="empty">Nothing up next. Double-click a track in the library to play it.</p>
+        {#if !queue.length && !fromContext.length && !waiting.length}
+          <p class="empty">{engine.guest ? 'Nothing up next. Search or browse to add songs.' : 'Nothing up next. Double-click a track in the library to play it.'}</p>
         {/if}
       </div>
       <Scrollbar target={scroller} />
@@ -345,6 +366,28 @@
     white-space: nowrap;
     font-size: 0.9em;
     color: var(--text-muted);
+  }
+
+  .waiting {
+    margin: 0;
+    padding: 0 var(--space-3);
+    list-style: none;
+  }
+
+  .waiting li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 32px;
+    color: var(--text-muted);
+  }
+
+  .waiting .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .by {
