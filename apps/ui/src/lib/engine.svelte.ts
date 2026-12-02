@@ -6,6 +6,7 @@ import type { IntegrationChanges } from './protocol/IntegrationChanges';
 import type { IntegrationSettings } from './protocol/IntegrationSettings';
 import type { LibraryQuery } from './protocol/LibraryQuery';
 import type { LibraryStatus } from './protocol/LibraryStatus';
+import type { JamCommand } from './protocol/JamCommand';
 import type { PairingCommand } from './protocol/PairingCommand';
 import type { PairingState } from './protocol/PairingState';
 import type { Scope } from './protocol/Scope';
@@ -228,17 +229,25 @@ export class EngineClient {
     return this.scopes?.includes(scope) ?? true;
   }
 
-  /** Sends a pairing command; shows failures in the UI. */
   /** Sends a pairing command; resolves to whether the engine carried it out. */
   pair(pairing: PairingCommand): Promise<boolean> {
+    return this.#ask((id) => ({ id, pairing }));
+  }
+
+  /** Sends a jam command (options, approvals); resolves to whether the engine carried it out. */
+  jam(jam: JamCommand): Promise<boolean> {
+    return this.#ask((id) => ({ id, jam }));
+  }
+
+  /** Sends a message; failures show in the UI. */
+  #ask(build: (id: number) => ClientMessage): Promise<boolean> {
     const socket = this.#socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
       this.error = 'not connected to the engine';
       return Promise.resolve(false);
     }
     const id = this.#nextId++;
-    const message: ClientMessage = { id, pairing };
-    socket.send(JSON.stringify(message));
+    socket.send(JSON.stringify(build(id)));
     return new Promise<void>((resolve, reject) => this.#pending.set(id, { resolve, reject })).then(
       () => true,
       (e: Error) => {

@@ -89,6 +89,11 @@
     settingsView.open();
   }
 
+  function jam() {
+    views.menu = null;
+    views.jam = true;
+  }
+
   function changelog() {
     views.menu = null;
     views.changelog = true;
@@ -152,6 +157,7 @@
       {/each}
       <button class="item" onclick={pair}><Icon name="plus" size={20} />Pair a device</button>
     {:else}
+      <button class="item" onclick={jam}><Icon name="jam" size={20} />{engine.pairing?.jam.session ? 'Jam' : 'Start a jam'}</button>
       <button class="item" onclick={settings}><Icon name="settings" size={20} />Settings</button>
       <button class="item" onclick={changelog}><Icon name="list" size={20} />Changelog</button>
       <button class="item" onclick={help}><Icon name="info" size={20} />Help</button>

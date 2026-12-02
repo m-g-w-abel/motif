@@ -78,6 +78,8 @@ export class Views {
   get pickMenu() {
     return this.menu === 'select' || this.menu === 'playlist';
   }
+  /** The jam dialog is open (from the left panel, the phone menu or the player bar's mark). */
+  jam = $state(false);
   /** The changelog dialog is open (from the phone menu or the left panel). */
   changelog = $state(false);
   /** Where back goes; the Library home is under every view, even when it isn't on the stack. */
