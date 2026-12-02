@@ -18,7 +18,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cpal::{
@@ -61,6 +61,44 @@ struct Shared {
     /// Flushed while paused: the paused device still holds audio from
     /// before, which it would play first on resuming.
     stale: AtomicBool,
+    /// When the next audio in the buffer is to be heard ([`instant_bits`]),
+    /// or 0: until then the callback plays silence, and past it it skips
+    /// what is late (#333).
+    start_at: AtomicU64,
+    /// The last callback with audio's: when what it played is heard.
+    stamp: Mutex<Option<Stamp>>,
+}
+
+/// When a callback's audio is heard, which turns a moment into the frame
+/// heard then.
+#[derive(Debug, Clone, Copy)]
+struct Stamp {
+    /// [`Shared::played`] before its audio.
+    played: u64,
+    /// Silent frames before its audio.
+    lead: u64,
+    /// Frames of audio it played.
+    took: u64,
+    /// When its first frame is heard: the call plus the output latency.
+    at: Instant,
+    latency: Duration,
+}
+
+/// The process's clock start, which [`Shared::start_at`] counts from.
+static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// `at` as nanoseconds from [`EPOCH`], never 0.
+fn instant_bits(at: Instant) -> u64 {
+    at.saturating_duration_since(*EPOCH).as_nanos() as u64 + 1
+}
+
+/// Frames of `rate` from `from` to `to`, negative if `to` comes first.
+fn frames_between(from: Instant, to: Instant, rate: u32) -> i64 {
+    let secs = match to.checked_duration_since(from) {
+        Some(ahead) => ahead.as_secs_f64(),
+        None => -from.duration_since(to).as_secs_f64(),
+    };
+    (secs * f64::from(rate)).round() as i64
 }
 
 impl Shared {
@@ -73,7 +111,24 @@ impl Shared {
             armed: AtomicBool::new(false),
             tap: AtomicBool::new(false),
             stale: AtomicBool::new(false),
+            start_at: AtomicU64::new(0),
+            stamp: Mutex::new(None),
         }
+    }
+
+    /// The frames of real audio heard by `at`, as far as the last callback
+    /// tells; what is played since it was buffered by then.
+    fn heard(&self, at: Instant, rate: u32) -> u64 {
+        let played = self.played.load(Ordering::Acquire);
+        let Some(stamp) = self.stamp.lock().ok().and_then(|s| *s) else {
+            return played;
+        };
+        // Before its first frame: the callbacks before it, full of audio
+        // or the silence before a start, where the timeline counts nothing.
+        let into = frames_between(stamp.at, at, rate) - stamp.lead as i64;
+        let heard = stamp.played as i64 + into.min(stamp.took as i64);
+        // A seek since may have moved `played` on; never past it.
+        (heard.max(0) as u64).min(played)
     }
 }
 
@@ -84,6 +139,8 @@ enum Command {
         path: Source,
         start: Duration,
         gain: f32,
+        /// When `start` is to be heard, if it matters.
+        at: Option<Instant>,
     },
     Preload {
         token: u64,
@@ -97,7 +154,9 @@ enum Command {
         gain: f32,
     },
     ClearPreload,
-    Seek(Duration),
+    Seek(Duration, Option<Instant>),
+    /// Plays at this speed from now on, `None` as the files are ([`Stream::set_speed`]).
+    Speed(Option<f64>),
     Stop,
     /// Playback resumed: the decode thread, idle while paused, fills again.
     Wake,
@@ -116,6 +175,7 @@ pub struct Audio {
     /// thread and closes the device.
     output: mpsc::Sender<bool>,
     playing: bool,
+    rate: u32,
 }
 
 impl Audio {
@@ -202,6 +262,10 @@ impl Audio {
             channels,
             events,
             plugins,
+            drift: std::env::var(DRIFT)
+                .ok()
+                .and_then(|d| d.parse::<f64>().ok())
+                .map_or(1.0, |d| 1.0 + d),
         };
         thread::Builder::new()
             .name("audio-decode".into())
@@ -217,13 +281,21 @@ impl Audio {
             analyser: Analyser::new(rate),
             output,
             playing: false,
+            rate,
         })
     }
 
     /// Starts decoding queue item `item` from `start`, replacing whatever was
-    /// playing, at ReplayGain factor `gain`. Returns the token that
-    /// [`Playhead::token`] reports while it is audible.
-    pub fn load(&mut self, item: u64, path: Source, start: Duration, gain: f32) -> u64 {
+    /// playing, at ReplayGain factor `gain`, heard at `at` if given (else as
+    /// soon as it can be). Returns the token that [`Playhead::token`] reports
+    /// while it is audible.
+    pub fn load(
+        &mut self,
+        item: u64,
+        path: Source,
+        (start, at): (Duration, Option<Instant>),
+        gain: f32,
+    ) -> u64 {
         cut(&self.shared, self.playing);
         let token = self.token();
         let _ = self.commands.send(Command::Load {
@@ -232,6 +304,7 @@ impl Audio {
             path,
             start,
             gain,
+            at,
         });
         token
     }
@@ -258,9 +331,25 @@ impl Audio {
         let _ = self.commands.send(Command::ClearPreload);
     }
 
-    pub fn seek(&self, to: Duration) {
+    /// Moves to `to`, heard at `at` if given.
+    pub fn seek(&self, to: Duration, at: Option<Instant>) {
         cut(&self.shared, self.playing);
-        let _ = self.commands.send(Command::Seek(to));
+        let _ = self.commands.send(Command::Seek(to, at));
+    }
+
+    /// Plays at `speed` (seconds of the track a second) from what is decoded
+    /// next, `None` as the files are; on or off from the next load or seek.
+    pub fn set_speed(&self, speed: Option<f64>) {
+        let _ = self.commands.send(Command::Speed(speed));
+    }
+
+    /// What the listener hears at `at` (about now: the last moments are
+    /// known), and the output latency the device reports.
+    pub fn heard_at(&self, at: Instant) -> Option<(Playhead, Duration)> {
+        let heard = self.shared.heard(at, self.rate);
+        let latency = self.shared.stamp.lock().ok()?.map(|s| s.latency);
+        let head = self.timeline.lock().ok()?.playhead(heard)?;
+        Some((head, latency.unwrap_or_default()))
     }
 
     /// Always followed by `set_playing(false)`.
@@ -296,8 +385,7 @@ impl Audio {
 
     /// What the listener is hearing now.
     pub fn playhead(&self) -> Option<Playhead> {
-        let played = self.shared.played.load(Ordering::Acquire);
-        self.timeline.lock().ok()?.playhead(played)
+        self.heard_at(Instant::now()).map(|(head, _)| head)
     }
 
     /// Starts or stops copying played audio for [`Audio::bands`].
@@ -446,13 +534,14 @@ fn build<T: SizedSample + FromSample<f32>>(
     events: UnboundedSender<AudioEvent>,
 ) -> Result<cpal::Stream, String> {
     let channels = usize::from(config.channels);
+    let rate = config.sample_rate;
     // Volume changes ramp over ~10 ms to avoid clicks.
     let ramp = 1.0 / (config.sample_rate as f32 * 0.01);
     let mut gain = f32::from_bits(shared.gain.load(Ordering::Relaxed));
     device
         .build_output_stream(
             *config,
-            move |data: &mut [T], _| {
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let silence = T::from_sample(0.0f32);
                 // Never waits: only a flush holds the lock, and a flush is a cut anyway.
                 let Ok(mut consumer) = consumer.try_lock() else {
@@ -463,9 +552,35 @@ fn build<T: SizedSample + FromSample<f32>>(
                     data.fill(silence);
                     return;
                 }
+                let stamp = info.timestamp();
+                let latency = stamp.playback.checked_duration_since(stamp.callback);
+                let latency = latency.unwrap_or_default();
+                let at = Instant::now() + latency;
+                let frames = data.len() / channels;
+                // Silent frames before the audio, while it is to start later.
+                let mut lead = 0;
+                let start = shared.start_at.load(Ordering::Relaxed);
+                if start != 0 {
+                    let start = *EPOCH + Duration::from_nanos(start - 1);
+                    let ahead = frames_between(at, start, rate);
+                    if ahead > 0 {
+                        lead = (ahead as usize).min(frames);
+                    } else {
+                        // Late: skip what should have been heard by now.
+                        let late = ahead.unsigned_abs() as usize;
+                        let skip = late.min(consumer.slots() / channels);
+                        if let Ok(chunk) = consumer.read_chunk(skip * channels) {
+                            chunk.commit_all();
+                        }
+                        shared.played.fetch_add(skip as u64, Ordering::Release);
+                        if skip < late {
+                            lead = frames;
+                        }
+                    }
+                }
                 let target = f32::from_bits(shared.gain.load(Ordering::Relaxed));
                 let available = consumer.slots() / channels * channels;
-                let take = available.min(data.len());
+                let take = available.min(data.len() - lead * channels);
                 if let Ok(chunk) = consumer.read_chunk(take) {
                     let (a, b) = chunk.as_slices();
                     // Before the gain, so a visualiser still moves at volume 0.
@@ -479,7 +594,8 @@ fn build<T: SizedSample + FromSample<f32>>(
                             copy.fill_from_iter(a.iter().chain(b).copied());
                         }
                     }
-                    for (i, (out, sample)) in data.iter_mut().zip(a.iter().chain(b)).enumerate() {
+                    let out = &mut data[lead * channels..];
+                    for (i, (out, sample)) in out.iter_mut().zip(a.iter().chain(b)).enumerate() {
                         if i % channels == 0 {
                             gain += (target - gain).clamp(-ramp, ramp);
                         }
@@ -487,13 +603,32 @@ fn build<T: SizedSample + FromSample<f32>>(
                     }
                     chunk.commit_all();
                 }
-                if take < data.len() && shared.armed.load(Ordering::Relaxed) {
+                if take > 0 {
+                    // Started: the gate is done with.
+                    shared.start_at.store(0, Ordering::Relaxed);
+                }
+                if lead == 0 && take < data.len() && shared.armed.load(Ordering::Relaxed) {
                     shared.underruns.fetch_add(1, Ordering::Relaxed);
                 }
-                data[take..].fill(silence);
-                shared
-                    .played
-                    .fetch_add((take / channels) as u64, Ordering::Release);
+                data[..lead * channels].fill(silence);
+                data[lead * channels + take..].fill(silence);
+                let took = (take / channels) as u64;
+                let played = shared.played.fetch_add(took, Ordering::Release);
+                if let Ok(mut last) = shared.stamp.try_lock() {
+                    match &mut *last {
+                        // Silence only: the last audio is still the one to go by.
+                        Some(last) if took == 0 => last.latency = latency,
+                        last => {
+                            *last = Some(Stamp {
+                                played,
+                                lead: lead as u64,
+                                took,
+                                at,
+                                latency,
+                            });
+                        }
+                    }
+                }
             },
             move |err| {
                 let _ = events.send(AudioEvent::DeviceLost(err.to_string()));
@@ -517,7 +652,14 @@ struct Feeder {
     channels: usize,
     events: UnboundedSender<AudioEvent>,
     plugins: Arc<Mutex<Vec<&'static Plugin>>>,
+    /// The speed a test makes this engine's audio run at, as a device whose
+    /// clock is off would, while following ([`DRIFT`]).
+    drift: f64,
 }
+
+/// Makes a following engine play this much fast (`0.002`: 0.2 %), to test
+/// that it keeps in step anyway (scripts/listen.mjs).
+const DRIFT: &str = "MOTIF_TEST_DRIFT";
 
 struct Loaded {
     token: u64,
@@ -606,6 +748,8 @@ impl Feeder {
         let mut pending: Vec<f32> = Vec::new();
         let mut sent = 0;
         let mut level = Level::new(self.rate);
+        // When the position asked for is to be heard, and that position.
+        let mut aim: Option<(Instant, Duration)> = None;
 
         loop {
             let full = self.producer.slots() < self.channels * 256;
@@ -633,6 +777,7 @@ impl Feeder {
                         if let Some((loaded, reached)) = self.loaded(open, opened) {
                             let (token, item) = (loaded.token, loaded.item);
                             self.lock().start(stream.next_frame(), token, item, reached);
+                            self.aim(aim.take(), reached);
                             current = Some(loaded);
                         }
                         loading = None;
@@ -671,8 +816,10 @@ impl Feeder {
                     path,
                     start,
                     gain,
+                    at,
                 }) => {
-                    self.flush(&mut stream, &mut pending, &mut sent);
+                    self.flush(&mut stream, &mut pending, &mut sent, at);
+                    aim = at.map(|at| (at, start));
                     current = None;
                     next = None;
                     next_request = None;
@@ -716,22 +863,27 @@ impl Feeder {
                     next_request = None;
                     opening = None;
                 }
-                Some(Command::Seek(to)) => {
+                Some(Command::Speed(speed)) => {
+                    stream.set_speed(speed.map(|s| s * self.drift));
+                    self.lock().pace(stream.next_frame(), stream.speed());
+                }
+                Some(Command::Seek(to, at)) => {
+                    aim = at.map(|at| (at, to));
                     // Still opening: opened again, to start there.
                     if let Some(open) = loading.take() {
                         let request = (open.token, open.item, open.source.clone(), open.gain);
                         loading = Some(self.open_aside(&self.loader, request, to));
+                        self.aim(aim, to);
                     }
                     if let Some(loaded) = &mut current {
-                        self.flush(&mut stream, &mut pending, &mut sent);
+                        self.flush(&mut stream, &mut pending, &mut sent, at);
                         level.settle(loaded.gain);
                         match loaded.decoder.seek(to) {
-                            Ok(reached) => self.lock().start(
-                                stream.next_frame(),
-                                loaded.token,
-                                loaded.item,
-                                reached,
-                            ),
+                            Ok(reached) => {
+                                let (token, item) = (loaded.token, loaded.item);
+                                self.lock().start(stream.next_frame(), token, item, reached);
+                                self.aim(aim.take(), reached);
+                            }
                             Err(reason) => {
                                 self.fail(loaded.item, reason);
                                 current = None;
@@ -740,7 +892,7 @@ impl Feeder {
                     }
                 }
                 Some(Command::Stop) => {
-                    self.flush(&mut stream, &mut pending, &mut sent);
+                    self.flush(&mut stream, &mut pending, &mut sent, None);
                     current = None;
                     next = None;
                     next_request = None;
@@ -792,13 +944,13 @@ impl Feeder {
                                 if let Err(reason) = stream.finish(&mut pending) {
                                     tracing::warn!(%reason, "resampler flush failed");
                                 }
-                                self.lock().end(stream.next_frame());
+                                self.lock().end(stream.end_frame());
                             }
                         }
                     }
                     Err(reason) => {
                         self.fail(loaded.item, reason);
-                        self.lock().end(stream.next_frame());
+                        self.lock().end(stream.end_frame());
                         current = None;
                     }
                 }
@@ -847,6 +999,20 @@ impl Feeder {
         }
     }
 
+    /// Times the start for what a seek `reached`, which may be a little
+    /// off what was asked for, `aim` (heard when, and where).
+    fn aim(&self, aim: Option<(Instant, Duration)>, reached: Duration) {
+        let Some((at, asked)) = aim else { return };
+        let at = match reached.checked_sub(asked) {
+            Some(later) => at + later,
+            None => at.checked_sub(asked - reached).unwrap_or(at),
+        };
+        tracing::debug!(?asked, ?reached, "audio: start timed");
+        self.shared
+            .start_at
+            .store(instant_bits(at), Ordering::Relaxed);
+    }
+
     /// What `open` opened, with where it starts; a failure is reported.
     fn loaded(&self, open: &Opening, opened: Decoded) -> Option<(Loaded, Duration)> {
         opened
@@ -875,8 +1041,14 @@ impl Feeder {
     }
 
     /// Discards everything buffered and restarts the stream at the frame the
-    /// device plays next.
-    fn flush(&mut self, stream: &mut Stream, pending: &mut Vec<f32>, sent: &mut usize) {
+    /// device plays next, heard at `at` if given.
+    fn flush(
+        &mut self,
+        stream: &mut Stream,
+        pending: &mut Vec<f32>,
+        sent: &mut usize,
+        at: Option<Instant>,
+    ) {
         pending.clear();
         *sent = 0;
         self.shared.armed.store(false, Ordering::Relaxed);
@@ -890,8 +1062,13 @@ impl Feeder {
         if let Ok(chunk) = consumer.read_chunk(stale) {
             chunk.commit_all();
         }
+        self.shared
+            .start_at
+            .store(at.map_or(0, instant_bits), Ordering::Relaxed);
         self.lock().clear();
         stream.reset(self.shared.played.load(Ordering::Acquire));
+        let speed = stream.speed();
+        self.lock().pace(stream.next_frame(), speed);
     }
 }
 
@@ -978,9 +1155,10 @@ mod tests {
             channels: 2,
             events: tokio::sync::mpsc::unbounded_channel().0,
             plugins: Arc::default(),
+            drift: 1.0,
         };
         let started = Instant::now();
-        feeder.flush(&mut Stream::new(1000, 2), &mut Vec::new(), &mut 0);
+        feeder.flush(&mut Stream::new(1000, 2), &mut Vec::new(), &mut 0, None);
         assert!(started.elapsed() < Duration::from_millis(100), "no waiting");
         assert_eq!(consumer.lock().unwrap().slots(), 0, "stale audio gone");
     }

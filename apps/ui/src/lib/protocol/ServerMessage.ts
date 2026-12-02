@@ -15,4 +15,4 @@ engine_name: string,
  * Engine wall clock (Unix ms), so clients can convert
  * [`PlayerState::sampled_at_ms`] to their own clock.
  */
-now_ms: number, } | { "type": "response", id: number, error: string | null, } | { "type": "query_result", id: number, error: string | null, result: QueryResult | null, } | { "type": "event", event: Event, };
+now_ms: number, } | { "type": "response", id: number, error: string | null, } | { "type": "query_result", id: number, error: string | null, result: QueryResult | null, } | { "type": "event", event: Event, } | { "type": "clock", id: number, clock: number, host_us: number, };

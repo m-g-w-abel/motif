@@ -17,6 +17,7 @@ mod files;
 mod jam;
 mod lan;
 mod links;
+mod listen;
 mod live;
 mod mpd;
 mod pairing;
@@ -120,6 +121,7 @@ pub async fn bind(
     if let Some(library) = &library {
         tokio::spawn(downloads::run(library.clone(), pairing.clone()));
     }
+    tokio::spawn(listen::run(engine.clone(), pairing.clone()));
     let links = links::run(pairing, addr.port(), library, Some(tunnels));
     let app = app.into_make_service_with_connect_info::<SocketAddr>();
     Ok((addr, async move {
@@ -218,10 +220,13 @@ async fn upgrade(
     Query(params): Query<TokenParam>,
     State(state): State<AppState>,
 ) -> Response {
+    let key = dialler
+        .as_ref()
+        .map(|Extension(ConnectInfo(tunnel::Dialler(key)))| key.clone());
     let Some(who) = authorise(&state, peer, dialler, &headers, params.token.as_deref()) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    ws.on_upgrade(move |socket| session(socket, state, who, peer))
+    ws.on_upgrade(move |socket| session(socket, state, who, peer, key))
 }
 
 /// Who a request comes from: the device whose token it carries (in
@@ -435,6 +440,26 @@ async fn art(
 
 /// Answers a library query. Play queries set the engine's context and follow its source.
 async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, String> {
+    if let LibraryQuery::Heard = query {
+        let heard = state.engine.heard().await.map_err(|e| e.to_string())?;
+        // The wall clock, read with the heard moment, compares engines on one machine.
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_sub(
+                heard
+                    .as_ref()
+                    .map_or_else(Default::default, |h| h.at.elapsed()),
+            );
+        let heard = heard.map(|heard| protocol::Heard {
+            track: heard.entry.track,
+            position_us: heard.position.as_micros() as u64,
+            wall_us: wall.as_micros() as u64,
+            playing: heard.playing,
+            latency_us: heard.latency.as_micros() as u64,
+        });
+        return Ok(QueryResult::Heard { heard });
+    }
     let library = state.library.clone().ok_or("this engine has no library")?;
     if matches!(
         query,
@@ -515,7 +540,8 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::Lyrics { .. }
             | LibraryQuery::Playlists
             | LibraryQuery::PlaylistTracks { .. }
-            | LibraryQuery::Downloaded => None,
+            | LibraryQuery::Downloaded
+            | LibraryQuery::Heard => None,
             LibraryQuery::Play { .. }
             | LibraryQuery::PlayAlbum { .. }
             | LibraryQuery::PlayFolder { .. }
@@ -537,7 +563,8 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::SetDownloadFolder { .. }
             | LibraryQuery::SetDownloadAuto { .. } => Some(Scope::Library),
         },
-        ClientMessage::Subscribe { .. } => None,
+        ClientMessage::Subscribe { .. } | ClientMessage::Clock { .. } => None,
+        ClientMessage::Listen { .. } => None,
         ClientMessage::SetIntegrations { .. } => Some(Scope::Settings),
         ClientMessage::Pairing { .. } | ClientMessage::Jam { .. } => Some(Scope::Pairing),
     }
@@ -581,7 +608,9 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
                 | LibraryQuery::Waveform { .. }
                 | LibraryQuery::Lyrics { .. }
         ),
-        ClientMessage::Subscribe { .. } => true,
+        ClientMessage::Subscribe { .. }
+        | ClientMessage::Clock { .. }
+        | ClientMessage::Listen { .. } => true,
         ClientMessage::SetIntegrations { .. } | ClientMessage::Pairing { .. } => false,
     }
 }
@@ -614,8 +643,15 @@ fn origin_allowed(origin: Option<&str>) -> bool {
         )
 }
 
-/// One connected client: forwards state changes out and commands in.
-async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr) {
+/// One connected client: forwards state changes out and commands in. `key`
+/// is the engine that tunnelled it, if any.
+async fn session(
+    socket: WebSocket,
+    state: AppState,
+    who: Who,
+    peer: SocketAddr,
+    key: Option<String>,
+) {
     let engine = state.engine.clone();
     let address = if tunnel::tunnelled(peer) {
         "internet".to_owned()
@@ -724,6 +760,8 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
     let mut bands: Option<tokio::task::JoinHandle<()>> = None;
     // Told to close: a guest hears why.
     let mut told = false;
+    // Tells a guest listening along what plays (listen.rs).
+    let mut listening: Option<tokio::task::JoinHandle<()>> = None;
     loop {
         let msg = tokio::select! {
             msg = stream.next() => msg,
@@ -752,7 +790,9 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
                 | ClientMessage::Subscribe { id, .. }
                 | ClientMessage::SetIntegrations { id, .. }
                 | ClientMessage::Pairing { id, .. }
-                | ClientMessage::Jam { id, .. } => ServerMessage::Response { id, error },
+                | ClientMessage::Jam { id, .. }
+                | ClientMessage::Clock { id, .. }
+                | ClientMessage::Listen { id, .. } => ServerMessage::Response { id, error },
             };
             if out_tx.send(reply).await.is_err() {
                 break;
@@ -829,6 +869,43 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
                 id,
                 error: state.pairing.command_as(&who, pairing).err(),
             },
+            Ok(ClientMessage::Clock { id, clock }) => ServerMessage::Clock {
+                id,
+                clock,
+                host_us: listen::clock_us(std::time::Instant::now()),
+            },
+            Ok(ClientMessage::Listen { id, listen: on }) => {
+                if let Some(task) = listening.take() {
+                    task.abort();
+                    state.pairing.jam_unlisten(connection);
+                }
+                let allowed = match who {
+                    _ if cfg!(target_os = "android") => {
+                        Err("phones don't host listen-along".into())
+                    }
+                    Who::Guest(_) => Ok(()),
+                    _ => Err("only jam guests listen along".to_string()),
+                };
+                let error = match on {
+                    false => None,
+                    true => allowed
+                        .and_then(|()| {
+                            let relayed =
+                                key.as_ref().is_some_and(|k| state.pairing.jam_relayed(k));
+                            state
+                                .pairing
+                                .jam_listen(connection, key.as_deref(), relayed)
+                        })
+                        .map(|()| {
+                            let (engine, library) = (engine.clone(), state.library.clone());
+                            let pairing = state.pairing.clone();
+                            let tell = listen::tell(engine, library, pairing, out_tx.clone());
+                            listening = Some(tokio::spawn(tell));
+                        })
+                        .err(),
+                };
+                ServerMessage::Response { id, error }
+            }
             Err(err) => {
                 tracing::debug!(%err, "malformed client message");
                 ServerMessage::Response {
@@ -842,6 +919,10 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
         }
     }
 
+    if let Some(task) = listening {
+        task.abort();
+        state.pairing.jam_unlisten(connection);
+    }
     match who {
         Who::Guest(guest) => {
             state.pairing.jam_disconnected(guest, connection);
@@ -1947,6 +2028,61 @@ mod tests {
             }
         });
         assert!(stopped.await.is_ok(), "the endpoint kept running");
+    }
+
+    /// Listen-along (#333): a guest asks the host's clock and, playing
+    /// along, hears what plays; only guests may.
+    #[tokio::test]
+    async fn jam_guests_ask_the_clock_and_hear_what_plays() {
+        let pairing = Pairing::in_memory();
+        let addr = lan_server(pairing.clone()).await;
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let body = format!(r#"{{"secret":"{}","name":"Ann"}}"#, jam_secret(&pairing));
+        let response = http(addr, "POST", "/jam", &body).await;
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        let joined: protocol::JamJoined = serde_json::from_str(body).unwrap();
+        let url = format!("ws://{addr}/ws?token={}", joined.token);
+        let (mut ws, _) = connect_async(&url).await.unwrap();
+
+        let before = listen::clock_us(std::time::Instant::now());
+        ws.send(WsMessage::Text(r#"{"id":2,"clock":1234}"#.into()))
+            .await
+            .unwrap();
+        let host_us = loop {
+            if let ServerMessage::Clock { id, clock, host_us } = next_message(&mut ws).await {
+                assert_eq!((id, clock), (2, 1234), "the ping's own time comes back");
+                break host_us;
+            }
+        };
+        let after = listen::clock_us(std::time::Instant::now());
+        assert!(
+            (before..=after).contains(&host_us),
+            "{before} {host_us} {after}"
+        );
+
+        assert_eq!(
+            reply_error(&mut ws, r#"{"id":1,"listen":true}"#).await,
+            None
+        );
+        loop {
+            if let ServerMessage::Event {
+                event: Event::Listen { now },
+            } = next_message(&mut ws).await
+            {
+                assert_eq!(now, None, "nothing plays");
+                break;
+            }
+        }
+        assert_eq!(
+            reply_error(&mut ws, r#"{"id":1,"listen":false}"#).await,
+            None
+        );
+
+        let device = token(&pairing, protocol::Preset::ControlPlayback).await;
+        let local = format!("ws://{addr}/ws?token={device}");
+        let (mut device, _) = connect_async(&local).await.unwrap();
+        let refused = reply_error(&mut device, r#"{"id":1,"listen":true}"#).await;
+        assert!(refused.is_some_and(|e| e.contains("only jam guests")));
     }
 
     /// Whether `conn` gets closed soon (a wrong secret, the session ended).

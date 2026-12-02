@@ -1217,6 +1217,43 @@ relay URLs (#336, #337); a wasm-friendly client side for `crates/net`
 WebKit's missing `outputLatency` and pre-skip (#335); and a decision on
 internet jams past ~3 guests at Opus 256 (#336).
 
+### Listen-along engine (#333, 2026-12-02)
+
+How it works: the guest's engine joins the jam over iroh (`motif/jam/1`)
+and uses the host's `/ws` like any guest. It pings the host's monotonic
+clock (best 5 of the last 40, a burst of 40 then 5 every 2 s), and the
+host sends the entry and position it hears and when, on every change and
+every second (`server/src/listen.rs`). The song comes over `motif/files/1`,
+which lets listening guests in: originals on the LAN, Opus 256 direct,
+Opus 128 through the relay, where a sixth listener is refused unless the
+host has its own relay. The engine (`engine/src/follow.rs`) starts audio at
+an exact moment: the device callback holds silence until then, or skips
+what is late, timed from cpal's playback timestamp. It then steers with
+rubato's `Async` sinc speed (PI, at most ±0.5 %) and hard-seeks past
+200 ms. Three things mattered: decoders land up to 85 ms off the position
+asked for, so the start is timed for where they really land; the host
+tells a new position only once its own audio plays it (300 ms after a
+change); and the engine actor's `now` is taken before it waits, so
+steering takes a fresh one.
+
+`node scripts/listen.mjs` (two muted headless engines, B's audio made
+0.2 % fast with `MOTIF_TEST_DRIFT`; each reports what it hears and when on
+the shared wall clock; debug build, PipeWire, both on this desktop, so
+equal output latencies cancel), four runs:
+
+| Phase | Worst \|B − A\| | Mean |
+|---|---|---|
+| Steady 15 s, 0.2 % drift (learning it) | 3.3–15.2 ms | −0.7 to −1.2 ms |
+| After a seek (in step 0.2–0.5 s later) | 0.03–0.17 ms | ~0 |
+| After a skip | 0.04–5.7 ms | ~0 to −2.1 ms |
+| After pause and resume | 0.03–10.8 ms | ~0 to −3.4 ms |
+| Into the next song (A gapless, B starts it) | 0.04–7.0 ms | ~0 to −5.1 ms |
+
+With 1 % drift (past the ±0.5 % allowed) B falls ~50 ms behind and the
+run fails, so the check catches drift. Not measured: two devices into one
+microphone (the tests stay muted), the Opus and relay paths, and
+Android's AAudio latency.
+
 ## Phase 1 plan: desktop player
 
 *Done 2026-10-26: all eight milestones below. CUE sheets and tracker, game

@@ -10,4 +10,4 @@ import type { PairingCommand } from "./PairingCommand";
  * library, or a change of subscription. `id` is echoed back in the matching
  * [`ServerMessage::Response`] or [`ServerMessage::QueryResult`].
  */
-export type ClientMessage = { id: number, command: Command, } | { id: number, query: LibraryQuery, } | { id: number, bands: boolean, } | { id: number, changes: IntegrationChanges, } | { id: number, pairing: PairingCommand, } | { id: number, jam: JamCommand, };
+export type ClientMessage = { id: number, command: Command, } | { id: number, query: LibraryQuery, } | { id: number, bands: boolean, } | { id: number, changes: IntegrationChanges, } | { id: number, pairing: PairingCommand, } | { id: number, jam: JamCommand, } | { id: number, clock: number, } | { id: number, listen: boolean, };

@@ -472,6 +472,9 @@ impl Library {
                     "lyrics queries go through lyrics() and save_lyrics()".into(),
                 ));
             }
+            LibraryQuery::Heard => {
+                return Err(Error::Other("the engine answers what is heard".into()));
+            }
             LibraryQuery::AddRoot { path } => {
                 let path =
                     fs::canonicalize(&path).map_err(|e| Error::Other(format!("{path}: {e}")))?;
