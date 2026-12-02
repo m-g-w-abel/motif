@@ -628,7 +628,9 @@ impl Pairing {
             .map(|c| c.expires_at_ms)
             .filter(|&at| at > engine::wall_clock_ms());
         let wanted = inner.saved.lan
-            && (expires.is_some() || !inner.pending.is_empty() || !inner.saved.devices.is_empty());
+            && (expires.is_some() || !inner.pending.is_empty() || !inner.saved.devices.is_empty())
+            // A jam opens it for the session, whatever the switch says.
+            || inner.jam.is_some();
         (wanted, expires)
     }
 
@@ -1093,7 +1095,6 @@ impl Pairing {
             }
             PairingCommand::StartJam => {
                 inner.jam.get_or_insert_with(crate::jam::Session::new);
-                inner.saved.lan = true;
             }
             PairingCommand::EndJam => {
                 if let Some(session) = inner.jam.take() {

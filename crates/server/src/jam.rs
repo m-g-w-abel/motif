@@ -307,7 +307,7 @@ mod tests {
         assert!(!pairing.jam_admits("k"));
         pairing.command(PairingCommand::StartJam).unwrap();
         let state = pairing.subscribe().borrow().clone();
-        assert!(state.lan.allowed, "starting opens the LAN");
+        assert!(pairing.lan_wanted().0, "a jam opens the LAN");
         let ticket = state.jam.session.unwrap().ticket;
         assert_eq!(ticket.engine_key, pairing.engine_key());
         assert_eq!(ticket.secret.len(), PROOF_LEN);
@@ -349,6 +349,32 @@ mod tests {
         let notified = close.notified();
         tokio::pin!(notified);
         assert!(notified.enable(), "the connection wasn't told to close");
+    }
+
+    /// The LAN is open for the session only: the saved switch stays.
+    #[test]
+    fn a_jam_opens_the_lan_while_it_lasts() {
+        let dir = std::env::temp_dir().join(format!("motif-jam-lan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pairing = Pairing::open(&dir).unwrap();
+        assert!(!pairing.lan_wanted().0);
+        pairing.command(PairingCommand::StartJam).unwrap();
+        assert!(pairing.lan_wanted().0);
+        assert!(
+            !pairing.subscribe().borrow().lan.allowed,
+            "the switch is untouched"
+        );
+        assert!(
+            !Pairing::open(&dir)
+                .unwrap()
+                .subscribe()
+                .borrow()
+                .lan
+                .allowed
+        );
+        pairing.command(PairingCommand::EndJam).unwrap();
+        assert!(!pairing.lan_wanted().0, "ending closes it again");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

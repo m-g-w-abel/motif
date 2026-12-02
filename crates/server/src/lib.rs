@@ -516,7 +516,9 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
     }
 }
 
-/// What a jam guest may send: reads, and adding to the queue.
+/// What a jam guest may send: searching and browsing the library, and
+/// adding to the queue. Anything not listed is refused, new queries too:
+/// not the host's folders, listening history or downloads.
 fn guest_may(message: &ClientMessage) -> bool {
     match message {
         ClientMessage::Command { command, .. } => {
@@ -525,7 +527,23 @@ fn guest_may(message: &ClientMessage) -> bool {
                 Command::Enqueue { .. } | Command::EnqueueNext { .. }
             )
         }
-        message => required_scope(message).is_none(),
+        ClientMessage::Query { query, .. } => matches!(
+            query,
+            LibraryQuery::Status
+                | LibraryQuery::Tracks { .. }
+                | LibraryQuery::Groups { .. }
+                | LibraryQuery::Albums { .. }
+                | LibraryQuery::Artists { .. }
+                | LibraryQuery::AlbumTracks { .. }
+                | LibraryQuery::AlbumPosition { .. }
+                | LibraryQuery::Lookup { .. }
+                | LibraryQuery::Playlists
+                | LibraryQuery::PlaylistTracks { .. }
+                | LibraryQuery::Waveform { .. }
+                | LibraryQuery::Lyrics { .. }
+        ),
+        ClientMessage::Subscribe { .. } => true,
+        ClientMessage::SetIntegrations { .. } | ClientMessage::Pairing { .. } => false,
     }
 }
 
@@ -1620,6 +1638,9 @@ mod tests {
             r#"{"id":1,"command":{"type":"clear_queue"}}"#,
             r#"{"id":1,"pairing":{"type":"end_jam"}}"#,
             r#"{"id":1,"query":{"type":"rescan"}}"#,
+            // Not the host's folders or listening history.
+            r#"{"id":1,"query":{"type":"folders","search":null,"offset":0,"limit":10}}"#,
+            r#"{"id":1,"query":{"type":"recently_played","offset":0,"limit":10}}"#,
         ] {
             let error = reply_error(&mut ws, json).await.expect(json);
             assert!(error.starts_with("not allowed"), "{json}: {error}");

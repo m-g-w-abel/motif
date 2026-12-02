@@ -1279,7 +1279,8 @@ pub enum PairingCommand {
         token: Option<String>,
     },
     /// Opens a jam session ([`PairingState::jam`]) with a new ticket; safe
-    /// to repeat (keeps the one open). Turns the LAN on, as pairing does.
+    /// to repeat (keeps the one open). The LAN is open while it lasts,
+    /// whatever [`LanState::allowed`] says.
     StartJam,
     /// Ends it: every guest is dropped and the ticket stops working.
     EndJam,
