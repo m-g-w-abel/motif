@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getApp } from '../../context';
   import { formatTime } from '../../format';
+  import { jamMark } from '../../jam';
   import { gesture, mapped, slide } from '../../gestures';
   import { BAR_ART_SIZE } from '../../library.svelte';
   import Heart from '../Heart.svelte';
@@ -22,6 +23,7 @@
   const { engine, library, position, sheet, settings, settingsView, views } = getApp();
   const playing = $derived(engine.current?.track);
   const marks = $derived(library.details(playing));
+  const jam = $derived(engine.pairing?.jam.session);
   let sliding = $state<HTMLElement>();
   const duration = $derived(engine.current?.track.duration_ms ?? 0);
 
@@ -112,6 +114,12 @@
       </span>
     </button>
 
+    {#if jam}
+      <button class="jam" title="{jamMark(jam)}: open the session" aria-label={jamMark(jam)} onclick={() => (views.jam = true)}>
+        <Icon name="jam" size={16} /><span class="full">{jamMark(jam)}</span><span class="short">{jam.guests.length}</span>
+      </button>
+    {/if}
+
     <div class="end" data-enter="fade">
       <span class="time">
         {formatTime(position.ms)}<span class="total">{' / '}{duration ? formatTime(duration) : '-:--'}</span>
@@ -155,6 +163,27 @@
 </section>
 
 <style>
+  .jam .short {
+    display: none;
+  }
+
+  .jam {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    height: 24px;
+    padding: 0 var(--space-2);
+    border: 0;
+    border-radius: 999px;
+    background: var(--hover);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
   .bar {
     position: relative;
     flex: none;
@@ -299,6 +328,14 @@
     .transport,
     .end {
       display: none;
+    }
+
+    .jam .full {
+      display: none;
+    }
+
+    .jam .short {
+      display: inline;
     }
 
     .mobile-controls {

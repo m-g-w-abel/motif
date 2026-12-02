@@ -101,6 +101,9 @@
       </span>
     {/if}
     <span class="actions">
+      <button class="icon-button" class:active={!!engine.pairing?.jam.session} aria-label="Jam" title="Jam" onclick={() => (views.jam = true)}>
+        <Icon name="jam" size={16} />
+      </button>
       <button class="icon-button" aria-label="Changelog" title="Changelog" onclick={() => (views.changelog = true)}>
         <Icon name="list" size={16} />
       </button>
