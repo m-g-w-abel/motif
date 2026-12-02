@@ -65,8 +65,16 @@ pub(crate) async fn run(
         };
         let gate = pairing.clone();
         let linked: net::Admit = Arc::new(move |key, alpn| {
+            // The host this engine plays along with, dialled (listen.rs).
+            if matches!(alpn, Alpn::Jam | Alpn::Files) && gate.along_with(key) {
+                return true;
+            }
             if alpn == Alpn::Jam {
                 return gate.jam_admits(key);
+            }
+            // Jam guests playing along fetch the songs (listen.rs).
+            if alpn == Alpn::Files && gate.jam_listening(key) {
+                return true;
             }
             let linked = gate.is_linked(key);
             if !linked {
@@ -175,7 +183,9 @@ async fn keep_links(
             accepted = net.accept() => {
                 let Some((alpn, conn)) = accepted else { return };
                 let serves = matches!(alpn, Alpn::Sync | Alpn::Catalog | Alpn::Files | Alpn::Art);
-                if serves && !pairing.syncs_here(&net::key(&conn)) {
+                let key = net::key(&conn);
+                let listens = alpn == Alpn::Files && pairing.jam_listening(&key);
+                if serves && !listens && !pairing.syncs_here(&key) {
                     net::sync_off(&conn);
                     continue;
                 }
@@ -205,9 +215,10 @@ async fn keep_links(
                     }
                     (Alpn::Files, Some(library)) => {
                         let gate = pairing.clone();
-                        let linked: net::Linked = Arc::new(move |key| gate.syncs_here(key));
+                        let may: files::May =
+                            Arc::new(move |key, id| gate.syncs_here(key) || gate.jam_may_fetch(key, id));
                         let transfers = pairing.store().transfers();
-                        tasks.spawn(files::serve(library.clone(), conn, linked, None, transfers));
+                        tasks.spawn(files::serve(library.clone(), conn, may, None, transfers));
                     }
                     (Alpn::Jam, _) => match tunnels {
                         Some(tunnels) => {

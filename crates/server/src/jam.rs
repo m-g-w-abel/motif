@@ -401,6 +401,13 @@ impl Session {
         }
     }
 
+    /// Whether the guest with `key` reaches this engine through the relay.
+    pub(crate) fn relayed(&self, key: &str) -> bool {
+        self.conns
+            .iter()
+            .any(|c| net::key(c) == key && net::reach(c) == protocol::Reach::Relayed)
+    }
+
     pub(crate) fn dialled(&mut self, conn: &Connection) {
         self.conns.retain(|c| c.close_reason().is_none());
         self.conns.push(conn.clone());

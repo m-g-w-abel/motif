@@ -2,6 +2,7 @@
 import type { IntegrationSettings } from "./IntegrationSettings";
 import type { JamRules } from "./JamRules";
 import type { LibraryStatus } from "./LibraryStatus";
+import type { ListenNow } from "./ListenNow";
 import type { PairingState } from "./PairingState";
 import type { PlayerState } from "./PlayerState";
 import type { QueueItem } from "./QueueItem";
@@ -19,4 +20,4 @@ guests: Array<string>,
 /**
  * The jam's rules; `pending` holds this guest's own adds only.
  */
-rules: JamRules, };
+rules: JamRules, } | { "type": "listen", now: ListenNow | null, };
