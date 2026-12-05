@@ -1484,6 +1484,11 @@ pub struct JamJoin {
     /// [`JamTicket::secret`].
     pub secret: String,
     pub name: String,
+    /// The token this guest joined with before (rejoining after a dropped
+    /// connection): the same place again while it is still in the jam.
+    #[serde(default)]
+    #[ts(optional)]
+    pub token: Option<String>,
 }
 
 /// Answer to [`JamJoin`]; refusals are a 403 with the reason as text.

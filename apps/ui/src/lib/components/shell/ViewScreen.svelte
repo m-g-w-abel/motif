@@ -121,6 +121,8 @@
         return;
       }
       void engine.library?.revision;
+      // Asked again as the connection opens: one sent while it was down (a guest changing networks) left the page empty.
+      if (engine.status !== 'open') return;
       engine
         .query({ type: 'album_tracks', albums: [view.key], sort: [], filter: library.scope() })
         .then((r) => r.type === 'tracks' && (rows = r.tracks.map((details) => ({ track: details.track, details }))))

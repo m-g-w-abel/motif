@@ -71,7 +71,8 @@
   $effect(() => {
     const a = album;
     const t = untrack(() => track);
-    if (!a || !t) return;
+    // Listed again as the connection opens, if it was down.
+    if (!a || !t || engine.status !== 'open') return;
     let current = true;
     const tracks: Promise<LibraryTrack[]> = t.album
       ? engine.query({ type: 'album_tracks', albums: [a], sort: [], filter: NO_FILTER }).then((r) => (r.type === 'tracks' ? r.tracks : []))

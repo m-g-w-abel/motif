@@ -40,3 +40,28 @@ describe('holding the shown list', () => {
     expect(hold(client.tracks('x', []), a)).toBe(la); // a still holds the first list
   });
 });
+
+describe('a list cut off by a dropped connection', () => {
+  it('loads again once the connection is back, with the library unchanged', async () => {
+    let up = true;
+    const flaky = {
+      status: 'open',
+      library: { revision: 1, ratings: 0 },
+      query: async (q: { type: string }): Promise<QueryResult> => {
+        if (!up) throw new Error('connection closed');
+        return q.type === 'groups'
+          ? { type: 'groups', groups: [] }
+          : ({ type: 'tracks', total: 1, offset: 0, tracks: [{ track: { source: 'local', id: '/a' } }] } as unknown as QueryResult);
+      },
+    };
+    const list = new LibraryClient(flaky as unknown as EngineClient).tracks(null, []);
+    up = false; // the first page goes out as the network switches
+    list.sync();
+    await settle();
+    expect(list.loaded).toBe(false);
+    up = true;
+    list.sync(); // the view's effect, rerun as the connection opens again
+    await settle();
+    expect(list.loaded).toBe(true);
+  });
+});

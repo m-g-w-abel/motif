@@ -2080,6 +2080,7 @@ mod tests {
         let join = protocol::JamJoin {
             secret,
             name: "Ann".into(),
+            token: None,
         };
         let joined = pairing.jam_join(&join, Some(&guest.key())).unwrap();
         pairing

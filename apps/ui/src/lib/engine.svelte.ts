@@ -36,6 +36,8 @@ const MAX_BACKOFF_MS = 5000;
 const CONNECT_TIMEOUT_MS = 4000;
 /** The tunnel may first have to find a way through, over a relay. */
 const TUNNEL_TIMEOUT_MS = 15_000;
+/** How long a jam guest waits for any answer before taking its connection as dead. */
+const STALL_MS = 10_000;
 /** How often the tunnel's route is checked: it changes when a relayed one gets through directly. */
 const VIA_POLL_MS = 5000;
 
@@ -124,8 +126,8 @@ class Engines {
    * Joins the jam in `ticket` as `name`: on each of the host's LAN addresses in turn, then in the app over
    * iroh through this app's engine; a browser joins its page's host. Resolves to the reason it failed, if it did.
    */
-  async join(ticket: JamTicket, name: string): Promise<string | null> {
-    const body = { secret: ticket.secret, name };
+  async join(ticket: JamTicket, name: string, token: string | null = null): Promise<string | null> {
+    const body = { secret: ticket.secret, name, token };
     let way: { address: string; tunnel: boolean };
     try {
       way = await reach(ticket);
@@ -152,30 +154,17 @@ class Engines {
   }
 
   /**
-   * Joins the jam again for a new token: the host lets a guest go with its last connection (a reload, a
-   * dropped network). Resolves to why it can't: the host is out of reach, or it refused (the jam ended,
-   * or it blocked this device).
+   * Joins the jam again, finding the way anew: the host lets a guest go with its last connection (a reload,
+   * a dropped network), and keeps its place for a retry while it is still in. Resolves to why it can't: the
+   * host is out of reach, or it refused (the jam ended, or it blocked this device).
    */
   async rejoin(): Promise<'kicked' | 'ended' | 'unreachable' | null> {
     const guest = this.guest;
     if (!guest) return 'ended';
-    const why = await this.join(guest.ticket, guest.name);
+    const why = await this.join(guest.ticket, guest.name, guest.token);
     if (!why) return null;
     if (why.startsWith("can't reach")) return 'unreachable';
     return why.includes('blocked') ? 'kicked' : 'ended';
-  }
-
-  /** Finds the way to the host again, keeping the token; resolves like {@link rejoin}. */
-  async refind(): Promise<'unreachable' | 'ended' | null> {
-    const guest = this.guest;
-    if (!guest) return 'ended';
-    try {
-      const way = await reach(guest.ticket);
-      if (this.guest) this.#setGuest({ ...this.guest, ...way });
-      return null;
-    } catch {
-      return 'unreachable';
-    }
   }
 
   /** Leaves the jam: its connection closes as the app starts over on the engine in control before. */
@@ -347,8 +336,6 @@ export class EngineClient {
   #backoff = 250;
   /** Connection attempts so far, to try each of the engine's addresses in turn. */
   #attempts = 0;
-  /** A guest's next attempt joins anew: its last one, with its token, didn't get through. */
-  #rejoinNext = true;
   #closed = false;
   /** Visualisers listening for spectrum bands; the engine sends them only while there are any. */
   #bands = new Set<(bands: number[]) => void>();
@@ -400,6 +387,7 @@ export class EngineClient {
     const id = this.#nextId++;
     const message: ClientMessage = { id, command };
     socket.send(JSON.stringify(message));
+    this.#awaiting();
     return new Promise((resolve, reject) => this.#pending.set(id, { resolve, reject }));
   }
 
@@ -413,6 +401,7 @@ export class EngineClient {
     const id = this.#nextId++;
     const message: ClientMessage = { id, changes };
     socket.send(JSON.stringify(message));
+    this.#awaiting();
     new Promise<void>((resolve, reject) => this.#pending.set(id, { resolve, reject })).catch((e: Error) => (this.error = e.message));
   }
 
@@ -466,6 +455,7 @@ export class EngineClient {
     }
     const id = this.#nextId++;
     socket.send(JSON.stringify(build(id)));
+    this.#awaiting();
     return new Promise<void>((resolve, reject) => this.#pending.set(id, { resolve, reject })).then(
       () => true,
       (e: Error) => {
@@ -487,6 +477,7 @@ export class EngineClient {
     const id = this.#nextId++;
     const message: ClientMessage = { id, query };
     socket.send(JSON.stringify(message));
+    this.#awaiting();
     return new Promise((resolve, reject) => this.#queries.set(id, { resolve, reject }));
   }
 
@@ -588,10 +579,9 @@ export class EngineClient {
   async #connect() {
     // Stays `closed` while reconnecting, so a lost engine reads as lost.
     if (this.guest && this.#attempts > 0) {
-      // A dropped guest finds the way again and tries its token; the host may have let it go with its last
-      // connection, and once the token is refused it joins anew.
-      // shortcut: a new token makes a new guest on the host, so songs added before no longer count as this guest's own; keep the guest's place on the host if that matters.
-      const why = this.#rejoinNext ? await engines.rejoin() : await engines.refind();
+      // A dropped guest joins again, in its own place while the host still has it.
+      // shortcut: the host lets a guest go with its last connection, so after a real drop the new token is a new guest and songs added before no longer count as its own; keep a guest's place for a while on the host if that matters.
+      const why = await engines.rejoin();
       if (this.#closed) return;
       if (why === 'unreachable') return this.#retry();
       if (why) {
@@ -600,7 +590,6 @@ export class EngineClient {
         return;
       }
     }
-    this.#rejoinNext = true;
     let socket: WebSocket;
     const guest = engines.guest;
     // A guest goes the way its join found; a lost one joins again first, which finds the way anew.
@@ -637,6 +626,8 @@ export class EngineClient {
     socket.onmessage = (e) => this.#handle(JSON.parse(e.data) as ServerMessage);
     socket.onclose = (e) => {
       clearTimeout(timeout);
+      clearTimeout(this.#stall);
+      this.#stall = undefined;
       stopFollowing();
       this.via = null;
       this.status = 'closed';
@@ -651,8 +642,6 @@ export class EngineClient {
         engines.letGo();
         return;
       }
-      // A guest that got through tries its token again before joining anew.
-      if (opened) this.#rejoinNext = false;
       // A refused WebSocket says nothing about why: ask over HTTP whether it was the token (a guest joins again).
       if (!opened && !this.guest) void this.#checkPaired();
       else this.#retry();
@@ -679,7 +668,37 @@ export class EngineClient {
     this.#backoff = Math.min(this.#backoff * 2, MAX_BACKOFF_MS);
   }
 
+  /** Pending while a guest waits for an answer: fires if nothing at all comes back in time. */
+  #stall: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * A guest sent something that wants an answer: if nothing at all arrives for {@link STALL_MS}, its socket is
+   * taken as dead and dropped, which redials. After a switch from Wi-Fi to mobile data the old socket can
+   * stay open, unanswered, until TCP gives up minutes later: it looked connected, and lists stayed empty.
+   */
+  #awaiting() {
+    if (!this.guest || this.#stall) return;
+    const socket = this.#socket;
+    this.#stall = setTimeout(() => {
+      this.#stall = undefined;
+      if (socket !== this.#socket || socket?.readyState !== WebSocket.OPEN) return;
+      console.warn('no answer from the host: redialling');
+      // Its close event may itself take minutes: handled now, and the late one ignored.
+      const closed = socket.onclose;
+      socket.onclose = null;
+      socket.onmessage = null;
+      socket.close();
+      closed?.call(socket, new CloseEvent('close', { code: 1006 }));
+    }, STALL_MS);
+  }
+
   #handle(message: ServerMessage) {
+    // Anything arriving shows the connection works; still waiting, the watch starts over.
+    if (this.#stall) {
+      clearTimeout(this.#stall);
+      this.#stall = undefined;
+      if (this.#pending.size || this.#queries.size) this.#awaiting();
+    }
     switch (message.type) {
       case 'hello':
         // shortcut: ignores network latency (ms on a LAN), measure round trips when listen-along needs tighter sync (phase 7).

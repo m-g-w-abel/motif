@@ -132,7 +132,12 @@ abstract class PagedList<T> {
           this.#version++;
           this.#land(page, rows);
         })
-        .catch((e: Error) => console.warn('library page', e.message))
+        .catch((e: Error) => {
+          console.warn('library page', e.message);
+          // Cut off (the connection dropped as a guest changed networks): the next sync, as the connection
+          // opens again, loads it anew. Otherwise an empty list asks for no rows and stays empty.
+          this.#revision = -1;
+        })
         .finally(() => this.#loading.delete(page));
     });
   }

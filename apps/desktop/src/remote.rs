@@ -282,13 +282,15 @@ pub fn leave_jam(own: tauri::State<'_, OwnEngine>, jam: tauri::State<'_, JamProx
 }
 
 /// Joins the jam at `address` (on the LAN, or the [`jam_tunnel`] proxy)
-/// as `name`; refusals are the host's reason. Here, not in the page: the
+/// as `name`, in the place of `token` if that guest is still in (a
+/// rejoin); refusals are the host's reason. Here, not in the page: the
 /// host's server sends no CORS headers.
 #[tauri::command]
 pub async fn join_jam(
     address: String,
     secret: String,
     name: String,
+    token: Option<String>,
 ) -> Result<protocol::JamJoined, String> {
     // The other crates build reqwest without a TLS provider; it panics without one even for http.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -299,7 +301,11 @@ pub async fn join_jam(
         .map_err(|e| e.to_string())?;
     let response = client
         .post(format!("http://{address}/jam"))
-        .json(&protocol::JamJoin { secret, name })
+        .json(&protocol::JamJoin {
+            secret,
+            name,
+            token,
+        })
         .send()
         .await
         .map_err(|e| format!("can't reach the host: {e}"))?;

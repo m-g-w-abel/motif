@@ -318,6 +318,15 @@ impl Session {
         if key.is_some_and(|k| blocked(known, k)) {
             return Err("the host blocked this device");
         }
+        // Rejoining with its token while still in: its own place again (a retry).
+        if let Some(token) = &join.token
+            && let Some(guest) = self.guests.iter().find(|g| &g.token == token)
+        {
+            return Ok(JamJoined {
+                token: guest.token.clone(),
+                guest: guest.id,
+            });
+        }
         // The same app joining again (a retry) takes its own place, on
         // the connection it came on.
         if let Some(at) = self
@@ -897,6 +906,7 @@ mod tests {
             let join = JamJoin {
                 secret: s.secret.clone(),
                 name: name.into(),
+                token: None,
             };
             s.join(k, &join, None).unwrap().guest
         };
@@ -940,6 +950,7 @@ mod tests {
         let join = JamJoin {
             secret: secret.into(),
             name: name.into(),
+            token: None,
         };
         pairing.jam_join(&join, key)
     }
@@ -992,6 +1003,38 @@ mod tests {
         pairing.command(PairingCommand::StartJam).unwrap();
         assert_ne!(secret(&pairing), ticket.secret);
         assert!(join(&pairing, &ticket.secret, "Ann", None).is_err());
+    }
+
+    /// A guest rejoining with its token (its connection dropped as it
+    /// changed networks) takes its own place again while it is still in,
+    /// so retries leave no extra guests and its songs stay its own.
+    #[test]
+    fn a_guest_rejoining_with_its_token_keeps_its_place() {
+        let pairing = started();
+        let secret = secret(&pairing);
+        let first = join(&pairing, &secret, "Ann", None).unwrap();
+        let again = |token: &str| {
+            let join = JamJoin {
+                secret: secret.clone(),
+                name: "Ann".into(),
+                token: Some(token.into()),
+            };
+            pairing.jam_join(&join, None)
+        };
+        assert_eq!(again(&first.token).unwrap(), first);
+        assert_eq!(again(&first.token).unwrap(), first, "a retry");
+        assert_eq!(jam(&pairing).session.unwrap().guests.len(), 1);
+        // A token no longer in the jam joins anew.
+        let other = again("gone").unwrap();
+        assert_ne!(other.guest, first.guest);
+        assert_eq!(jam(&pairing).session.unwrap().guests.len(), 2);
+        // Still only with the secret.
+        let join = JamJoin {
+            secret: "guess".into(),
+            name: "Ann".into(),
+            token: Some(first.token.clone()),
+        };
+        assert!(pairing.jam_join(&join, None).is_err());
     }
 
     /// The notify fired: a permit is waiting.
