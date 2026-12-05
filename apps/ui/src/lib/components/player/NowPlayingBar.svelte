@@ -116,7 +116,7 @@
 
     {#if jam}
       <button class="jam" title="{jamMark(jam)}: open the session" aria-label={jamMark(jam)} onclick={() => (views.jam = true)}>
-        <Icon name="jam" size={16} /><span class="full">{jamMark(jam)}</span><span class="short">{jam.guests.length}</span>
+        <Icon name="jam" size={16} /><span class="full">{jamMark(jam)}</span><span class="short">{jam.guests.length}</span>{#if jam.rules.pending.length}<span class="waiting" aria-hidden="true"></span>{/if}
       </button>
     {:else if engine.jamView}
       {@const mark = `Jam · ${engine.jamView.host}`}
@@ -168,8 +168,17 @@
 </section>
 
 <style>
-  .jam .short {
+  .jam .short,
+  .jam .waiting {
     display: none;
+  }
+
+  /* Songs wait for the host to allow them, in its queue. */
+  .waiting {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--danger);
   }
 
   .jam {
@@ -341,6 +350,10 @@
 
     .jam .short {
       display: inline;
+    }
+
+    .jam .waiting {
+      display: block;
     }
 
     .mobile-controls {

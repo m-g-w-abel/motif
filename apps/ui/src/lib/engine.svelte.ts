@@ -55,8 +55,37 @@ export interface JamGuest {
   id: number;
   /** The name it joined under, to join again under. */
   name: string;
+  /** The way to the host that answered first: a LAN address, or this app's iroh proxy (`tunnel`). */
+  address: string;
+  tunnel: boolean;
   /** What the host engine is called, once it says. */
   host: string | null;
+}
+
+/** How long a LAN address of a jam's host may take to answer; on the LAN it answers in milliseconds. */
+const LAN_PROBE_MS = 2500;
+/** iroh may first have to find a way through, over a relay. */
+const TUNNEL_PROBE_MS = 20_000;
+
+/**
+ * The way to a jam's host that answers first, all tried at once: each of its LAN addresses, and in the app
+ * the iroh proxy through this app's engine. Rejects when none answers. Any HTTP answer will do (`GET /jam`).
+ */
+async function reach(ticket: JamTicket): Promise<{ address: string; tunnel: boolean }> {
+  // No CORS needed: an opaque answer still says the host is there.
+  const probe = (address: string, ms: number) => fetch(`http://${address}/jam`, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(ms) });
+  const ways = ticket.lan.map(async (address) => (await probe(address, LAN_PROBE_MS), { address, tunnel: false }));
+  if (canTunnel()) {
+    ways.push(
+      (async () => {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const address = await invoke<string>('jam_tunnel', { ticket });
+        await probe(address, TUNNEL_PROBE_MS);
+        return { address, tunnel: true };
+      })(),
+    );
+  }
+  return Promise.any(ways);
 }
 
 /** The id the jam's connection goes under while it is in control. */
@@ -97,38 +126,29 @@ class Engines {
    */
   async join(ticket: JamTicket, name: string): Promise<string | null> {
     const body = { secret: ticket.secret, name };
-    if (!canTunnel()) {
-      // The host's own page, or the dev server's proxy: the host sends no CORS headers for other pages.
-      try {
+    let way: { address: string; tunnel: boolean };
+    try {
+      way = await reach(ticket);
+    } catch {
+      return "can't reach the host";
+    }
+    try {
+      let joined: JamJoined;
+      if (canTunnel()) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        joined = await invoke<JamJoined>('join_jam', { address: way.address, ...body });
+      } else {
+        // The host's own page, or the dev server's proxy: the host sends no CORS headers for other pages.
         const response = await fetch('/jam', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         if (!response.ok) return (await response.text()) || response.statusText;
-        const joined = (await response.json()) as JamJoined;
-        this.#joined(ticket, name, joined);
-        return null;
-      } catch (e) {
-        return `can't reach the host: ${e}`;
+        joined = (await response.json()) as JamJoined;
       }
+      const host = this.guest?.ticket.secret === ticket.secret ? this.guest.host : null;
+      this.#setGuest({ ticket, token: joined.token, id: joined.guest, name, host, ...way });
+      return null;
+    } catch (e) {
+      return String(e).startsWith("can't reach") ? String(e) : `can't reach the host: ${e}`;
     }
-    const { invoke } = await import('@tauri-apps/api/core');
-    let reason = "can't reach the host";
-    for (let i = 0; i <= ticket.lan.length; i++) {
-      try {
-        const address = i < ticket.lan.length ? ticket.lan[i] : await invoke<string>('jam_tunnel', { ticket });
-        const joined = await invoke<JamJoined>('join_jam', { address, ...body });
-        this.#joined(ticket, name, joined);
-        return null;
-      } catch (e) {
-        reason = String(e);
-        // Only "can't reach" moves on to the next way there.
-        if (!reason.startsWith("can't reach")) break;
-      }
-    }
-    return reason;
-  }
-
-  #joined(ticket: JamTicket, name: string, joined: JamJoined) {
-    const host = this.guest?.ticket.secret === ticket.secret ? this.guest.host : null;
-    this.#setGuest({ ticket, token: joined.token, id: joined.guest, name, host });
   }
 
   /**
@@ -143,6 +163,19 @@ class Engines {
     if (!why) return null;
     if (why.startsWith("can't reach")) return 'unreachable';
     return why.includes('blocked') ? 'kicked' : 'ended';
+  }
+
+  /** Finds the way to the host again, keeping the token; resolves like {@link rejoin}. */
+  async refind(): Promise<'unreachable' | 'ended' | null> {
+    const guest = this.guest;
+    if (!guest) return 'ended';
+    try {
+      const way = await reach(guest.ticket);
+      if (this.guest) this.#setGuest({ ...this.guest, ...way });
+      return null;
+    } catch {
+      return 'unreachable';
+    }
   }
 
   /** Leaves the jam: its connection closes as the app starts over on the engine in control before. */
@@ -314,12 +347,43 @@ export class EngineClient {
   #backoff = 250;
   /** Connection attempts so far, to try each of the engine's addresses in turn. */
   #attempts = 0;
+  /** A guest's next attempt joins anew: its last one, with its token, didn't get through. */
+  #rejoinNext = true;
   #closed = false;
   /** Visualisers listening for spectrum bands; the engine sends them only while there are any. */
   #bands = new Set<(bands: number[]) => void>();
 
   constructor() {
     void this.#connect();
+    if (this.guest) this.#followNetwork();
+  }
+
+  /** Undoes {@link #followNetwork}. */
+  #unfollowNetwork = () => {};
+
+  /**
+   * A guest redials as soon as the device changes networks (Wi-Fi to mobile data): its socket may sit on
+   * the old one until TCP gives up, and its way to the host (LAN or iroh) may have changed.
+   */
+  #followNetwork() {
+    const redial = () => {
+      this.#backoff = 250;
+      if (this.#socket?.readyState === WebSocket.OPEN || this.#socket?.readyState === WebSocket.CONNECTING) this.#socket.close();
+    };
+    // It also says when only the speed estimate changes: a switch is a new `type` (wifi, cellular).
+    const connection = (navigator as { connection?: EventTarget & { type?: string } }).connection;
+    let type = connection?.type;
+    const changed = () => {
+      if (connection?.type === type) return;
+      type = connection?.type;
+      redial();
+    };
+    window.addEventListener('online', redial);
+    connection?.addEventListener('change', changed);
+    this.#unfollowNetwork = () => {
+      window.removeEventListener('online', redial);
+      connection?.removeEventListener('change', changed);
+    };
   }
 
   /** Sends a command; resolves once the engine accepts it. */
@@ -490,6 +554,7 @@ export class EngineClient {
 
   close() {
     this.#closed = true;
+    this.#unfollowNetwork();
     this.#socket?.close();
   }
 
@@ -499,7 +564,7 @@ export class EngineClient {
     if (route.kind === 'lan') return `ws://${route.address}/ws`;
     const { invoke } = await import('@tauri-apps/api/core');
     const guest = engines.guest;
-    if (guest) return `ws://${await invoke<string>('jam_tunnel', { ticket: guest.ticket })}/ws`;
+    if (guest) return `ws://${guest.address}/ws`;
     return `ws://${await invoke<string>('tunnel', { key: engines.current.id })}/ws`;
   }
 
@@ -523,8 +588,10 @@ export class EngineClient {
   async #connect() {
     // Stays `closed` while reconnecting, so a lost engine reads as lost.
     if (this.guest && this.#attempts > 0) {
+      // A dropped guest finds the way again and tries its token; the host may have let it go with its last
+      // connection, and once the token is refused it joins anew.
       // shortcut: a new token makes a new guest on the host, so songs added before no longer count as this guest's own; keep the guest's place on the host if that matters.
-      const why = await engines.rejoin();
+      const why = this.#rejoinNext ? await engines.rejoin() : await engines.refind();
       if (this.#closed) return;
       if (why === 'unreachable') return this.#retry();
       if (why) {
@@ -533,8 +600,12 @@ export class EngineClient {
         return;
       }
     }
+    this.#rejoinNext = true;
     let socket: WebSocket;
-    const route = routeAt(engines.current, this.#attempts++, canTunnel());
+    const guest = engines.guest;
+    // A guest goes the way its join found; a lost one joins again first, which finds the way anew.
+    const route: Route = guest ? (guest.tunnel ? { kind: 'tunnel' } : { kind: 'lan', address: guest.address }) : routeAt(engines.current, this.#attempts, canTunnel());
+    this.#attempts++;
     try {
       const url = await this.#url(route);
       this.httpBase = url.replace(/^ws/, 'http').replace(/\/ws$/, '');
@@ -580,8 +651,10 @@ export class EngineClient {
         engines.letGo();
         return;
       }
-      // A refused WebSocket says nothing about why: ask over HTTP whether it was the token.
-      if (!opened) void this.#checkPaired();
+      // A guest that got through tries its token again before joining anew.
+      if (opened) this.#rejoinNext = false;
+      // A refused WebSocket says nothing about why: ask over HTTP whether it was the token (a guest joins again).
+      if (!opened && !this.guest) void this.#checkPaired();
       else this.#retry();
     };
   }

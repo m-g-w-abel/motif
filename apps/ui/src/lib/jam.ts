@@ -52,8 +52,12 @@ export function votesNeeded(options: JamOptions, guests: number): number {
   return options.skip_votes ?? Math.ceil((guests + 1) / 2);
 }
 
-/** The words for the player bar's mark. */
-export const jamMark = (session: JamSession) => `Jam · ${session.guests.length} ${session.guests.length === 1 ? 'guest' : 'guests'}`;
+/** The words for the player bar's mark, with the adds waiting for the host (they show in its queue). */
+export function jamMark(session: JamSession): string {
+  const n = session.guests.length;
+  const waiting = session.rules.pending.length;
+  return `Jam · ${n} ${n === 1 ? 'guest' : 'guests'}${waiting ? ` · ${waiting} to allow` : ''}`;
+}
 
 /** `?dev-jam`: this state with a made-up session (`empty`: no guests yet), to look at the host's UI without guests. */
 export function devJam(state: PairingState, empty = false): PairingState {

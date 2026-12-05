@@ -120,7 +120,7 @@
         </div>
       {/if}
     {:else}
-      <p class="hero-album">Double-click a track in the library to start.</p>
+      <p class="hero-album">{engine.guest ? 'Add songs to the jam from Search or the library.' : 'Double-click a track in the library to start.'}</p>
     {/if}
   {:else if !track}
     <p class="empty">{none}{#if !playing}<br />Select a track in the list to see its details.{/if}</p>

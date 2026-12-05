@@ -158,12 +158,17 @@ fn app(live: live::Live, config: Config) -> Router {
         }
         None => route,
     };
+    // Without a UI to answer it (a dev build), a jam link opened in a browser says what it is.
+    let jam_route = match &config.ui {
+        Some(_) => page(post(join_jam)),
+        None => post(join_jam).get(|| async { JAM_LINK_TEXT }),
+    };
     let router = Router::new()
         .route("/ws", get(upgrade))
         .route("/art/{key}", get(art))
         .route("/images", get(images))
         .route("/pair", page(post(pair)))
-        .route("/jam", page(post(join_jam)))
+        .route("/jam", jam_route)
         .with_state(AppState {
             engine: live.engine().clone(),
             live,
@@ -184,6 +189,10 @@ fn app(live: live::Live, config: Config) -> Router {
         None => router,
     }
 }
+
+/// What `GET /jam` answers where this engine serves no UI.
+const JAM_LINK_TEXT: &str = "This is a link to join a jam in Motif. Open it in the Motif app: \
+Jam, then Join a jam, and paste the whole link (with the part after #).\n";
 
 /// A file of a built-in UI ([`Ui::Assets`]).
 async fn asset(lookup: AssetLookup, uri: Uri) -> Response {
@@ -1309,6 +1318,16 @@ mod tests {
         // A jam's QR too: the ticket is in the fragment, which never comes.
         assert_eq!(http_status(addr, "/jam").await, 200);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An engine that serves no UI (a dev build) still answers a jam link
+    /// opened in a browser: with how to open it in the app, not a 404.
+    #[tokio::test]
+    async fn a_jam_link_says_how_to_open_it_without_a_ui() {
+        let addr = lan_server(Pairing::in_memory()).await;
+        let response = http(addr, "GET", "/jam", "").await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("Motif app"), "{response}");
     }
 
     #[tokio::test]

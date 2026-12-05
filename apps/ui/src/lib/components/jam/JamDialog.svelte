@@ -10,7 +10,6 @@
   import { surface } from '../../motion/surface';
   import type { JamOptions } from '../../protocol/JamOptions';
   import CopyButton from '../CopyButton.svelte';
-  import JamRequest from './JamRequest.svelte';
 
   /**
    * The host's jam: start one, the ticket as QR and link, options, guests, and End. Or joining one as a
@@ -105,7 +104,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" transition:surface={{ enter: 'fade' }} onclick={(e) => e.target === e.currentTarget && onClose()}>
-  <div transition:surface={{ enter: 'grow' }} class="sheet" role="dialog" aria-label="Jam" tabindex="-1" use:focus>
+  <div transition:surface={{ enter: views.phone ? 'fade' : 'grow' }} class="sheet" role="dialog" aria-label="Jam" tabindex="-1" use:focus>
     <h2>Jam</h2>
     {#if engine.guest}
       {#if engine.gone || engine.unpaired}
@@ -171,9 +170,6 @@
         <button class="button primary" onclick={() => engine.pair({ type: 'start_jam' })}>Start a jam</button>
       </div>
     {:else}
-      {#each session.rules.pending as request (request.id)}
-        <JamRequest {request} />
-      {/each}
       <p class="hint">Scan this with a guest's camera, or send them the link.</p>
       <!-- Dark on light whatever the theme: scanners expect it. -->
       <div class="qr">{@html qr}</div>
@@ -363,7 +359,7 @@
     gap: var(--space-3);
   }
 
-  label {
+  form label {
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
@@ -415,7 +411,23 @@
     gap: var(--space-2);
   }
 
+  /* Phones: a modal in the middle of the screen, as a centred menu is (ContextMenu, the album ⋯ menu). */
   @media (max-width: 700px) {
+    .backdrop {
+      display: block;
+      background: rgb(0 0 0 / 0.4);
+    }
+
+    .sheet {
+      position: fixed;
+      inset: 0 16px;
+      width: auto;
+      height: fit-content;
+      max-height: calc(100% - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+      margin: auto 0;
+      overflow-x: hidden;
+    }
+
     .row {
       min-height: 44px;
     }

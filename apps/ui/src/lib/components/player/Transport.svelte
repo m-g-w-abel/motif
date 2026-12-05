@@ -19,13 +19,16 @@
 
 <!-- Hidden on devices that may only look (View only). -->
 {#if controls || (options?.vote_skip && !compact)}
-<div class="transport" style:--size="{size}px">
+<div class="transport" class:guest={engine.guest} style:--size="{size}px">
   {#if !controls}
     <button class="icon-button vote" aria-label="Vote to skip{votes ? ` (${votes} votes)` : ''}" title="Vote to skip" disabled={current == null} onclick={() => current != null && engine.jam({ type: 'vote_skip', item_id: current })}>
       <Icon name="next" {size} />{#if votes}<span class="votes">{votes}</span>{/if}
     </button>
   {:else}
-  {#if !compact && !engine.guest}
+  {#if !compact && engine.guest}
+    <!-- A guest has no Previous: its place stays, so Play sits where it always does. -->
+    <span class="icon-button placeholder" aria-hidden="true"></span>
+  {:else if !compact}
     <button class="icon-button" aria-label="Previous" onclick={() => engine.run({ type: 'previous' })}>
       <Icon name="previous" {size} />
     </button>
@@ -57,9 +60,13 @@
     gap: 2px;
   }
 
-  /* Alone in a row of controls a guest can't use (the phone sheet's): centred. */
-  .transport:has(.vote) {
+  /* A guest has no shuffle or repeat beside it (the phone sheet's row spreads them to the edges): centred. */
+  .transport.guest {
     margin-inline: auto;
+  }
+
+  .placeholder {
+    visibility: hidden;
   }
 
   .vote {

@@ -2,15 +2,22 @@
   import { guessName } from '../../deviceName';
   import { openInAppLink } from '../../discover';
   import { saveToken } from '../../engine.svelte';
+  import { jamLink } from '../../jam';
+  import type { JamTicket } from '../../protocol/JamTicket';
   import type { Paired } from '../../protocol/Paired';
+  import CopyButton from '../CopyButton.svelte';
   import type { PairRequest } from '../../protocol/PairRequest';
 
   /**
    * The new device's side of pairing: opened from the host's QR code
    * (`/pair?code=…&id=<engine key>`), or shown when the engine refuses this
-   * device (`unpaired`: never paired, or removed by the host).
+   * device (`unpaired`: never paired, or removed by the host). Opened from a
+   * jam's link (`jam`) in a browser, it says to open the link in Motif instead.
    */
-  let { unpaired = false }: { unpaired?: boolean } = $props();
+  let { unpaired = false, jam }: { unpaired?: boolean; jam?: JamTicket } = $props();
+  const link = $derived(jam ? jamLink(jam, location.origin) : '');
+  // The app takes the ticket in the query: an intent link uses the fragment.
+  const jamInApp = $derived(jam && /Android/.test(navigator.userAgent) ? openInAppLink(link.replace('#t=', '?t=')) : null);
 
   const params = new URLSearchParams(location.search);
   /** The engine the code came from; the answer must come from the same one. */
@@ -51,8 +58,12 @@
 
 <main class="pair">
   <div class="card">
-    <h1>{unpaired ? 'Not paired' : 'Pair with Motif'}</h1>
-    {#if waiting}
+    <h1>{jam ? 'Join a jam' : unpaired ? 'Not paired' : 'Pair with Motif'}</h1>
+    {#if jam}
+      <p class="hint">This link joins a jam in the Motif app. On a computer, open Motif, then Jam → Join a jam, and paste the link.</p>
+      {#if jamInApp}<a class="button primary open" href={jamInApp}>Open in Motif</a>{/if}
+      <div class="link"><span class="selectable">{link}</span><CopyButton text={link} /></div>
+    {:else if waiting}
       <p>Waiting for approval…</p>
       <p class="hint">Allow <strong>{name}</strong> on the computer running Motif.</p>
       <button class="button" onclick={() => waiting?.abort()}>Cancel</button>
@@ -86,6 +97,8 @@
     box-sizing: border-box;
     min-height: 100dvh;
     display: grid;
+    /* A long jam link mustn't widen the column past the screen. */
+    grid-template-columns: minmax(0, 1fr);
     place-items: center;
     padding: var(--space-4);
     background: var(--bg);
@@ -101,6 +114,22 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--surface);
+  }
+
+  .link {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+    font-size: 12px;
+  }
+
+  .link span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   h1 {

@@ -53,7 +53,6 @@
   import PairPage from './lib/components/pairing/PairPage.svelte';
   import PendingRequest from './lib/components/pairing/PendingRequest.svelte';
   import JamDialog from './lib/components/jam/JamDialog.svelte';
-  import JamRequest from './lib/components/jam/JamRequest.svelte';
   import { devJam, parseJamLink } from './lib/jam';
 
   const engine = new EngineClient();
@@ -479,7 +478,8 @@
 <svelte:window onkeydown={onShortcut} ondragenter={onDragEnter} ondragleave={onDragLeave} ondragover={onDragOver} ondrop={onDrop} />
 
 {#if engine.unpaired && !remote}
-  <PairPage unpaired />
+  <!-- A jam's link in a browser the page's host doesn't know: open it in Motif instead. -->
+  <PairPage unpaired jam={jamTicket ?? undefined} />
 {:else}
 <div class="shell">
   <Nav />
@@ -555,11 +555,6 @@
   {#if !settingsView.pairing}
     {#each engine.pairing?.pending ?? [] as request (request.id)}
       <div class="toast"><PendingRequest {request} /></div>
-    {/each}
-  {/if}
-  {#if !views.jam}
-    {#each engine.pairing?.jam.session?.rules.pending ?? [] as request (request.id)}
-      <div class="toast"><JamRequest {request} /></div>
     {/each}
   {/if}
   {#each toasts.items as toast (toast.id)}

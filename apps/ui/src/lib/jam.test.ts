@@ -58,8 +58,14 @@ describe('votesNeeded', () => {
 describe('jamMark', () => {
   it('counts guests', () => {
     const g = { id: 1, name: 'a', key: null };
-    const session = (n: number) => ({ guests: Array(n).fill(g) }) as JamSession;
+    const session = (n: number, waiting = 0) => ({ guests: Array(n).fill(g), rules: { pending: Array(waiting).fill({}) } }) as JamSession;
     expect(jamMark(session(1))).toBe('Jam · 1 guest');
     expect(jamMark(session(2))).toBe('Jam · 2 guests');
+  });
+
+  it('says how many adds wait for the host', () => {
+    const g = { id: 1, name: 'a', key: null };
+    const session = { guests: [g], rules: { pending: [{}, {}] } } as JamSession;
+    expect(jamMark(session)).toBe('Jam · 1 guest · 2 to allow');
   });
 });

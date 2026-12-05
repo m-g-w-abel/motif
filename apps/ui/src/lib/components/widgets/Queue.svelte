@@ -29,8 +29,8 @@
   const queue = $derived(engine.queue);
   // Who added each entry during a jam; the host's own entries have no name.
   const added = $derived(addedBy(engine.jamRules?.added));
-  // A guest's own adds waiting for the host.
-  const waiting = $derived(engine.jamView?.rules.pending ?? []);
+  // Guests' adds waiting for the host's approval: all of them for the host, a guest's own for that guest.
+  const waiting = $derived(engine.jamRules?.pending ?? []);
   const context = $derived(engine.player?.context ?? null);
   // shortcut: a context longer than the engine's window (200) only shows what the window holds; ask for more when someone needs it.
   const upcoming = $derived.by(() => {
@@ -183,17 +183,6 @@
           <h2>{context?.label ?? engine.current.track.album ?? 'Now playing'}</h2>
           <div class="row">{@render entry(engine.current, false)}</div>
         {/if}
-        {#if waiting.length}
-          <div class="heading"><h3>Waiting for the host</h3></div>
-          <ul class="waiting" aria-label="Your songs waiting for the host">
-            {#each waiting as add (add.id)}
-              <li>
-                <span class="name">{add.tracks.map(trackTitle).join(', ')}</span>
-                <button class="link" onclick={() => engine.jam({ type: 'withdraw', pending: add.id })}>Withdraw</button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
         {#if queue.length}
           <div class="heading">
             <h3>Next in queue</h3>
@@ -202,6 +191,24 @@
           <ReorderList items={queue} label="Queue" key={(item) => String(item.id)} onmove={move} locked={!engine.can('queue')}>
             {#snippet row(item)}{@render entry(item, true)}{/snippet}
           </ReorderList>
+        {/if}
+        {#if waiting.length}
+          <!-- Placed round-robin once allowed; until then after the queue, where the host decides on them. -->
+          <div class="heading"><h3>{engine.guest ? 'Waiting for the host' : 'Waiting for you to allow'}</h3></div>
+          <ul class="waiting" aria-label={engine.guest ? 'Your songs waiting for the host' : 'Songs guests want to add'}>
+            {#each waiting as add (add.id)}
+              <li>
+                <span class="name" title={add.tracks.map(trackTitle).join(', ')}>{add.tracks.map(trackTitle).join(', ')}</span>
+                {#if engine.guest}
+                  <button class="link" onclick={() => engine.jam({ type: 'withdraw', pending: add.id })}>Withdraw</button>
+                {:else}
+                  <span class="by" title="Added by {add.name}">{add.name}</span>
+                  <button class="button primary small" onclick={() => engine.jam({ type: 'approve', pending: add.id })}>Allow</button>
+                  <button class="button small" onclick={() => engine.jam({ type: 'deny', pending: add.id })}>Deny</button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
         {/if}
         {#if fromContext.length}
           <!-- In the phone sheet the album's tracks follow the playing one under its heading. -->
@@ -378,8 +385,15 @@
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    min-height: 32px;
+    min-height: 36px;
     color: var(--text-muted);
+  }
+
+  .waiting .small {
+    flex: none;
+    height: 26px;
+    padding: 0 var(--space-2);
+    font-size: 0.85em;
   }
 
   .waiting .name {
