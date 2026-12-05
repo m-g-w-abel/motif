@@ -374,10 +374,25 @@ async fn art(
     let Ok(slot) = state.art_slots.clone().acquire_owned().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    // A linked engine's cover is fetched while this request holds its slot.
-    if let Err(err) = state.remote.cover(&state.pairing, &library, &key).await {
-        tracing::debug!(key, %err, "can't fetch cover");
-    }
+    // A linked engine's copy of an album held here too: this engine's cover,
+    // with no need to ask its owner (which may not answer).
+    let stand_in = {
+        let (library, key) = (library.clone(), key.clone());
+        tokio::task::spawn_blocking(move || library.stand_in_art(&key))
+            .await
+            .ok()
+            .flatten()
+    };
+    let key = match stand_in {
+        Some(local) => local,
+        None => {
+            // A linked engine's cover is fetched while this request holds its slot.
+            if let Err(err) = state.remote.cover(&state.pairing, &library, &key).await {
+                tracing::debug!(key, %err, "can't fetch cover");
+            }
+            key
+        }
+    };
     // The resize holds the slot: a client that gives up (a card scrolled past)
     // can't cancel it, and freeing the slot early let a fast fling start dozens
     // at once, starving a phone's UI of CPU (#278).

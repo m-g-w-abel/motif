@@ -320,6 +320,9 @@ export class LibraryClient {
       if (this.#wanted.size) queueMicrotask(() => this.#lookup());
     }
     const known = this.#details.get(track.id);
+    // Asked again once connected (read here, so callers rerun then): a reconnecting guest's new song
+    // looked up while the connection was down stayed without its cover until the library changed.
+    if (known === undefined && (this.engine.status !== 'open' || !this.engine.library)) return null;
     if (known === undefined && !this.#wanted.has(track.id)) {
       this.#wanted.add(track.id);
       // Batch everything asked for in one render into one lookup.
@@ -352,17 +355,16 @@ export class LibraryClient {
     const paths = [...this.#wanted];
     this.#wanted.clear();
     if (!paths.length) return;
-    if (this.engine.status !== 'open' || !this.engine.library) {
-      for (const path of paths) this.#details.set(path, null);
-      return;
-    }
+    // Not connected after all: nothing is known, and they are asked for again once it is.
+    if (this.engine.status !== 'open' || !this.engine.library) return;
     this.engine
       .query({ type: 'lookup', paths })
       .then((result) => {
         const found = new Map(result.type === 'tracks' ? result.tracks.map((t) => [t.track.id, t]) : []);
         for (const path of paths) this.#details.set(path, found.get(path) ?? null);
       })
-      .catch(() => paths.forEach((path) => this.#details.get(path) === undefined && this.#details.set(path, null)));
+      // Cut off (the connection dropped): asked for again on the next render.
+      .catch(() => {});
   }
 
   /**
