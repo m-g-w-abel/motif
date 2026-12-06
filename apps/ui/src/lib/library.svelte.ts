@@ -200,9 +200,13 @@ export class LibraryTracks extends PagedList<LibraryTrack> {
   }
 
   protected refresh() {
-    this.engine.query({ type: 'groups', search: this.search, sort: this.sort, filter: this.filter }).then((result: QueryResult) => {
-      if (result.type === 'groups') this.groups = result.groups;
-    });
+    this.engine
+      .query({ type: 'groups', search: this.search, sort: this.sort, filter: this.filter })
+      .then((result: QueryResult) => {
+        if (result.type === 'groups') this.groups = result.groups;
+      })
+      // Cut off with the first page (a dropped connection), which makes the next sync refetch both.
+      .catch((e: Error) => console.warn('library groups', e.message));
   }
 }
 

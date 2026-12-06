@@ -21,14 +21,16 @@ describe('holding the shown list', () => {
     let sort = $state<never[]>([]);
     const next = $derived(client.tracks(null, sort));
     const list = $derived(hold(next, shown));
-    const first = list;
+    // Read when called, as a component's template does: the list it holds now.
+    const shownNow = () => list;
+    const first = shownNow();
     first.sync();
     await settle();
     sort = title;
-    expect(list).toBe(first); // held while the new order loads
+    expect(shownNow()).toBe(first); // held while the new order loads
     await settle();
-    expect(list).not.toBe(first);
-    expect(list.loaded).toBe(true);
+    expect(shownNow()).not.toBe(first);
+    expect(shownNow().loaded).toBe(true);
   });
 
   it('keeps separate callers apart', () => {
