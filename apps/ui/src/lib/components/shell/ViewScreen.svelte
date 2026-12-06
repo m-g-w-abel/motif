@@ -125,15 +125,20 @@
       if (engine.status !== 'open') return;
       engine
         .query({ type: 'album_tracks', albums: [view.key], sort: [], filter: library.scope() })
-        .then((r) => r.type === 'tracks' && (rows = r.tracks.map((details) => ({ track: details.track, details }))))
-        .catch(() => {})
-        .finally(() => (arrived = true));
+        .then((r) => {
+          if (r.type === 'tracks') rows = r.tracks.map((details) => ({ track: details.track, details }));
+          arrived = true;
+        })
+        // Cut off (a dropped connection): still loading, and asked again as it opens.
+        .catch(() => {});
     } else if (view.kind === 'playlist' && playlists.revision) {
       playlists
         .entries(view.id)
-        .then((entries) => (rows = entries.map((e) => ({ track: e.track.track, details: e.track, item: e.item }))))
-        .catch(() => {})
-        .finally(() => (arrived = true));
+        .then((entries) => {
+          rows = entries.map((e) => ({ track: e.track.track, details: e.track, item: e.item }));
+          arrived = true;
+        })
+        .catch(() => {});
     }
   });
   const shown = $derived(rows.filter((r) => matches(r.track, area.browse.search)));
@@ -163,7 +168,7 @@
   const FAVOURITES: TrackFilter = { ...NO_FILTER, favourite: true };
   const shownList: Shown<LibraryTracks> = {};
   const songs = $derived.by(() => {
-    if (page) return fixedData(engine, title, shown, playRows, area.browse.search ? 'No songs match.' : 'No songs here yet.');
+    if (page) return fixedData(engine, title, shown, playRows, area.browse.search ? 'No songs match.' : 'No songs here yet.', isDemo || arrived);
     if (view.kind === 'played') return playedData(engine, library.recentPlays);
     const rules = view.kind === 'added' ? ADDED : viewSort(area);
     return trackListData(engine, library, 'library', area.browse.search || null, rules, shownList, view.kind === 'favourites' ? FAVOURITES : NO_FILTER);

@@ -316,7 +316,12 @@
         </li>
       {/each}
     </ul>
-    {#if count === 0}
+    {#if count === 0 && data.loaded === false}
+      <!-- Not "no songs": they haven't come yet (a guest reconnecting says so above). -->
+      <div class="empty" role="status">
+        <p>Loading…</p>
+      </div>
+    {:else if count === 0}
       <div class="empty">
         <p>{data.empty.message}</p>
         {#if data.empty.hint}<p class="hint">{data.empty.hint}</p>{/if}

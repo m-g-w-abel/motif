@@ -40,6 +40,8 @@ const TUNNEL_TIMEOUT_MS = 15_000;
 const STALL_MS = 10_000;
 /** How long a ping may take after the network changed; the host answers one in milliseconds. */
 const PROBE_MS = 1000;
+/** How long a jam guest waits for an answer before saying it's reconnecting. */
+const QUIET_MS = 1000;
 
 /** Guest connections checking theirs when the network changes (`lost`: the one in use went away). */
 const networkListeners = new Set<(lost: boolean) => void>();
@@ -334,6 +336,11 @@ export class EngineClient {
   gone = $state<'kicked' | 'ended' | null>(null);
   /** This connection is a guest in a jam, not a device in control. */
   readonly guest = !!engines.guest;
+  /**
+   * A guest's connection answers: false once something it sent has gone a second without anything at all
+   * coming back (a network change, a dead socket), until something does. Open isn't enough to be back.
+   */
+  answering = $state(true);
   /** Where the engine serves HTTP (artwork), e.g. `http://127.0.0.1:7700`. */
   httpBase = $state('');
   /** Engine clock minus ours, so snapshot times (`sampled_at_ms`) can be read on our clock. */
@@ -674,6 +681,8 @@ export class EngineClient {
       clearTimeout(timeout);
       clearTimeout(this.#stall);
       this.#stall = undefined;
+      clearTimeout(this.#quiet);
+      this.#quiet = undefined;
       stopFollowing();
       this.via = null;
       this.status = 'closed';
@@ -729,7 +738,12 @@ export class EngineClient {
    * stay open, unanswered, until TCP gives up minutes later: it looked connected, and lists stayed empty.
    */
   #awaiting() {
-    if (!this.guest || this.#stall) return;
+    if (!this.guest) return;
+    this.#quiet ??= setTimeout(() => {
+      this.#quiet = undefined;
+      this.answering = false;
+    }, QUIET_MS);
+    if (this.#stall) return;
     const socket = this.#socket;
     this.#stall = setTimeout(() => {
       this.#stall = undefined;
@@ -737,13 +751,23 @@ export class EngineClient {
     }, STALL_MS);
   }
 
+  /** Pending while a guest waits for an answer: marks it not answering if nothing comes in {@link QUIET_MS}. */
+  #quiet: ReturnType<typeof setTimeout> | undefined;
+
   #handle(message: ServerMessage) {
-    // Anything arriving shows the connection works; still waiting, the watch starts over.
-    if (this.#stall) {
-      clearTimeout(this.#stall);
-      this.#stall = undefined;
-      if (this.#pending.size || this.#queries.size) this.#awaiting();
-    }
+    // Anything arriving shows the connection works; the watch starts over for what is still waiting.
+    clearTimeout(this.#quiet);
+    this.#quiet = undefined;
+    clearTimeout(this.#stall);
+    this.#stall = undefined;
+    this.answering = true;
+    this.#dispatch(message);
+    // After the message is handled: an answer leaves its request's place, which mustn't count as waiting
+    // (it did, so every answer re-armed the watch, which then dropped a working connection).
+    if (this.#pending.size || this.#queries.size) this.#awaiting();
+  }
+
+  #dispatch(message: ServerMessage) {
     switch (message.type) {
       case 'hello':
         // shortcut: ignores network latency (ms on a LAN), measure round trips when listen-along needs tighter sync (phase 7).

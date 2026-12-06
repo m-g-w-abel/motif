@@ -496,9 +496,10 @@
 
   <div class="body">
     {#if engine.guest}
-      {#if lost && !engine.gone && !engine.unpaired}
-        <div class="error notice" role="alert">
-          <span>Can't reach {engines.current.name}. Trying again…</span>
+      <!-- From a second without the host on: no connection, or one that stopped answering (a dead network). -->
+      {#if (lost || !engine.answering) && !engine.gone && !engine.unpaired}
+        <div class="error notice" role="status">
+          <span>Reconnecting to {engines.current.name}…</span>
           <button class="button" onclick={() => engines.leave()}>Leave jam</button>
         </div>
       {/if}
@@ -640,13 +641,14 @@
     flex: 1;
   }
 
-  /* Over the music area, not above it: it comes and goes without moving the page. */
+  /* Over the music area, not above it: it comes and goes without moving the page. Over the desktop's
+     expanded player too. */
   .notice {
     position: absolute;
     top: 0;
     left: 0;
     right: 0;
-    z-index: 5;
+    z-index: 31;
   }
 
   .drop-overlay {
@@ -709,6 +711,14 @@
     /* On phones the expanded player covers everything, tab bar included. */
     .body {
       position: static;
+    }
+
+    /* Placed in the screen, then (the body isn't): below the status bar, and over the full-screen sheet. */
+    .notice {
+      top: env(safe-area-inset-top);
+      left: env(safe-area-inset-left);
+      right: env(safe-area-inset-right);
+      z-index: 46;
     }
 
     /* Above the bottom bar (player, progress, view buttons). */
