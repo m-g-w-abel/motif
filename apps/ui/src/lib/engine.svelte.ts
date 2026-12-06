@@ -38,6 +38,20 @@ const CONNECT_TIMEOUT_MS = 4000;
 const TUNNEL_TIMEOUT_MS = 15_000;
 /** How long a jam guest waits for any answer before taking its connection as dead. */
 const STALL_MS = 10_000;
+/** How long a ping may take after the network changed; the host answers one in milliseconds. */
+const PROBE_MS = 1000;
+
+/** Guest connections checking theirs when the network changes (`lost`: the one in use went away). */
+const networkListeners = new Set<(lost: boolean) => void>();
+
+/**
+ * The Android app says when the phone's default network changes (Wi-Fi to mobile data and back): iroh is
+ * told (Android doesn't tell native code), and guests check their connection.
+ */
+(globalThis as { motifNetworkChanged?: (lost?: boolean) => void }).motifNetworkChanged = (lost = false) => {
+  if (canTunnel()) void import('@tauri-apps/api/core').then(({ invoke }) => invoke('network_changed')).catch(() => {});
+  for (const listener of networkListeners) listener(lost);
+};
 /** How often the tunnel's route is checked: it changes when a relayed one gets through directly. */
 const VIA_POLL_MS = 5000;
 
@@ -353,24 +367,55 @@ export class EngineClient {
    * the old one until TCP gives up, and its way to the host (LAN or iroh) may have changed.
    */
   #followNetwork() {
-    const redial = () => {
-      this.#backoff = 250;
-      if (this.#socket?.readyState === WebSocket.OPEN || this.#socket?.readyState === WebSocket.CONNECTING) this.#socket.close();
-    };
-    // It also says when only the speed estimate changes: a switch is a new `type` (wifi, cellular).
-    const connection = (navigator as { connection?: EventTarget & { type?: string } }).connection;
-    let type = connection?.type;
-    const changed = () => {
-      if (connection?.type === type) return;
-      type = connection?.type;
-      redial();
-    };
-    window.addEventListener('online', redial);
+    // The browser's own signals: `online`, and a change of connection (it also says when only the speed
+    // estimate changes, so a check costs a ping and drops nothing that still answers). The Android app
+    // also says when the phone's default network changes (`motifNetworkChanged`, MainActivity.kt).
+    const changed = () => this.#checkLink(false);
+    const connection = (navigator as { connection?: EventTarget }).connection;
+    window.addEventListener('online', changed);
     connection?.addEventListener('change', changed);
+    const told = (lost: boolean) => this.#checkLink(lost);
+    networkListeners.add(told);
     this.#unfollowNetwork = () => {
-      window.removeEventListener('online', redial);
+      window.removeEventListener('online', changed);
       connection?.removeEventListener('change', changed);
+      networkListeners.delete(told);
     };
+  }
+
+  /**
+   * The network may have changed: a socket that doesn't answer a ping within {@link PROBE_MS} is dropped and
+   * redialled, and a redial that was waiting goes now. `lost`: the network in use went away, which takes a
+   * LAN socket with it at once (an iroh one moves to the new network by itself).
+   */
+  #checkLink(lost: boolean) {
+    this.#backoff = 250;
+    const socket = this.#socket;
+    if (socket?.readyState !== WebSocket.OPEN) {
+      if (this.#retryTimer !== undefined) {
+        clearTimeout(this.#retryTimer);
+        this.#retryTimer = undefined;
+        void this.#connect();
+      }
+      return;
+    }
+    if (lost && !engines.guest?.tunnel) return this.#drop(socket);
+    const timer = setTimeout(() => this.#drop(socket), PROBE_MS);
+    this.query({ type: 'status' }).then(
+      () => clearTimeout(timer),
+      () => clearTimeout(timer),
+    );
+  }
+
+  /** Handles `socket` as closed now and redials: its close event may itself take minutes (a dead network). */
+  #drop(socket: WebSocket) {
+    if (socket !== this.#socket || socket.readyState !== WebSocket.OPEN) return;
+    console.warn('no answer from the host: redialling');
+    const closed = socket.onclose;
+    socket.onclose = null;
+    socket.onmessage = null;
+    socket.close();
+    closed?.call(socket, new CloseEvent('close', { code: 1006 }));
   }
 
   /** Sends a command; resolves once the engine accepts it. */
@@ -600,7 +645,8 @@ export class EngineClient {
       this.httpBase = url.replace(/^ws/, 'http').replace(/\/ws$/, '');
       socket = new WebSocket(withToken(url));
     } catch (e) {
-      this.error = String(e);
+      // A guest's connection notice says it's trying again; this would only repeat it.
+      if (!this.guest) this.error = String(e);
       this.#retry();
       return;
     }
@@ -662,9 +708,15 @@ export class EngineClient {
     this.#retry();
   }
 
+  /** The redial waiting for its backoff, if one is. */
+  #retryTimer: ReturnType<typeof setTimeout> | undefined;
+
   #retry() {
     if (this.#closed) return;
-    setTimeout(() => void this.#connect(), this.#backoff);
+    this.#retryTimer = setTimeout(() => {
+      this.#retryTimer = undefined;
+      void this.#connect();
+    }, this.#backoff);
     this.#backoff = Math.min(this.#backoff * 2, MAX_BACKOFF_MS);
   }
 
@@ -681,14 +733,7 @@ export class EngineClient {
     const socket = this.#socket;
     this.#stall = setTimeout(() => {
       this.#stall = undefined;
-      if (socket !== this.#socket || socket?.readyState !== WebSocket.OPEN) return;
-      console.warn('no answer from the host: redialling');
-      // Its close event may itself take minutes: handled now, and the late one ignored.
-      const closed = socket.onclose;
-      socket.onclose = null;
-      socket.onmessage = null;
-      socket.close();
-      closed?.call(socket, new CloseEvent('close', { code: 1006 }));
+      if (socket) this.#drop(socket);
     }, STALL_MS);
   }
 

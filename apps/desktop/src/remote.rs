@@ -270,6 +270,16 @@ pub async fn jam_tunnel(
     jam_proxy(&jam, pairing, ticket).await
 }
 
+/// The device's network may have changed (`motifNetworkChanged` from
+/// Android's MainActivity): this app's engine's iroh endpoint looks again.
+#[tauri::command]
+pub async fn network_changed(own: tauri::State<'_, OwnEngine>) -> Result<(), String> {
+    if let Some(pairing) = own.0.clone() {
+        pairing.network_changed().await;
+    }
+    Ok(())
+}
+
 /// The app left the jam: the proxy goes, and the endpoint may stop.
 #[tauri::command]
 pub fn leave_jam(own: tauri::State<'_, OwnEngine>, jam: tauri::State<'_, JamProxy>) {

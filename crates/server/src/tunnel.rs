@@ -155,6 +155,15 @@ impl crate::Pairing {
         Ok(Tunnel(conn, Some(ticket.secret.clone())))
     }
 
+    /// The device's network may have changed (Wi-Fi to mobile data): the
+    /// endpoint, if it runs, finds its way to linked engines and a jam's
+    /// host again at once.
+    pub async fn network_changed(&self) {
+        if let Some(net) = self.net() {
+            net.network_change().await;
+        }
+    }
+
     /// This app left the jam it was a guest in: its endpoint may stop.
     pub fn jam_left(&self) {
         self.set_guesting(None);

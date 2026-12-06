@@ -9,6 +9,8 @@ import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -50,6 +52,30 @@ class MainActivity : TauriActivity() {
   private var backSwipe: BackSwipe? = null
 
   /**
+   * Tells the page when the phone's default network changes (Wi-Fi to mobile data and back):
+   * native code isn't told on Android, so iroh is told through it, and a jam guest checks its
+   * connection at once instead of waiting for a dead socket to time out
+   * (`window.motifNetworkChanged`, `apps/ui/src/lib/engine.svelte.ts`).
+   */
+  private val network = object : ConnectivityManager.NetworkCallback() {
+    /** The default network now; the first one reported, on registering, is no change. */
+    private var current: Network? = null
+
+    override fun onAvailable(network: Network) {
+      val changed = current != null && current != network
+      current = network
+      if (changed) tell(false)
+    }
+
+    override fun onLost(network: Network) {
+      if (network == current) tell(true)
+    }
+
+    /** `lost`: the network in use went away, and sockets on it with it. */
+    private fun tell(lost: Boolean) = runOnUiThread { webView?.evaluateJavascript("window.motifNetworkChanged?.($lost)", null) }
+  }
+
+  /**
    * Predictive back: tells the page how far the system back swipe has come, so its screen
    * follows it (`window.motifBack`, `apps/ui/src/lib/back.ts`). Letting go passes the press on
    * to Tauri's own back handler, which the page answers as it does a back button.
@@ -74,6 +100,7 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     // Not when recreated: that intent was taken already.
     if (savedInstanceState == null) keepLink(intent)
+    getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
     Activities.created()
     // Without it Android 13+ hides the playback and download notifications (the services still run).
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -118,6 +145,7 @@ class MainActivity : TauriActivity() {
     Playback.endRemote(applicationContext)
     multicastLock?.release()
     multicastLock = null
+    getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
     super.onDestroy()
   }
 

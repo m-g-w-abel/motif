@@ -323,6 +323,16 @@
   }
 
   const remote = engines.current.id !== LOCAL_ID;
+  // Lost for a second, not a blip (a guest changing networks redials in less): only then the notice shows.
+  let lost = $state(false);
+  $effect(() => {
+    if (engine.status !== 'closed') {
+      lost = false;
+      return;
+    }
+    const timer = setTimeout(() => (lost = true), 1000);
+    return () => clearTimeout(timer);
+  });
   // A jam guest controls nothing of the host's: the phone's keys and notification stay its own.
   $effect(() => (remote && !engine.guest ? routeVolumeKeys(engine) : undefined));
   // Apart from the updates below, so each change redraws the notification instead of hiding it first.
@@ -486,14 +496,14 @@
 
   <div class="body">
     {#if engine.guest}
-      {#if engine.status === 'closed' && !engine.gone && !engine.unpaired}
-        <div class="error" role="alert">
+      {#if lost && !engine.gone && !engine.unpaired}
+        <div class="error notice" role="alert">
           <span>Can't reach {engines.current.name}. Trying again…</span>
           <button class="button" onclick={() => engines.leave()}>Leave jam</button>
         </div>
       {/if}
-    {:else if remote && (engine.unpaired || engine.status === 'closed')}
-      <div class="error" role="alert">
+    {:else if remote && (engine.unpaired || lost)}
+      <div class="error notice" role="alert">
         <span>{engine.unpaired ? `${engines.current.name} no longer accepts this device.` : `Can't reach ${engines.current.name}.`}</span>
         <button class="button" onclick={() => engines.update((list) => switchTo(list, LOCAL_ID))}>Switch to this device</button>
       </div>
@@ -628,6 +638,15 @@
 
   .error span {
     flex: 1;
+  }
+
+  /* Over the music area, not above it: it comes and goes without moving the page. */
+  .notice {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 5;
   }
 
   .drop-overlay {

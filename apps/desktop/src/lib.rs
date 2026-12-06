@@ -138,7 +138,8 @@ pub fn run() {
             remote::tunnel_reach,
             remote::jam_tunnel,
             remote::leave_jam,
-            remote::join_jam
+            remote::join_jam,
+            remote::network_changed
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app")
