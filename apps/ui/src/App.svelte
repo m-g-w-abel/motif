@@ -52,6 +52,9 @@
   import NowPlayingBar from './lib/components/player/NowPlayingBar.svelte';
   import PairPage from './lib/components/pairing/PairPage.svelte';
   import PendingRequest from './lib/components/pairing/PendingRequest.svelte';
+  import JamDialog from './lib/components/jam/JamDialog.svelte';
+  import JamRequest from './lib/components/jam/JamRequest.svelte';
+  import { devJam } from './lib/jam';
 
   const engine = new EngineClient();
   const position = new PlaybackPosition(engine);
@@ -293,6 +296,14 @@
     const devSettings = params.get('dev-settings') as SettingsGroup;
     if (SETTINGS_GROUPS.includes(devSettings)) settingsView.open(devSettings);
     if (params.has('dev-pair')) settingsView.pairing = true;
+    if (params.has('dev-jam')) {
+      views.jam = true;
+      // A made-up session, shown over the engine's state until its next pairing event.
+      $effect(() => {
+        const state = engine.pairing;
+        if (state && !state.jam.session) engine.pairing = devJam(state, params.get('dev-jam') === 'empty');
+      });
+    }
     if (params.has('dev-add-engine')) settingsView.addingEngine = true;
     // A second engine to switch to, e.g. ?dev-engine=127.0.0.1:7711&dev-token=…
     const devEngine = params.get('dev-engine');
@@ -501,6 +512,7 @@
 </div>
 
 {#if helpOpen}<ShortcutHelp onClose={() => (helpOpen = false)} />{/if}
+{#if views.jam}<JamDialog onClose={() => (views.jam = false)} />{/if}
 {#if views.changelog}<Changelog onClose={() => (views.changelog = false)} />{/if}
 
 <ContextMenu />
@@ -521,6 +533,11 @@
   {#if !settingsView.pairing}
     {#each engine.pairing?.pending ?? [] as request (request.id)}
       <div class="toast"><PendingRequest {request} /></div>
+    {/each}
+  {/if}
+  {#if !views.jam}
+    {#each engine.pairing?.jam.session?.rules.pending ?? [] as request (request.id)}
+      <div class="toast"><JamRequest {request} /></div>
     {/each}
   {/if}
   {#each toasts.items as toast (toast.id)}

@@ -3,6 +3,7 @@
   import { getApp } from '../../context';
   import { menu } from '../../contextMenu.svelte';
   import { formatTime, trackTitle } from '../../format';
+  import { addedBy } from '../../jam';
   import { gesture, mapped, swipeRow } from '../../gestures';
   import { queueMenu } from '../../menus';
   import type { QueueItem } from '../../protocol/QueueItem';
@@ -26,6 +27,8 @@
 
   const { engine, settings } = getApp();
   const queue = $derived(engine.queue);
+  // Who added each entry during a jam; the host's own entries have no name.
+  const added = $derived(addedBy(engine.pairing?.jam.session?.rules.added));
   const context = $derived(engine.player?.context ?? null);
   // shortcut: a context longer than the engine's window (200) only shows what the window holds; ask for more when someone needs it.
   const upcoming = $derived.by(() => {
@@ -125,12 +128,13 @@
         <span class="lines">
           <span class="name">{trackTitle(item.track)}</span>
           <span class="artist">
-            {[item.track.artist, item.track.duration_ms == null ? '' : formatTime(item.track.duration_ms)].filter(Boolean).join(' · ')}
+            {[item.track.artist, item.track.duration_ms == null ? '' : formatTime(item.track.duration_ms), added.get(item.id)].filter(Boolean).join(' · ')}
           </span>
         </span>
       {:else}
         <span class="name">{trackTitle(item.track)}</span>
         {#if item.track.artist}<span class="artist">{item.track.artist}</span>{/if}
+        {#if added.has(item.id)}<span class="by" title="Added by {added.get(item.id)}">{added.get(item.id)}</span>{/if}
         <span class="time">{item.track.duration_ms == null ? '' : formatTime(item.track.duration_ms)}</span>
       {/if}
     </button>
@@ -341,6 +345,19 @@
     white-space: nowrap;
     font-size: 0.9em;
     color: var(--text-muted);
+  }
+
+  .by {
+    flex: 0 1 auto;
+    max-width: 8em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0 var(--space-2);
+    border-radius: 999px;
+    background: var(--hover);
+    font-size: 0.8em;
+    line-height: 1.8;
   }
 
   .time {
