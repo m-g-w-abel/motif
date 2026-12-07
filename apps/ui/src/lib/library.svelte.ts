@@ -132,7 +132,12 @@ abstract class PagedList<T> {
           this.#version++;
           this.#land(page, rows);
         })
-        .catch((e: Error) => console.warn('library page', e.message))
+        .catch((e: Error) => {
+          console.warn('library page', e.message);
+          // Cut off (the connection dropped as a guest changed networks): the next sync, as the connection
+          // opens again, loads it anew. Otherwise an empty list asks for no rows and stays empty.
+          this.#revision = -1;
+        })
         .finally(() => this.#loading.delete(page));
     });
   }
@@ -195,9 +200,13 @@ export class LibraryTracks extends PagedList<LibraryTrack> {
   }
 
   protected refresh() {
-    this.engine.query({ type: 'groups', search: this.search, sort: this.sort, filter: this.filter }).then((result: QueryResult) => {
-      if (result.type === 'groups') this.groups = result.groups;
-    });
+    this.engine
+      .query({ type: 'groups', search: this.search, sort: this.sort, filter: this.filter })
+      .then((result: QueryResult) => {
+        if (result.type === 'groups') this.groups = result.groups;
+      })
+      // Cut off with the first page (a dropped connection), which makes the next sync refetch both.
+      .catch((e: Error) => console.warn('library groups', e.message));
   }
 }
 
@@ -320,6 +329,9 @@ export class LibraryClient {
       if (this.#wanted.size) queueMicrotask(() => this.#lookup());
     }
     const known = this.#details.get(track.id);
+    // Asked again once connected (read here, so callers rerun then): a reconnecting guest's new song
+    // looked up while the connection was down stayed without its cover until the library changed.
+    if (known === undefined && (this.engine.status !== 'open' || !this.engine.library)) return null;
     if (known === undefined && !this.#wanted.has(track.id)) {
       this.#wanted.add(track.id);
       // Batch everything asked for in one render into one lookup.
@@ -352,17 +364,16 @@ export class LibraryClient {
     const paths = [...this.#wanted];
     this.#wanted.clear();
     if (!paths.length) return;
-    if (this.engine.status !== 'open' || !this.engine.library) {
-      for (const path of paths) this.#details.set(path, null);
-      return;
-    }
+    // Not connected after all: nothing is known, and they are asked for again once it is.
+    if (this.engine.status !== 'open' || !this.engine.library) return;
     this.engine
       .query({ type: 'lookup', paths })
       .then((result) => {
         const found = new Map(result.type === 'tracks' ? result.tracks.map((t) => [t.track.id, t]) : []);
         for (const path of paths) this.#details.set(path, found.get(path) ?? null);
       })
-      .catch(() => paths.forEach((path) => this.#details.get(path) === undefined && this.#details.set(path, null)));
+      // Cut off (the connection dropped): asked for again on the next render.
+      .catch(() => {});
   }
 
   /**

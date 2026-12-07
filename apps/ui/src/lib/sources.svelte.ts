@@ -86,9 +86,11 @@ export function fixedData(
   rows: { track: TrackRef; details?: LibraryTrack; item?: string }[],
   play: (start: number) => void | Promise<unknown>,
   empty: string,
+  loaded = true,
 ): SongListData {
   return {
     title,
+    loaded,
     count: rows.length,
     track: (i) => rows[i]?.track,
     details: (i) => rows[i]?.details,

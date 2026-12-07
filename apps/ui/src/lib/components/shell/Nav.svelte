@@ -63,7 +63,7 @@
       </button>
     </div>
     <ul class="sources">
-      {#each categoriesFor(settings.current.ratings) as category (category.kind)}
+      {#each categoriesFor(settings.current.ratings, engine.guest) as category (category.kind)}
         <li>
           <button
             class:active={current === category.kind && !settingsView.group}
@@ -97,7 +97,7 @@
       </button>
     {:else}
       <span class="connection {engine.status}" title={statusLabel[engine.status]} role="status">
-        <span class="dot"></span>{statusLabel[engine.status]}
+        <span class="dot"></span><span class="engine">{statusLabel[engine.status]}</span>
       </span>
     {/if}
     <span class="actions">
@@ -222,13 +222,16 @@
     color: var(--text-muted);
   }
 
+  /* The status goes on a line of its own when it doesn't fit beside the buttons. */
   .footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-2);
-    height: 40px;
-    padding: 0 var(--space-2) 0 var(--space-3);
+    column-gap: var(--space-2);
+    min-height: 40px;
+    padding: 4px var(--space-2) 4px var(--space-3);
+    box-sizing: border-box;
     border-top: 1px solid var(--border);
     flex: none;
   }
@@ -236,10 +239,14 @@
   .actions {
     display: flex;
     flex: none;
+    margin-left: auto;
   }
 
   .connection {
     display: flex;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 32px;
     align-items: center;
     gap: var(--space-2);
     font-size: 11px;
@@ -247,8 +254,8 @@
   }
 
   .switcher {
-    min-width: 0;
     height: 28px;
+    min-height: 0;
     padding: 0 var(--space-2);
     margin-left: calc(-1 * var(--space-2));
     border: 0;

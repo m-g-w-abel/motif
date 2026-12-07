@@ -182,6 +182,8 @@ struct Inner {
     sync_off_there: HashSet<String>,
     /// The jam session open now; it ends with the engine.
     jam: Option<crate::jam::Session>,
+    /// The key of the jam host this engine's app is a guest of, through its endpoint.
+    guesting: Option<String>,
 }
 
 impl Pairing {
@@ -251,6 +253,7 @@ impl Pairing {
                 metered: false,
                 sync_off_there: HashSet::new(),
                 jam: None,
+                guesting: None,
             }),
             state: watch::Sender::new(PairingState::default()),
             store: crate::files::Store::new(streams),
@@ -406,7 +409,8 @@ impl Pairing {
                 .to_tell
                 .values()
                 .any(|&at| now.saturating_sub(at) < TELL_FOR_MS)
-            || inner.jam.is_some();
+            || inner.jam.is_some()
+            || inner.guesting.is_some();
         needed.then(|| match (saved.internet, &saved.own_relay) {
             (false, _) => net::Relays::Off,
             (true, Some(url)) => net::Relays::Own(url.clone()),
@@ -505,10 +509,12 @@ impl Pairing {
     }
 
     /// Whether the key may open a jam connection: a session is open and the
-    /// key isn't blocked.
+    /// key isn't blocked, or it is the host this engine's app is a guest
+    /// of (the gate checks connections this engine dials too).
     pub(crate) fn jam_admits(&self, key: &str) -> bool {
         let inner = self.lock();
-        inner.jam.is_some() && !crate::jam::blocked(&inner.saved.jam_guests, key)
+        let hosting = inner.jam.is_some() && !crate::jam::blocked(&inner.saved.jam_guests, key);
+        hosting || inner.guesting.as_deref() == Some(key)
     }
 
     /// Whether `proof` is the open session's secret.
@@ -551,6 +557,20 @@ impl Pairing {
         let inner = self.lock();
         let (guests, rules) = inner.jam.as_ref()?.names(guest)?;
         Some((inner.name(), guests, rules))
+    }
+
+    pub(crate) fn set_guesting(&self, guesting: Option<&str>) {
+        let mut inner = self.lock();
+        let guesting = guesting.map(str::to_owned);
+        if inner.guesting != guesting {
+            inner.guesting = guesting;
+            self.publish(&inner);
+        }
+    }
+
+    /// Whether a jam session is open.
+    pub(crate) fn jam_on(&self) -> bool {
+        self.lock().jam.is_some()
     }
 
     /// What guests may do now; nothing extra without a jam.

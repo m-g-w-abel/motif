@@ -43,7 +43,8 @@
   function entryMenu(entry: PlaylistEntry, i: number): MenuItem[] {
     const items: MenuItem[] = [];
     if (engine.can('playback')) items.push({ label: 'Play', run: () => playlists.play(id, i) });
-    if (engine.can('queue')) {
+    if (engine.guest) items.push({ label: engine.addLabel, run: () => queueTracks(engine, [entry.track.track]) });
+    else if (engine.can('queue')) {
       items.push(
         { label: 'Queue next', run: () => queueTracks(engine, [entry.track.track], true) },
         { label: 'Add to queue', run: () => queueTracks(engine, [entry.track.track]) },

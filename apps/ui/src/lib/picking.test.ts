@@ -20,6 +20,12 @@ describe('pickActions', () => {
     expect(more.map((a) => a.id)).toEqual(['next', 'all']);
   });
 
+  it('lets a jam guest add to the jam, never next', () => {
+    const { bar, more } = pickActions(picking(), { playback: false, queue: true, playlist: false, guest: true });
+    expect(bar.map((a) => a.label)).toEqual(['Add to jam']);
+    expect(more.map((a) => a.id)).toEqual(['all']);
+  });
+
   it('shows every action even before anything is picked', () => {
     const { bar, more } = pickActions(picking({ count: 0, remove: () => {} }), every);
     expect([...bar, ...more].map((a) => a.id)).toEqual(['play', 'queue', 'playlist', 'next', 'all', 'delete']);

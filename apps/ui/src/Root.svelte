@@ -4,4 +4,4 @@
 </script>
 
 <!-- Switching engines starts the app over, so library, artwork and queue all come from the new one. -->
-{#key engines.list.current}<App />{/key}
+{#key engines.key}<App />{/key}

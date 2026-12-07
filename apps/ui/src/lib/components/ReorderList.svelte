@@ -16,12 +16,15 @@
     key,
     row,
     onmove,
+    locked = false,
   }: {
     items: T[];
     label: string;
     key?: (item: T) => string;
     row: Snippet<[T, number]>;
     onmove: (from: number, to: number) => void;
+    /** No handles: this device may not reorder (a jam guest, View only). */
+    locked?: boolean;
   } = $props();
 
   let list = $state<HTMLElement>();
@@ -98,6 +101,7 @@
   {#each items as item, i (key ? key(item) : i)}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <li class:dragging={drag?.from === i} style:transform={transform(i)} data-enter="fade" onkeydown={(e) => keydown(e, i)}>
+      {#if !locked}
       <button
         class="handle"
         aria-label="Reorder {label} item {i + 1}: drag, or Alt+Up and Alt+Down"
@@ -109,6 +113,7 @@
       >
         <Icon name="grip" size={14} />
       </button>
+      {/if}
       {@render row(item, i)}
     </li>
   {/each}

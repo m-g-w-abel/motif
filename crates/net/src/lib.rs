@@ -136,6 +136,12 @@ impl Net {
         self.endpoint.id().to_string()
     }
 
+    /// The device's network may have changed (Android says so only to
+    /// Java code): finds its addresses and paths again.
+    pub async fn network_change(&self) {
+        self.endpoint.network_change().await;
+    }
+
     /// The UDP port it listens on (IPv4).
     pub fn port(&self) -> Option<u16> {
         let sockets = self.endpoint.bound_sockets();

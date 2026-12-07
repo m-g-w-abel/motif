@@ -7,4 +7,9 @@ export type JamJoin = {
 /**
  * [`JamTicket::secret`].
  */
-secret: string, name: string, };
+secret: string, name: string, 
+/**
+ * The token this guest joined with before (rejoining after a dropped
+ * connection): the same place again while it is still in the jam.
+ */
+token?: string, };

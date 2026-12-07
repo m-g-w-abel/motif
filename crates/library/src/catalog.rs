@@ -314,6 +314,30 @@ impl Library {
             .flatten()
     }
 
+    /// The cover of this engine's own copy of the album that artwork `key`
+    /// belongs to (same album and album artist), when `key` itself isn't
+    /// here: a linked engine's copy (a phone's download) has a cover key of
+    /// its own, which only its owner can send, and it may not answer.
+    pub fn stand_in_art(&self, key: &str) -> Option<String> {
+        if !valid_art_key(key) || self.art_source(key).is_ok_and(|path| path.exists()) {
+            return None;
+        }
+        self.db()
+            .query_row(
+                "SELECT mine.art FROM tracks theirs JOIN tracks mine
+                   ON mine.album = theirs.album AND mine.album_artist IS theirs.album_artist
+                 WHERE theirs.art = ?1 AND theirs.device != '' AND mine.device = ''
+                   AND mine.art IS NOT NULL AND mine.art != ?1
+                   AND EXISTS (SELECT 1 FROM art WHERE art.key = mine.art)
+                 LIMIT 1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// Stores artwork `key` fetched from its owner like a folder image, so
     /// [`Self::art`] makes thumbnails of it as of any other.
     pub fn save_remote_art(&self, key: &str, bytes: &[u8]) -> Result<()> {
@@ -633,6 +657,38 @@ mod tests {
             album: None,
             duration_ms: None,
         }
+    }
+
+    /// A linked engine's copy of an album held here too shows the cover
+    /// from here when its own isn't here (#332: its owner may not answer).
+    #[test]
+    fn a_linked_copy_of_an_album_held_here_takes_its_cover_from_here() {
+        let (theirs, ours) = ("a".repeat(32), "b".repeat(32));
+        let a = engine("a", &[("A1", Some("h1"))]);
+        a.library
+            .db()
+            .execute("UPDATE tracks SET art = ?1", [&theirs])
+            .unwrap();
+        let b = engine("b", &[("B1", Some("h2"))]);
+        let db = b.library.db();
+        db.execute("UPDATE tracks SET art = ?1", [&ours]).unwrap();
+        db.execute(
+            "INSERT INTO art (key, path) VALUES (?1, '/b/cover.jpg')",
+            [&ours],
+        )
+        .unwrap();
+        drop(db);
+        give(&a, &b);
+        assert_eq!(b.library.stand_in_art(&theirs), Some(ours.clone()));
+        assert_eq!(b.library.stand_in_art(&ours), None, "its own is here");
+        b.library
+            .db()
+            .execute(
+                "UPDATE tracks SET album = 'Beta' WHERE path = ?1",
+                [b.path("B1")],
+            )
+            .unwrap();
+        assert_eq!(b.library.stand_in_art(&theirs), None, "no copy here");
     }
 
     #[test]

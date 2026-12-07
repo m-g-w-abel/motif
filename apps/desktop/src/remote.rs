@@ -243,27 +243,145 @@ async fn proxy_to(
             tunnel: tunnel.clone(),
         },
     );
-    tauri::async_runtime::spawn(proxy(listener, pairing, key, tunnel));
+    let dial = move || {
+        let (pairing, key) = (pairing.clone(), key.clone());
+        async move { pairing.tunnel(&key).await }
+    };
+    tauri::async_runtime::spawn(proxy(listener, dial, tunnel));
     Ok(format!("127.0.0.1:{port}"))
 }
 
-/// Pipes every connection to `listener` over its own stream to the engine
-/// with `key`.
-async fn proxy(
-    listener: tokio::net::TcpListener,
+/// The loopback proxy to the host of the jam this app is a guest in, over
+/// iroh, for the ticket's secret.
+#[derive(Default)]
+pub struct JamProxy(Mutex<Option<(String, u16, tauri::async_runtime::JoinHandle<()>)>>);
+
+/// Where (`127.0.0.1:port`) the UI reaches the host of the jam in `ticket`
+/// over iroh (motif/jam/1): `POST /jam` there joins, then `/ws` with the
+/// token. Joining pairs and links nothing. Safe to repeat; another
+/// ticket replaces the proxy.
+#[tauri::command]
+pub async fn jam_tunnel(
+    own: tauri::State<'_, OwnEngine>,
+    jam: tauri::State<'_, JamProxy>,
+    ticket: protocol::JamTicket,
+) -> Result<String, String> {
+    let pairing = own.0.clone().ok_or("this app's engine runs elsewhere")?;
+    jam_proxy(&jam, pairing, ticket).await
+}
+
+/// The device's network may have changed (`motifNetworkChanged` from
+/// Android's MainActivity): this app's engine's iroh endpoint looks again.
+#[tauri::command]
+pub async fn network_changed(own: tauri::State<'_, OwnEngine>) -> Result<(), String> {
+    if let Some(pairing) = own.0.clone() {
+        pairing.network_changed().await;
+    }
+    Ok(())
+}
+
+/// The app left the jam: the proxy goes, and the endpoint may stop.
+#[tauri::command]
+pub fn leave_jam(own: tauri::State<'_, OwnEngine>, jam: tauri::State<'_, JamProxy>) {
+    if let Some((_, _, task)) = jam.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        task.abort();
+    }
+    if let Some(pairing) = &own.0 {
+        pairing.jam_left();
+    }
+}
+
+/// Joins the jam at `address` (on the LAN, or the [`jam_tunnel`] proxy)
+/// as `name`, in the place of `token` if that guest is still in (a
+/// rejoin); refusals are the host's reason. Here, not in the page: the
+/// host's server sends no CORS headers.
+#[tauri::command]
+pub async fn join_jam(
+    address: String,
+    secret: String,
+    name: String,
+    token: Option<String>,
+) -> Result<protocol::JamJoined, String> {
+    // The other crates build reqwest without a TLS provider; it panics without one even for http.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .post(format!("http://{address}/jam"))
+        .json(&protocol::JamJoin {
+            secret,
+            name,
+            token,
+        })
+        .send()
+        .await
+        .map_err(|e| format!("can't reach the host: {e}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let why = response.text().await.unwrap_or_default();
+        return Err(if why.is_empty() {
+            status.to_string()
+        } else {
+            why
+        });
+    }
+    response.json().await.map_err(|e| e.to_string())
+}
+
+async fn jam_proxy(
+    jam: &JamProxy,
     pairing: server::Pairing,
-    key: String,
+    ticket: protocol::JamTicket,
+) -> Result<String, String> {
+    if let Some((secret, port, _)) = &*jam.0.lock().unwrap_or_else(|e| e.into_inner())
+        && *secret == ticket.secret
+    {
+        return Ok(format!("127.0.0.1:{port}"));
+    }
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let secret = ticket.secret.clone();
+    let ticket = Arc::new(ticket);
+    let dial = move || {
+        let (pairing, ticket) = (pairing.clone(), ticket.clone());
+        async move { pairing.jam_tunnel(&ticket).await }
+    };
+    let task = tauri::async_runtime::spawn(proxy(listener, dial, Arc::default()));
+    let old = jam
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace((secret, port, task));
+    if let Some((_, _, old)) = old {
+        old.abort();
+    }
+    Ok(format!("127.0.0.1:{port}"))
+}
+
+/// Pipes every connection to `listener` over its own stream through the
+/// tunnel `dial` makes, dialled again once lost.
+async fn proxy<Dial, Dialled>(
+    listener: tokio::net::TcpListener,
+    dial: Dial,
     tunnel: Arc<tokio::sync::Mutex<Option<server::Tunnel>>>,
-) {
+) where
+    Dial: Fn() -> Dialled + Clone + Send + Sync + 'static,
+    Dialled: Future<Output = Result<server::Tunnel, String>> + Send + 'static,
+{
     while let Ok((mut tcp, _)) = listener.accept().await {
-        let (pairing, key, tunnel) = (pairing.clone(), key.clone(), tunnel.clone());
+        let (dial, tunnel) = (dial.clone(), tunnel.clone());
         tauri::async_runtime::spawn(async move {
             let stream = async {
                 // One dial at a time: every stream shares the connection.
                 let mut kept = tunnel.lock().await;
                 let live = match kept.as_ref().filter(|t| !t.is_closed()) {
                     Some(live) => live.clone(),
-                    None => kept.insert(pairing.tunnel(&key).await?).clone(),
+                    None => kept.insert(dial().await?).clone(),
                 };
                 drop(kept);
                 live.open().await
@@ -272,7 +390,7 @@ async fn proxy(
                 Ok(mut stream) => {
                     let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
                 }
-                Err(err) => tracing::debug!(%key, %err, "tunnel: can't reach"),
+                Err(err) => tracing::debug!(%err, "tunnel: can't reach"),
             }
         });
     }
