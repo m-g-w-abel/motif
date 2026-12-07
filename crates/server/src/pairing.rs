@@ -545,11 +545,32 @@ impl Pairing {
         }
     }
 
-    /// What `guest` sees of its jam: the host's name and the guests'.
-    pub(crate) fn jam_view(&self, guest: u32) -> Option<(String, Vec<String>)> {
+    /// What `guest` sees of its jam: the host's name, the guests' and the
+    /// rules.
+    pub(crate) fn jam_view(&self, guest: u32) -> Option<(String, Vec<String>, protocol::JamRules)> {
         let inner = self.lock();
-        let guests = inner.jam.as_ref()?.names(guest)?;
-        Some((inner.name(), guests))
+        let (guests, rules) = inner.jam.as_ref()?.names(guest)?;
+        Some((inner.name(), guests, rules))
+    }
+
+    /// What guests may do now; nothing extra without a jam.
+    pub(crate) fn jam_options(&self) -> protocol::JamOptions {
+        self.lock()
+            .jam
+            .as_ref()
+            .map(|s| s.rules.options)
+            .unwrap_or_default()
+    }
+
+    /// Runs `f` on the open jam and tells everyone watching of the result.
+    pub(crate) fn with_jam<R>(
+        &self,
+        f: impl FnOnce(&mut crate::jam::Session) -> R,
+    ) -> Result<R, &'static str> {
+        let mut inner = self.lock();
+        let result = f(inner.jam.as_mut().ok_or("no jam is on")?);
+        self.publish(&inner);
+        Ok(result)
     }
 
     /// How the linked engine with `key` is reached now.

@@ -9,15 +9,19 @@
 //! can be blocked by it.
 
 use std::{
+    collections::{BTreeSet, HashMap},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use net::Connection;
-use protocol::{JamGuest, JamJoin, JamJoined, JamSession, JamTicket, KnownGuest};
+use protocol::{
+    Command, JamAdded, JamCommand, JamGuest, JamJoin, JamJoined, JamOptions, JamRules, JamSession,
+    JamTicket, KnownGuest, PendingAdd, QueueItem, SkipVotes, TrackRef,
+};
 use tokio::sync::{Notify, mpsc};
 
-use crate::{Pairing, tunnel};
+use crate::{AppState, Pairing, Who, tunnel};
 
 /// Guests at once; the next is refused.
 pub(crate) const GUESTS: usize = 32;
@@ -30,8 +34,250 @@ const PROOF_LEN: usize = 64;
 /// The close code of a jam connection that is no longer in the jam.
 const GONE: u32 = 4;
 
+/// Tracks in one add.
+const ADD_TRACKS: usize = 100;
+/// Adds one guest may have waiting for approval.
+const PENDING_PER_GUEST: usize = 20;
+/// Client ids remembered, to make retries no-ops.
+const SEEN: usize = 256;
+
+/// Who adds to and votes in a jam: the host, or a guest by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Member {
+    Host,
+    Guest(u32),
+}
+
+/// The jam's rules over the host's real queue, as a pure state machine:
+/// the queue and who may vote come in as arguments, what to do with the
+/// engine goes out. The engine knows none of it. Entries nobody here
+/// claimed (queued before the session, or by the host's own commands) are
+/// the host's.
+#[derive(Default)]
+pub(crate) struct Rules {
+    pub(crate) options: JamOptions,
+    /// Upcoming entries guests added; the host's are the rest.
+    added: HashMap<u64, (u32, String)>,
+    pending: Vec<Pending>,
+    next_pending: u32,
+    /// `(member, client id)` of adds handled, oldest first.
+    seen: Vec<(Member, u64)>,
+    /// Who voted to skip which entry.
+    votes: Option<(u64, BTreeSet<Member>)>,
+}
+
+struct Pending {
+    id: u32,
+    guest: u32,
+    name: String,
+    tracks: Vec<TrackRef>,
+}
+
+/// What to do with an add.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Submit {
+    /// Handled already.
+    Repeat,
+    /// Waits for the host.
+    Held,
+    /// Queue these now.
+    Place(Vec<TrackRef>),
+}
+
+impl Rules {
+    fn owner(&self, item: u64) -> Member {
+        self.added
+            .get(&item)
+            .map_or(Member::Host, |(guest, _)| Member::Guest(*guest))
+    }
+
+    /// Forgets entries that left the queue.
+    pub(crate) fn sync(&mut self, queue: &[u64]) {
+        self.added.retain(|id, _| queue.contains(id));
+    }
+
+    pub(crate) fn submit(
+        &mut self,
+        member: Member,
+        name: &str,
+        client_id: u64,
+        tracks: Vec<TrackRef>,
+    ) -> Result<Submit, &'static str> {
+        if self.seen.contains(&(member, client_id)) {
+            return Ok(Submit::Repeat);
+        }
+        if tracks.is_empty() || tracks.len() > ADD_TRACKS {
+            return Err("an add takes 1 to 100 tracks");
+        }
+        let held = match member {
+            Member::Guest(guest) if self.options.approve_adds => Some(guest),
+            _ => None,
+        };
+        if let Some(guest) = held
+            && self.pending.iter().filter(|p| p.guest == guest).count() >= PENDING_PER_GUEST
+        {
+            return Err("too many adds are waiting for the host");
+        }
+        if self.seen.len() >= SEEN {
+            self.seen.remove(0);
+        }
+        self.seen.push((member, client_id));
+        let Some(guest) = held else {
+            return Ok(Submit::Place(tracks));
+        };
+        self.next_pending += 1;
+        self.pending.push(Pending {
+            id: self.next_pending,
+            guest,
+            name: name.to_owned(),
+            tracks,
+        });
+        Ok(Submit::Held)
+    }
+
+    /// Where `n` successive entries of `member` land in `queue`, each as an
+    /// index into the queue with the earlier ones in. An entry goes before
+    /// the first one of a later round, a round being the n-th entry of each
+    /// member (the host is one): everyone's first, then everyone's second.
+    pub(crate) fn plan(&self, member: Member, queue: &[u64], n: usize) -> Vec<usize> {
+        let mut order: Vec<Member> = queue.iter().map(|id| self.owner(*id)).collect();
+        (0..n)
+            .map(|_| {
+                let round = order.iter().filter(|m| **m == member).count();
+                let mut seen: HashMap<Member, usize> = HashMap::new();
+                let at = order
+                    .iter()
+                    .position(|m| {
+                        let n = seen.entry(*m).or_default();
+                        *n += 1;
+                        *n - 1 > round
+                    })
+                    .unwrap_or(order.len());
+                order.insert(at, member);
+                at
+            })
+            .collect()
+    }
+
+    /// Records that `guest` added these entries.
+    pub(crate) fn claim(&mut self, member: Member, name: &str, items: &[u64]) {
+        if let Member::Guest(guest) = member {
+            for item in items {
+                self.added.insert(*item, (guest, name.to_owned()));
+            }
+        }
+    }
+
+    pub(crate) fn approve(&mut self, pending: u32) -> Option<(Member, String, Vec<TrackRef>)> {
+        let at = self.pending.iter().position(|p| p.id == pending)?;
+        let p = self.pending.remove(at);
+        Some((Member::Guest(p.guest), p.name, p.tracks))
+    }
+
+    /// Drops a waiting add; a guest may drop only its own.
+    pub(crate) fn deny(&mut self, by: Member, pending: u32) -> Result<(), &'static str> {
+        let Some(at) = self.pending.iter().position(|p| p.id == pending) else {
+            return Ok(());
+        };
+        if by != Member::Host && by != Member::Guest(self.pending[at].guest) {
+            return Err("that add isn't yours");
+        }
+        self.pending.remove(at);
+        Ok(())
+    }
+
+    /// Whether `member` may remove this entry itself: its own, not the
+    /// host's or another guest's.
+    pub(crate) fn owns(&self, member: Member, item: u64) -> bool {
+        member != Member::Host && self.owner(item) == member
+    }
+
+    /// A guest left: what waits for approval goes, what is queued stays.
+    pub(crate) fn left(&mut self, guest: u32) {
+        self.pending.retain(|p| p.guest != guest);
+    }
+
+    /// Votes that skip an entry with `voters` able to vote.
+    pub(crate) fn needed(&self, voters: usize) -> u32 {
+        let voters = voters.max(1) as u32;
+        match self.options.skip_votes {
+            Some(n) => n.clamp(1, voters),
+            None => voters.div_ceil(2),
+        }
+    }
+
+    /// Counts `member`'s vote to skip `item`, once.
+    pub(crate) fn vote(&mut self, member: Member, item: u64) {
+        match &mut self.votes {
+            Some((at, who)) if *at == item => {
+                who.insert(member);
+            }
+            votes => *votes = Some((item, BTreeSet::from([member]))),
+        }
+    }
+
+    /// Votes for `item` from those who can still vote.
+    fn votes_for(&self, item: u64, voters: &[Member]) -> u32 {
+        match &self.votes {
+            Some((at, who)) if *at == item => {
+                who.iter().filter(|m| voters.contains(m)).count() as u32
+            }
+            _ => 0,
+        }
+    }
+
+    /// Whether the votes skip `item` now (asked again as guests come and
+    /// go); they are spent if so, so the skip happens once.
+    pub(crate) fn take_skip(&mut self, item: u64, voters: &[Member]) -> bool {
+        let votes = self.votes_for(item, voters);
+        let due = self.options.vote_skip && votes > 0 && votes >= self.needed(voters.len());
+        if due {
+            self.votes = None;
+        }
+        due
+    }
+
+    fn view(&self, voters: &[Member], only: Option<u32>) -> JamRules {
+        let mut added: Vec<_> = self
+            .added
+            .iter()
+            .map(|(item, (guest, name))| JamAdded {
+                item: *item,
+                guest: *guest,
+                name: name.clone(),
+            })
+            .collect();
+        added.sort_by_key(|a| a.item);
+        JamRules {
+            options: self.options,
+            added,
+            pending: self
+                .pending
+                .iter()
+                .filter(|p| only.is_none_or(|g| g == p.guest))
+                .map(|p| PendingAdd {
+                    id: p.id,
+                    guest: p.guest,
+                    name: p.name.clone(),
+                    tracks: p.tracks.clone(),
+                })
+                .collect(),
+            skip: self
+                .votes
+                .as_ref()
+                .filter(|_| self.options.vote_skip)
+                .map(|(item, _)| SkipVotes {
+                    item: *item,
+                    votes: self.votes_for(*item, voters),
+                    needed: self.needed(voters.len()),
+                }),
+        }
+    }
+}
+
 /// The session open now. Kept in memory only: it ends with the engine.
 pub(crate) struct Session {
+    pub(crate) rules: Rules,
     secret: String,
     guests: Vec<Guest>,
     next_id: u32,
@@ -52,6 +298,7 @@ struct Guest {
 impl Session {
     pub(crate) fn new() -> Self {
         Self {
+            rules: Rules::default(),
             secret: crate::pairing::random_hex(),
             guests: Vec::new(),
             next_id: 0,
@@ -78,7 +325,9 @@ impl Session {
             .iter()
             .position(|g| g.key.as_deref() == key && key.is_some())
         {
-            close_sockets(&self.guests.remove(at));
+            let old = self.guests.remove(at);
+            close_sockets(&old);
+            self.rules.left(old.id);
         }
         let now = Instant::now();
         self.guests
@@ -133,6 +382,7 @@ impl Session {
         let at = self.guests.iter().position(|g| g.id == guest);
         let gone = self.guests.remove(at.ok_or("no such guest")?);
         close_sockets(&gone);
+        self.rules.left(gone.id);
         if let Some(key) = &gone.key {
             for conn in self.conns.iter().filter(|c| &net::key(c) == key) {
                 ended(conn);
@@ -171,15 +421,32 @@ impl Session {
         self.guests[at].sockets.retain(|(s, _)| *s != socket);
         let left = self.guests[at].sockets.is_empty();
         if left {
-            self.guests.remove(at);
+            let gone = self.guests.remove(at);
+            self.rules.left(gone.id);
         }
         left
     }
 
-    /// The guests' names, for one of them; `None` if it isn't in the jam.
-    pub(crate) fn names(&self, guest: u32) -> Option<Vec<String>> {
+    /// The guests' names and the rules, for one of them; `None` if it isn't
+    /// in the jam.
+    pub(crate) fn names(&self, guest: u32) -> Option<(Vec<String>, JamRules)> {
         self.guests.iter().find(|g| g.id == guest)?;
-        Some(self.guests.iter().map(|g| g.name.clone()).collect())
+        let names = self.guests.iter().map(|g| g.name.clone()).collect();
+        Some((names, self.rules.view(&self.voters(), Some(guest))))
+    }
+
+    /// Who can vote: the host and every guest.
+    pub(crate) fn voters(&self) -> Vec<Member> {
+        let guests = self.guests.iter().map(|g| Member::Guest(g.id));
+        std::iter::once(Member::Host).chain(guests).collect()
+    }
+
+    /// The member's name; `None` if it is a guest that left.
+    pub(crate) fn name_of(&self, member: Member, host: &str) -> Option<String> {
+        match member {
+            Member::Host => Some(host.to_owned()),
+            Member::Guest(id) => Some(self.guests.iter().find(|g| g.id == id)?.name.clone()),
+        }
     }
 
     /// The host's view, with a ticket for where the engine is now: its key,
@@ -208,6 +475,7 @@ impl Session {
                     key: g.key.clone(),
                 })
                 .collect(),
+            rules: self.rules.view(&self.voters(), None),
         }
     }
 }
@@ -227,6 +495,136 @@ pub(crate) fn block(known: &mut [KnownGuest], key: &str, blocked: bool) {
     if let Some(guest) = known.iter_mut().find(|k| k.key == key) {
         guest.blocked = blocked;
     }
+}
+
+/// Applies a jam command from the host or a guest: the rules decide, the
+/// engine gets plain queue commands.
+pub(crate) async fn run(state: &AppState, who: &Who, command: JamCommand) -> Result<(), String> {
+    let member = match who {
+        Who::Guest(guest) => Member::Guest(*guest),
+        _ => Member::Host,
+    };
+    let pairing = &state.pairing;
+    let host = pairing.engine_name();
+    let name = pairing
+        .with_jam(|s| s.name_of(member, &host))?
+        .ok_or("not in the jam")?;
+    let host_only = |what: &str| match member {
+        Member::Host => Ok(()),
+        Member::Guest(_) => Err(format!("only the host {what}")),
+    };
+    match command {
+        JamCommand::Add { client_id, tracks } => {
+            let add = pairing.with_jam(|s| s.rules.submit(member, &name, client_id, tracks))??;
+            if let Submit::Place(tracks) = add {
+                place(state, member, &name, tracks).await?;
+            }
+        }
+        JamCommand::Withdraw { pending } => {
+            pairing.with_jam(|s| s.rules.deny(member, pending))??;
+        }
+        JamCommand::RemoveOwn { item_id } => {
+            if !pairing.with_jam(|s| s.rules.owns(member, item_id))? {
+                return Err("only the host removes other people's songs".into());
+            }
+            // Gone already: a retry.
+            let _ = state.live.send(Command::RemoveItem { item_id }).await;
+        }
+        JamCommand::VoteSkip { item_id } => {
+            // Not playing any more: it was skipped, maybe by this very vote.
+            if state.engine.state().current.map(|c| c.id) != Some(item_id) {
+                return Ok(());
+            }
+            let due = pairing.with_jam(|s| {
+                if !s.rules.options.vote_skip {
+                    return Err("voting to skip is off");
+                }
+                s.rules.vote(member, item_id);
+                let voters = s.voters();
+                Ok(s.rules.take_skip(item_id, &voters))
+            })??;
+            if due {
+                skip(state).await?;
+            }
+        }
+        JamCommand::SetOptions { options } => {
+            host_only("changes the rules")?;
+            pairing.with_jam(|s| s.rules.options = options)?;
+            settle(state).await;
+        }
+        JamCommand::Approve { pending } => {
+            host_only("approves adds")?;
+            // Taken once: a retry finds nothing.
+            if let Some((member, name, tracks)) = pairing.with_jam(|s| s.rules.approve(pending))? {
+                place(state, member, &name, tracks).await?;
+            }
+        }
+        JamCommand::Deny { pending } => {
+            host_only("denies adds")?;
+            pairing.with_jam(|s| s.rules.deny(Member::Host, pending))??;
+        }
+    }
+    Ok(())
+}
+
+async fn skip(state: &AppState) -> Result<(), String> {
+    state
+        .live
+        .send(Command::Next)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Skips the playing song if the votes now do: guests leaving or the
+/// threshold changing can make them enough.
+pub(crate) async fn settle(state: &AppState) {
+    let Some(item) = state.engine.state().current.map(|c| c.id) else {
+        return;
+    };
+    let due = state.pairing.with_jam(|s| {
+        let voters = s.voters();
+        s.rules.take_skip(item, &voters)
+    });
+    if due == Ok(true) {
+        let _ = skip(state).await;
+    }
+}
+
+/// Queues `tracks` for `member` at its round-robin places.
+async fn place(
+    state: &AppState,
+    member: Member,
+    name: &str,
+    tracks: Vec<TrackRef>,
+) -> Result<(), String> {
+    // One add at a time: which new entries are whose is told by comparing
+    // the queue before and after.
+    let _turn = state.jam_turn.lock().await;
+    let mut queue = state.engine.subscribe_queue();
+    let ids = |queue: &[QueueItem]| queue.iter().map(|i| i.id).collect::<Vec<_>>();
+    let before = ids(&queue.borrow_and_update());
+    state.pairing.with_jam(|s| s.rules.sync(&before))?;
+    state
+        .live
+        .send(Command::Enqueue { tracks })
+        .await
+        .map_err(|e| e.to_string())?;
+    // shortcut: waits up to 1 s for the engine to publish the queue; an add the engine plays at once (nothing was playing) changes nothing it publishes, and a host add in this gap counts as the guest's. Have the engine return the new ids if that matters.
+    let _ = tokio::time::timeout(Duration::from_secs(1), queue.changed()).await;
+    let fresh: Vec<u64> = ids(&queue.borrow())
+        .into_iter()
+        .filter(|id| !before.contains(id))
+        .collect();
+    let places = state.pairing.with_jam(|s| {
+        s.rules.claim(member, name, &fresh);
+        s.rules.plan(member, &before, fresh.len())
+    })?;
+    for (item_id, at) in fresh.into_iter().zip(places) {
+        // Out of range if the queue moved on meanwhile: it stays where it is.
+        let to = at as u32;
+        let _ = state.live.send(Command::MoveItem { item_id, to }).await;
+    }
+    Ok(())
 }
 
 /// Closes a jam connection that is no longer in the jam.
@@ -271,7 +669,259 @@ pub(crate) async fn accept(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Member::{Guest as G, Host as H};
     use protocol::{JamState, PairingCommand};
+
+    /// A queue the rules arrange, as the engine would hold it.
+    #[derive(Default)]
+    struct Sim {
+        rules: Rules,
+        queue: Vec<u64>,
+        next: u64,
+        client: u64,
+    }
+
+    impl Sim {
+        fn tracks(n: usize) -> Vec<TrackRef> {
+            vec![TrackRef::default(); n]
+        }
+
+        /// What the server does with a guest's add, once placed.
+        fn place(&mut self, member: Member, n: usize) {
+            self.rules.sync(&self.queue);
+            let fresh: Vec<u64> = (0..n as u64).map(|i| self.next + i).collect();
+            self.next += n as u64;
+            self.rules.claim(member, "x", &fresh);
+            for (id, at) in fresh.iter().zip(self.rules.plan(member, &self.queue, n)) {
+                self.queue.insert(at, *id);
+            }
+        }
+
+        fn add(&mut self, member: Member, n: usize) -> Submit {
+            self.client += 1;
+            let sub = self.rules.submit(member, "x", self.client, Self::tracks(n));
+            let sub = sub.unwrap();
+            if sub != Submit::Held {
+                self.place(member, n);
+            }
+            sub
+        }
+
+        /// The host's own queue commands: nobody claims these.
+        fn host_queues(&mut self, n: usize) {
+            for _ in 0..n {
+                self.queue.push(self.next);
+                self.next += 1;
+            }
+        }
+
+        fn owners(&self) -> Vec<Member> {
+            self.queue.iter().map(|i| self.rules.owner(*i)).collect()
+        }
+    }
+
+    #[test]
+    fn adds_go_round_robin_by_guest_with_the_host_as_one() {
+        let mut jam = Sim::default();
+        jam.host_queues(3); // before the session: the host's
+        jam.add(G(1), 1);
+        // After the host's first entry, before its second.
+        assert_eq!(jam.owners(), [H, G(1), H, H]);
+        jam.add(G(2), 1);
+        jam.add(G(3), 1);
+        assert_eq!(jam.owners(), [H, G(1), G(2), G(3), H, H]);
+        // A second song from Ann waits for the next round; Bob's too.
+        jam.add(G(1), 2);
+        assert_eq!(jam.owners(), [H, G(1), G(2), G(3), H, G(1), H, G(1)]);
+        jam.add(G(2), 1);
+        assert_eq!(jam.owners(), [H, G(1), G(2), G(3), H, G(1), G(2), H, G(1)]);
+        // The host adding outside the jam goes last, and counts as the host's.
+        jam.host_queues(1);
+        assert_eq!(jam.owners().last(), Some(&H));
+        // The host adding through the jam takes its place in the rounds.
+        jam.add(H, 1);
+        assert_eq!(jam.owners().iter().filter(|m| **m == H).count(), 5);
+        // Songs play off the front; a late guest still gets a place in the
+        // first round that is left.
+        jam.queue.drain(..4);
+        assert_eq!(jam.owners(), [H, G(1), G(2), H, G(1), H, H]);
+        jam.add(G(4), 1);
+        assert_eq!(jam.owners()[..4], [H, G(1), G(2), G(4)]);
+    }
+
+    #[test]
+    fn a_guest_leaving_keeps_its_songs_but_not_its_waiting_adds() {
+        let mut jam = Sim::default();
+        jam.rules.options.approve_adds = true;
+        jam.add(G(1), 1);
+        jam.rules.options.approve_adds = false;
+        jam.add(G(1), 2);
+        jam.add(G(2), 1);
+        jam.rules.options.approve_adds = true;
+        assert_eq!(jam.add(G(1), 1), Submit::Held);
+        let before = jam.queue.clone();
+        jam.rules.left(1);
+        assert_eq!(jam.queue, before);
+        assert_eq!(
+            jam.rules.owner(jam.queue[0]),
+            G(1),
+            "its entries are still its"
+        );
+        assert!(jam.rules.view(&[H], None).pending.is_empty());
+        assert!(jam.rules.approve(1).is_none(), "nothing left to approve");
+        // Its entries still count in the rounds: Bob goes after them.
+        jam.rules.options.approve_adds = false;
+        let owners = jam.owners();
+        jam.add(G(2), 1);
+        assert_eq!(jam.owners().len(), owners.len() + 1);
+    }
+
+    #[test]
+    fn adds_wait_for_approval_only_while_that_option_is_on() {
+        let mut rules = Rules::default();
+        let add = |rules: &mut Rules, member, client| {
+            rules.submit(member, "Ann", client, Sim::tracks(2)).unwrap()
+        };
+        assert!(matches!(add(&mut rules, G(1), 1), Submit::Place(t) if t.len() == 2));
+        rules.options.approve_adds = true;
+        assert_eq!(add(&mut rules, G(1), 2), Submit::Held);
+        assert!(
+            matches!(add(&mut rules, H, 3), Submit::Place(_)),
+            "the host needs no approval"
+        );
+        let pending = rules.view(&[H, G(1)], None).pending;
+        assert_eq!((pending.len(), pending[0].guest), (1, 1));
+        // Another guest's view of its own adds only.
+        assert!(rules.view(&[H, G(1)], Some(2)).pending.is_empty());
+        let (member, _, tracks) = rules.approve(pending[0].id).unwrap();
+        assert_eq!((member, tracks.len()), (G(1), 2));
+        // Turning it off lets adds straight through again.
+        assert_eq!(add(&mut rules, G(1), 4), Submit::Held);
+        rules.options.approve_adds = false;
+        assert!(matches!(add(&mut rules, G(1), 5), Submit::Place(_)));
+        // Denying and withdrawing: the owner's or the host's only.
+        assert_eq!(rules.view(&[H], None).pending.len(), 1);
+        let id = rules.view(&[H], None).pending[0].id;
+        assert!(rules.deny(G(2), id).is_err());
+        rules.deny(G(1), id).unwrap();
+        assert!(rules.view(&[H], None).pending.is_empty());
+    }
+
+    #[test]
+    fn repeated_commands_change_nothing() {
+        let mut rules = Rules::default();
+        let again = |rules: &mut Rules, client| rules.submit(G(1), "Ann", client, Sim::tracks(1));
+        assert!(matches!(again(&mut rules, 7), Ok(Submit::Place(_))));
+        assert_eq!(again(&mut rules, 7), Ok(Submit::Repeat));
+        // The same client id from another guest is another add.
+        assert!(matches!(
+            rules.submit(G(2), "Bob", 7, Sim::tracks(1)),
+            Ok(Submit::Place(_))
+        ));
+        rules.options.approve_adds = true;
+        assert_eq!(again(&mut rules, 8), Ok(Submit::Held));
+        assert_eq!(again(&mut rules, 8), Ok(Submit::Repeat));
+        assert_eq!(rules.view(&[H], None).pending.len(), 1, "held once");
+        let id = rules.view(&[H], None).pending[0].id;
+        assert!(rules.approve(id).is_some());
+        assert!(rules.approve(id).is_none());
+        rules.deny(H, id).unwrap();
+        // A vote counts once per voter and entry.
+        rules.options.vote_skip = true;
+        let voters = [H, G(1), G(2), G(3)];
+        rules.vote(G(1), 5);
+        rules.vote(G(1), 5);
+        assert_eq!(rules.view(&voters, None).skip.unwrap().votes, 1);
+        assert!(!rules.take_skip(5, &voters));
+        // Bad adds are refused.
+        assert!(rules.submit(G(1), "Ann", 9, vec![]).is_err());
+        assert!(rules.submit(G(1), "Ann", 9, Sim::tracks(101)).is_err());
+    }
+
+    #[test]
+    fn votes_skip_at_half_of_those_here_and_follow_guests_coming_and_going() {
+        let mut rules = Rules::default();
+        // Off by default: votes skip nothing.
+        rules.vote(G(1), 5);
+        assert!(!rules.take_skip(5, &[H, G(1)]));
+        rules.options.vote_skip = true;
+        // Host and 3 guests: 4 can vote, half is 2.
+        let four = [H, G(1), G(2), G(3)];
+        assert_eq!(rules.needed(4), 2);
+        assert!(!rules.take_skip(5, &four), "one vote of two");
+        rules.vote(G(2), 5);
+        // A guest leaves; 3 can vote, half rounds up to 2: still two.
+        assert_eq!(rules.needed(3), 2);
+        // A voter leaving takes its vote: one vote left.
+        assert!(!rules.take_skip(5, &[H, G(1), G(3)]));
+        // Two guests, the host: 3 voters, needs 2; both here, due now.
+        assert!(rules.take_skip(5, &[H, G(1), G(2)]));
+        assert!(!rules.take_skip(5, &[H, G(1), G(2)]), "spent: skips once");
+        // Votes are for one entry: the next song starts at none.
+        rules.vote(G(1), 6);
+        assert!(!rules.take_skip(7, &[H, G(1)]));
+        // Alone with the host, one guest's vote is half of two.
+        assert!(rules.take_skip(6, &[H, G(1)]));
+        // A fixed threshold, never above those who can vote or below one.
+        rules.options.skip_votes = Some(3);
+        assert_eq!(rules.needed(10), 3);
+        assert_eq!(rules.needed(2), 2);
+        rules.options.skip_votes = Some(0);
+        assert_eq!(rules.needed(10), 1);
+        // The host's vote counts.
+        rules.options.skip_votes = None;
+        rules.vote(H, 8);
+        assert!(rules.take_skip(8, &[H, G(1)]));
+    }
+
+    #[test]
+    fn guests_remove_their_own_songs_only() {
+        let mut jam = Sim::default();
+        jam.host_queues(1);
+        jam.add(G(1), 1);
+        let (host_song, ann_song) = (jam.queue[0], jam.queue[1]);
+        assert!(jam.rules.owns(G(1), ann_song));
+        assert!(!jam.rules.owns(G(2), ann_song));
+        assert!(!jam.rules.owns(G(1), host_song));
+        assert!(
+            !jam.rules.owns(H, host_song),
+            "the host has the queue commands"
+        );
+    }
+
+    #[test]
+    fn a_session_counts_the_host_and_every_guest_as_voters() {
+        let mut session = Session::new();
+        let mut known = Vec::new();
+        let join = |s: &mut Session, k: &mut Vec<KnownGuest>, name: &str| {
+            let join = JamJoin {
+                secret: s.secret.clone(),
+                name: name.into(),
+            };
+            s.join(k, &join, None).unwrap().guest
+        };
+        let (a, b) = (
+            join(&mut session, &mut known, "Ann"),
+            join(&mut session, &mut known, "Bob"),
+        );
+        assert_eq!(session.voters(), [H, G(a), G(b)]);
+        session.rules.options.approve_adds = true;
+        session
+            .rules
+            .submit(G(a), "Ann", 1, Sim::tracks(1))
+            .unwrap();
+        session.kick(a).unwrap();
+        assert_eq!(session.voters(), [H, G(b)]);
+        assert!(
+            session
+                .rules
+                .view(&session.voters(), None)
+                .pending
+                .is_empty()
+        );
+        assert_eq!(session.name_of(G(a), "Host"), None);
+        assert_eq!(session.name_of(G(b), "Host").as_deref(), Some("Bob"));
+    }
 
     fn jam(pairing: &Pairing) -> JamState {
         pairing.subscribe().borrow().jam.clone()
