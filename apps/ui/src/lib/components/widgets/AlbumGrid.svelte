@@ -480,7 +480,7 @@
   async function measured() {
     if (list) width = list.clientWidth;
     if (scroller) viewHeight = scroller.clientHeight;
-    cardHeight = list?.querySelector('li')?.offsetHeight ?? cardHeight;
+    cardHeight = list?.querySelector('button.card')?.closest('li')?.offsetHeight ?? cardHeight;
     await tick();
   }
 
@@ -488,7 +488,7 @@
   function scrollToCard(index: number) {
     if (!scroller) return;
     // Cards are measured once drawn; until then the estimate stands.
-    const row = (list?.querySelector('li')?.offsetHeight || cardHeight || cardSize + 48) + GAP;
+    const row = (list?.querySelector('button.card')?.closest('li')?.offsetHeight || cardHeight || cardSize + 48) + GAP;
     scroller.scrollTop = Math.max(0, listTop + Math.floor(index / columns) * row - (scroller.clientHeight - row) / 2);
   }
   $effect(() => {
@@ -520,7 +520,11 @@
     void titles;
     void artists;
     const frame = requestAnimationFrame(() => {
-      cardHeight = list?.querySelector('li')?.offsetHeight ?? 0;
+      // A row of a loaded card: while only placeholders show (scrolled far, rows still coming), the last
+      // height stands, so the rows above don't move under the finger as cards arrive.
+      const loaded = list?.querySelector('button.card')?.closest('li');
+      if (loaded) cardHeight = loaded.offsetHeight;
+      else if (!list?.querySelector('li')) cardHeight = 0;
       // In CSS pixels like scrollTop (the scroller is its offset parent); a rect would carry the root's zoom and any move.
       listTop = list?.offsetTop ?? 0;
     });
@@ -602,8 +606,15 @@
               {/if}
             </button>
           {:else}
-            <div class="card loading" aria-hidden="true" style:min-height={grid && !titles && !artists ? "0" : undefined}>
-              {#if mode !== 'list'}<Artwork track={undefined} art={null} size={grid ? undefined : 40} />{/if}
+            <!-- Built as a card is, with empty lines, so it is exactly as tall: the rows are measured from cards. -->
+            <div class="card loading" aria-hidden="true">
+              {#if mode !== 'list'}<span class="cover"><Artwork track={undefined} art={null} size={grid ? undefined : 40} /></span>{/if}
+              {#if grid}
+                {#if titles}<span class="title">&nbsp;</span>{/if}
+                {#if artists}<span class="artist">&nbsp;</span>{/if}
+              {:else}
+                <span class="text"><span class="title">&nbsp;</span><span class="artist">&nbsp;</span></span>
+              {/if}
             </div>
           {/if}
         </li>
@@ -776,9 +787,6 @@
     margin: 0;
   }
 
-  .rows .loading {
-    min-height: 0;
-  }
 
   .card:hover .cover,
   .rows .card:hover {
@@ -841,7 +849,6 @@
   }
 
   .loading {
-    min-height: calc(var(--card) + 40px);
     cursor: default;
   }
 

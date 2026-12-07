@@ -43,6 +43,9 @@ const PROBE_MS = 1000;
 /** How long a jam guest waits for an answer before saying it's reconnecting. */
 const QUIET_MS = 1000;
 
+/** A jam guest's connection steps, for the log (Android: logcat's Tauri/Console), with the time. */
+const trace = (what: string) => console.info(`jam guest ${new Date().toISOString().slice(11, 23)}: ${what}`);
+
 /** Guest connections checking theirs when the network changes (`lost`: the one in use went away). */
 const networkListeners = new Set<(lost: boolean) => void>();
 
@@ -145,11 +148,13 @@ class Engines {
   async join(ticket: JamTicket, name: string, token: string | null = null): Promise<string | null> {
     const body = { secret: ticket.secret, name, token };
     let way: { address: string; tunnel: boolean };
+    const since = Date.now();
     try {
       way = await reach(ticket);
     } catch {
       return "can't reach the host";
     }
+    trace(`found the way in ${Date.now() - since} ms: ${way.tunnel ? 'iroh' : way.address}`);
     try {
       let joined: JamJoined;
       if (canTunnel()) {
@@ -396,6 +401,7 @@ export class EngineClient {
    * LAN socket with it at once (an iroh one moves to the new network by itself).
    */
   #checkLink(lost: boolean) {
+    trace(`network changed${lost ? ' (lost)' : ''}, socket ${this.#socket?.readyState ?? 'none'}`);
     this.#backoff = 250;
     const socket = this.#socket;
     if (socket?.readyState !== WebSocket.OPEN) {
@@ -417,7 +423,7 @@ export class EngineClient {
   /** Handles `socket` as closed now and redials: its close event may itself take minutes (a dead network). */
   #drop(socket: WebSocket) {
     if (socket !== this.#socket || socket.readyState !== WebSocket.OPEN) return;
-    console.warn('no answer from the host: redialling');
+    trace('no answer from the host: redialling');
     const closed = socket.onclose;
     socket.onclose = null;
     socket.onmessage = null;
@@ -633,7 +639,9 @@ export class EngineClient {
     if (this.guest && this.#attempts > 0) {
       // A dropped guest joins again, in its own place while the host still has it.
       // shortcut: the host lets a guest go with its last connection, so after a real drop the new token is a new guest and songs added before no longer count as its own; keep a guest's place for a while on the host if that matters.
+      const since = Date.now();
       const why = await engines.rejoin();
+      trace(`rejoined in ${Date.now() - since} ms: ${why ?? `ok via ${engines.guest?.tunnel ? 'iroh' : engines.guest?.address}`}`);
       if (this.#closed) return;
       if (why === 'unreachable') return this.#retry();
       if (why) {
@@ -664,7 +672,9 @@ export class EngineClient {
     const wait = { own: undefined, lan: CONNECT_TIMEOUT_MS, tunnel: TUNNEL_TIMEOUT_MS }[route.kind];
     const timeout = wait ? setTimeout(() => socket.close(), wait) : undefined;
 
+    const dialled = Date.now();
     socket.onopen = () => {
+      if (this.guest) trace(`open via ${route.kind} in ${Date.now() - dialled} ms`);
       opened = true;
       clearTimeout(timeout);
       this.status = 'open';
@@ -678,6 +688,7 @@ export class EngineClient {
     };
     socket.onmessage = (e) => this.#handle(JSON.parse(e.data) as ServerMessage);
     socket.onclose = (e) => {
+      if (this.guest) trace(`closed (${e.code}) after ${opened ? 'opening' : `${Date.now() - dialled} ms, never open`}`);
       clearTimeout(timeout);
       clearTimeout(this.#stall);
       this.#stall = undefined;
@@ -742,6 +753,7 @@ export class EngineClient {
     this.#quiet ??= setTimeout(() => {
       this.#quiet = undefined;
       this.answering = false;
+      trace('not answering');
     }, QUIET_MS);
     if (this.#stall) return;
     const socket = this.#socket;
@@ -760,6 +772,7 @@ export class EngineClient {
     this.#quiet = undefined;
     clearTimeout(this.#stall);
     this.#stall = undefined;
+    if (!this.answering) trace('answering again');
     this.answering = true;
     this.#dispatch(message);
     // After the message is handled: an answer leaves its request's place, which mustn't count as waiting
