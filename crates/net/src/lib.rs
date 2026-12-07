@@ -13,7 +13,7 @@ use iroh::endpoint::{ConnectError, ConnectionError};
 pub use iroh::endpoint::{Connection, ReadExactError, RecvStream, SendStream};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
-    endpoint::{AfterHandshakeOutcome, BindOpts, EndpointHooks, presets},
+    endpoint::{AfterHandshakeOutcome, BindOpts, EndpointHooks, LocalTransportAddr, presets},
 };
 use protocol::{Reach, Route};
 use serde::{Deserialize, Serialize};
@@ -274,12 +274,44 @@ pub fn reach(conn: &Connection) -> Reach {
 }
 
 /// Whether `conn` reaches its peer on the LAN: it has a direct path to a
-/// private address. Not only the selected one: just after the handshake
-/// (which ran over it) none may be selected yet.
+/// private address, or a global IPv6 one in our own network ([`same_lan`]).
+/// Not only the selected one: just after the handshake (which ran over it)
+/// none may be selected yet.
 pub fn lan(conn: &Connection) -> bool {
-    conn.paths()
-        .iter()
-        .any(|p| matches!(p.remote_addr(), TransportAddr::Ip(a) if on_lan(a.ip())))
+    conn.paths().iter().any(|p| {
+        let local = match p.local_addr() {
+            LocalTransportAddr::Ip(ip) => *ip,
+            _ => None,
+        };
+        matches!(p.remote_addr(), TransportAddr::Ip(a) if same_lan(a.ip(), local))
+    })
+}
+
+/// Waits up to `within` for `conn` to run direct rather than through the
+/// relay: a connection's handshake often goes through the relay while the
+/// direct path is still being tried, a moment before it takes over.
+pub async fn direct_within(conn: &Connection, within: Duration) {
+    let mut events = conn.path_events();
+    let direct = async {
+        while reach(conn) == Reach::Relayed {
+            if n0_future::StreamExt::next(&mut events).await.is_none() {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(within, direct).await;
+}
+
+/// Whether `remote` is on the LAN, seen from our `local` address on the
+/// path to it: a private address, or a global IPv6 one in the same /64
+/// (a home network's IPv6 addresses are global, all in one /64).
+fn same_lan(remote: IpAddr, local: Option<IpAddr>) -> bool {
+    let prefix = |ip: IpAddr| match ip.to_canonical() {
+        IpAddr::V6(ip) => Some(ip.segments()[..4].to_vec()),
+        IpAddr::V4(_) => None,
+    };
+    on_lan(remote)
+        || local.is_some_and(|local| prefix(remote).is_some() && prefix(remote) == prefix(local))
 }
 
 /// How `conn` runs now: on the LAN if it can, as [`lan`] says.
@@ -575,6 +607,17 @@ mod tests {
         accepted.close(0u32.into(), b"duplicate");
         dialled.closed().await;
         assert!(!refused(&dialled));
+    }
+
+    #[test]
+    fn a_global_ipv6_address_in_our_own_network_is_on_the_lan() {
+        let ip = |a: &str| a.parse::<IpAddr>().unwrap();
+        let ours = Some(ip("2a02:8108:1:2:aaaa::1"));
+        assert!(same_lan(ip("2a02:8108:1:2:bbbb::7"), ours));
+        assert!(!same_lan(ip("2a02:8108:1:3:bbbb::7"), ours), "another /64");
+        assert!(!same_lan(ip("2a02:8108:1:2:bbbb::7"), None));
+        assert!(!same_lan(ip("8.8.8.8"), Some(ip("8.8.8.9"))));
+        assert!(same_lan(ip("192.168.1.5"), None));
     }
 
     #[test]

@@ -318,7 +318,8 @@ export class LibraryClient {
 
   /** Library details for a queued or playing track; `undefined` while being looked up. */
   details(track: TrackRef | undefined): LibraryTrack | null | undefined {
-    if (track?.source !== 'local') return null;
+    // `jam`: the song a jam host plays, played along with; its engine has the host's details.
+    if (track?.source !== 'local' && track?.source !== 'jam') return null;
     // Details can change with the library (e.g. new artwork).
     const revision = changes(this.engine) ?? -1;
     if (revision !== this.#revision && Date.now() - this.#refreshed >= SYNC_INTERVAL) {

@@ -25,7 +25,8 @@ use engine::{Engine, Follow};
 use futures_util::{SinkExt, StreamExt};
 use library::Library;
 use protocol::{
-    ClientMessage, Event, JamJoined, JamTicket, ListenNow, Listening, ServerMessage, TrackRef,
+    ClientMessage, Event, JamJoined, JamTicket, LibraryQuery, LibraryTrack, ListenNow, Listening,
+    QueryResult, ServerMessage, TrackRef,
 };
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 use tokio_tungstenite::tungstenite::Message;
@@ -116,8 +117,8 @@ pub(crate) async fn tell(
 ) {
     let mut states = engine.subscribe();
     let mut every = tokio::time::interval(TELL_EVERY);
-    // The entry whose file was looked up, and its id.
-    let mut file: Option<(u64, Option<i64>)> = None;
+    // The entry whose file was looked up: its id and library details.
+    let mut file: Option<(u64, Option<OwnFile>)> = None;
     loop {
         let changed = tokio::select! {
             _ = every.tick() => false,
@@ -140,17 +141,19 @@ pub(crate) async fn tell(
         let now = match heard {
             Some(heard) => {
                 let entry = heard.entry.id;
-                if file.is_none_or(|(e, _)| e != entry) {
+                if file.as_ref().is_none_or(|(e, _)| *e != entry) {
                     let track = heard.entry.track.clone();
                     file = Some((entry, own_file(library.clone(), track).await));
                 }
-                if let Some((_, Some(id))) = file {
+                let own = file.as_ref().and_then(|(_, own)| own.clone());
+                if let Some((id, _)) = own {
                     pairing.jam_told(id);
                 }
                 Some(ListenNow {
                     entry,
                     track: heard.entry.track,
-                    file: file.and_then(|(_, id)| id),
+                    file: own.as_ref().map(|(id, _)| *id),
+                    details: own.and_then(|(_, details)| details),
                     position_us: heard.position.as_micros() as u64,
                     at_us: clock_us(heard.at),
                     playing: heard.playing,
@@ -165,8 +168,12 @@ pub(crate) async fn tell(
     }
 }
 
-/// This engine's library id of `track`, if it plays it from its own files.
-async fn own_file(library: Option<Library>, track: TrackRef) -> Option<i64> {
+/// A song's library id here, and its details.
+type OwnFile = (i64, Option<LibraryTrack>);
+
+/// This engine's library id of `track`, if it plays it from its own files,
+/// and its details.
+async fn own_file(library: Option<Library>, track: TrackRef) -> Option<OwnFile> {
     let library = library?;
     tokio::task::spawn_blocking(move || {
         let path = PathBuf::from(&track.id);
@@ -174,7 +181,13 @@ async fn own_file(library: Option<Library>, track: TrackRef) -> Option<i64> {
             true => path,
             false => library.find(&track)?,
         };
-        library.own_id(&path)
+        let id = library.own_id(&path)?;
+        let paths = vec![path.to_string_lossy().into_owned()];
+        let details = match library.query(LibraryQuery::Lookup { paths }) {
+            Ok(QueryResult::Tracks { tracks, .. }) => tracks.into_iter().next(),
+            _ => None,
+        };
+        Some((id, details))
     })
     .await
     .ok()
@@ -192,6 +205,8 @@ pub(crate) struct Along {
     pub offset_ms: i32,
     pub playing: bool,
     pub problem: Option<String>,
+    /// The host's details of the song played along to, as a `jam` track.
+    pub details: Option<LibraryTrack>,
 }
 
 impl Along {
@@ -202,6 +217,7 @@ impl Along {
             offset_ms,
             playing: false,
             problem: None,
+            details: None,
         }
     }
 
@@ -394,6 +410,11 @@ async fn apply(
         id: format!("{host}:{file}"),
         ..now.track.clone()
     };
+    let details = now.details.clone().map(|d| LibraryTrack {
+        track: track.clone(),
+        ..d
+    });
+    pairing.set_along_details(details);
     let follow = Follow {
         entry: now.entry,
         track,

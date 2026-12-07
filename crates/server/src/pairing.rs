@@ -625,6 +625,20 @@ impl Pairing {
         }
     }
 
+    /// Keeps the host's details of the song played along to.
+    pub(crate) fn set_along_details(&self, details: Option<protocol::LibraryTrack>) {
+        if let Some(along) = &mut self.lock().listening {
+            along.details = details;
+        }
+    }
+
+    /// The host played along with, if it shows cover `art`: its owner.
+    pub(crate) fn along_art_owner(&self, art: &str) -> Option<String> {
+        let along = self.along()?;
+        let shows = along.details?.art.as_deref() == Some(art);
+        shows.then_some(along.ticket.engine_key)
+    }
+
     /// Where to dial the engine with `key`: a linked one, or the host this
     /// engine plays along with.
     pub(crate) fn address(&self, key: &str) -> Option<net::PeerAddr> {

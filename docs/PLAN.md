@@ -1254,6 +1254,27 @@ run fails, so the check catches drift. Not measured: two devices into one
 microphone (the tests stay muted), the Opus and relay paths, and
 Android's AAudio latency.
 
+Fixes from the first run on a phone (2026-12-07; a muted test engine as
+host, the phone on the same Wi-Fi, clocks compared over adb, ±16 ms):
+
+- **Starts land tight.** The phone started ~78 ms late and the speed steering
+  (≤0.5 %) took ~12 s to make it up, overshooting by 15 ms. Now the first
+  check after a start that is off by more than 25 ms starts again, earlier
+  by what it missed, and keeps that correction for later starts (at most
+  two restarts per jump, then speed steering takes what is left). After:
+  flat from the first sample (−6 to −13 ms between runs, within the adb
+  clock error; under 0.3 ms of spread within a run), after a seek too.
+- **The original on the same network.** The phone streamed Opus 256 over
+  a direct path to the host's global IPv6 address: `net::lan` counted only
+  private addresses. A global IPv6 address in the same /64 as our end of
+  the path now counts as the LAN, and a new connection waits up to 1 s for
+  a direct path before the quality is chosen (the handshake often runs
+  through the relay). After: `original`, route `lan`.
+- **Covers.** The host sends its library details of the song with what it
+  plays; the guest answers lookups of the `jam` song with them, and fetches
+  the cover from the host (listening guests may ask for covers, nothing
+  else, over `motif/art`).
+
 ## Phase 1 plan: desktop player
 
 *Done 2026-10-26: all eight milestones below. CUE sheets and tracker, game

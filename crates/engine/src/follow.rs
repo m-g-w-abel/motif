@@ -39,6 +39,12 @@ pub const LEAD: Duration = Duration::from_millis(150);
 /// How long after a start the audio is left alone: what is heard at first
 /// is still the silence before it.
 const SETTLE: Duration = Duration::from_millis(300);
+/// A start that lands further off than this, once settled, starts again
+/// corrected by what it missed: speed changes would take seconds to make
+/// it up (60 ms at 0.5 % is 12 s).
+const NEAR: Duration = Duration::from_millis(25);
+/// How many times a start is tried again before steering takes what it got.
+const RESTARTS: u32 = 2;
 /// Speed change per second of error, and per second of error a second:
 /// slow enough to stay stable behind the half second the audio buffer
 /// holds (a change is heard that much later).
@@ -68,6 +74,13 @@ pub struct Follower {
     /// Steering waits till then.
     settled: Option<Instant>,
     last: Option<Instant>,
+    /// Added to where starts start (s): what starts were found to miss,
+    /// e.g. a device that starts its audio late.
+    correction: f64,
+    /// The first step after a start checks where it landed.
+    checking: bool,
+    /// Starts tried again since the last jump.
+    restarts: u32,
 }
 
 impl Follower {
@@ -82,6 +95,9 @@ impl Follower {
             }
         };
         self.start |= jumped;
+        if jumped {
+            self.restarts = 0;
+        }
         self.target = Some(target);
     }
 
@@ -96,7 +112,9 @@ impl Follower {
         let at = now + LEAD;
         self.settled = Some(at + SETTLE);
         self.last = None;
-        Some((target.at(at), at))
+        self.checking = true;
+        let position = target.at(at).as_secs_f64() + self.correction;
+        Some((Duration::from_secs_f64(position.max(0.0)), at))
     }
 
     /// What to do now that `heard` (of the entry followed) is heard.
@@ -121,6 +139,17 @@ impl Follower {
         }
         // Ahead (positive): slow down.
         let error = heard.as_secs_f64() - want.as_secs_f64();
+        if std::mem::take(&mut self.checking)
+            && heard.abs_diff(want) > NEAR
+            && self.restarts < RESTARTS
+        {
+            self.restarts += 1;
+            self.correction -= error;
+            self.start = true;
+            return self
+                .start(now)
+                .map_or(Step::Wait, |(p, at)| Step::Start(p, at));
+        }
         let dt = self.last.map_or(0.0, |last| (now - last).as_secs_f64());
         self.last = Some(now);
         // The integral alone may at most make up the largest change.
@@ -195,6 +224,73 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A start that lands 60 ms late (a device that starts late every time)
+    /// starts once more, earlier by what it missed, rather than taking
+    /// seconds of speed change to catch up; the next start lands right away.
+    #[test]
+    fn a_start_that_lands_off_starts_again_corrected() {
+        let late = Duration::from_millis(60);
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        f.retarget(target(1, 0, t0, true), t0);
+        // The device: whatever it is told to start is heard `late` behind.
+        let heard = |start: (Duration, Instant), now: Instant| start.0 + (now - start.1) - late;
+        let first = f.start(t0).unwrap();
+        let now = first.1 + SETTLE;
+        let second = match f.step(heard(first, now), now) {
+            Step::Start(p, at) => (p, at),
+            other => panic!("expected a start again, got {other:?}"),
+        };
+        let now = second.1 + SETTLE;
+        let error = heard(second, now).abs_diff(f.target().unwrap().at(now));
+        assert!(error < Duration::from_millis(1), "{error:?}");
+        assert!(matches!(f.step(heard(second, now), now), Step::Speed(_)));
+        // A seek later lands right at once: the correction is kept.
+        f.retarget(target(1, 60_000, now, true), now);
+        let third = f.start(now).unwrap();
+        let now = third.1 + SETTLE;
+        let error = heard(third, now).abs_diff(f.target().unwrap().at(now));
+        assert!(error < Duration::from_millis(1), "{error:?}");
+        assert!(matches!(f.step(heard(third, now), now), Step::Speed(_)));
+    }
+
+    /// A small leftover is steered, not started again (a restart is heard).
+    #[test]
+    fn a_start_that_lands_near_is_steered() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        f.retarget(target(1, 0, t0, true), t0);
+        let (p, at) = f.start(t0).unwrap();
+        let now = at + SETTLE;
+        let heard = p + SETTLE + Duration::from_millis(10);
+        assert!(matches!(f.step(heard, now), Step::Speed(s) if s < 1.0));
+    }
+
+    /// Starts that land off at random are tried again a few times, not forever.
+    #[test]
+    fn restarts_are_limited() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        f.retarget(target(1, 0, t0, true), t0);
+        let (mut p, mut at) = f.start(t0).unwrap();
+        let mut starts = 1;
+        for i in 0..10 {
+            let now = at + SETTLE;
+            // Off by ±80 ms in turn: no correction ever lands.
+            let off = Duration::from_millis(80);
+            let heard = if i % 2 == 0 {
+                p + SETTLE + off
+            } else {
+                p + SETTLE - off
+            };
+            if let Step::Start(p2, at2) = f.step(heard, now) {
+                starts += 1;
+                (p, at) = (p2, at2);
+            }
+        }
+        assert!(starts <= 1 + RESTARTS as usize, "{starts}");
     }
 
     /// The audio runs 0.2 % fast (a device clock that is off): steered by

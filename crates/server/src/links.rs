@@ -66,14 +66,14 @@ pub(crate) async fn run(
         let gate = pairing.clone();
         let linked: net::Admit = Arc::new(move |key, alpn| {
             // The host this engine plays along with, dialled (listen.rs).
-            if matches!(alpn, Alpn::Jam | Alpn::Files) && gate.along_with(key) {
+            if matches!(alpn, Alpn::Jam | Alpn::Files | Alpn::Art) && gate.along_with(key) {
                 return true;
             }
             if alpn == Alpn::Jam {
                 return gate.jam_admits(key);
             }
-            // Jam guests playing along fetch the songs (listen.rs).
-            if alpn == Alpn::Files && gate.jam_listening(key) {
+            // Jam guests playing along fetch the songs and covers (listen.rs).
+            if matches!(alpn, Alpn::Files | Alpn::Art) && gate.jam_listening(key) {
                 return true;
             }
             let linked = gate.is_linked(key);
@@ -184,7 +184,8 @@ async fn keep_links(
                 let Some((alpn, conn)) = accepted else { return };
                 let serves = matches!(alpn, Alpn::Sync | Alpn::Catalog | Alpn::Files | Alpn::Art);
                 let key = net::key(&conn);
-                let listens = alpn == Alpn::Files && pairing.jam_listening(&key);
+                let listens =
+                    matches!(alpn, Alpn::Files | Alpn::Art) && pairing.jam_listening(&key);
                 if serves && !listens && !pairing.syncs_here(&key) {
                     net::sync_off(&conn);
                     continue;
@@ -236,7 +237,9 @@ async fn keep_links(
                     (Alpn::Art, Some(library)) => {
                         let gate = pairing.clone();
                         let linked: net::Linked = Arc::new(move |key| gate.syncs_here(key));
-                        tasks.spawn(art::serve(library.clone(), conn, linked));
+                        let gate = pairing.clone();
+                        let listens: net::Linked = Arc::new(move |key| gate.jam_listening(key));
+                        tasks.spawn(art::serve(library.clone(), conn, linked, listens));
                     }
                     _ => conn.close(2u32.into(), b"not yet"),
                 }

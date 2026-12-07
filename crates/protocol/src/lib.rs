@@ -335,6 +335,9 @@ pub struct ListenNow {
     /// can't send it (a song it streams from elsewhere).
     #[ts(type = "number | null")]
     pub file: Option<i64>,
+    /// The host's library details of it (title, album, cover key…), shown
+    /// by the guest for the song it plays along to.
+    pub details: Option<LibraryTrack>,
     #[ts(type = "number")]
     pub position_us: u64,
     #[ts(type = "number")]

@@ -461,6 +461,33 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         return Ok(QueryResult::Heard { heard });
     }
     let library = state.library.clone().ok_or("this engine has no library")?;
+    // The song played along to (listen.rs) is the host's: its details came with it.
+    if let LibraryQuery::Lookup { paths } = &query
+        && let Some(along) = state.pairing.along().and_then(|a| a.details)
+        && paths.contains(&along.track.id)
+    {
+        let paths = paths
+            .iter()
+            .filter(|p| **p != along.track.id)
+            .cloned()
+            .collect();
+        let found =
+            tokio::task::spawn_blocking(move || library.query(LibraryQuery::Lookup { paths }));
+        let found = found
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let QueryResult::Tracks { mut tracks, .. } = found else {
+            return Err("unexpected lookup result".into());
+        };
+        tracks.push(along);
+        let total = tracks.len() as u32;
+        return Ok(QueryResult::Tracks {
+            total,
+            offset: 0,
+            tracks,
+        });
+    }
     if matches!(
         query,
         LibraryQuery::Play { .. }

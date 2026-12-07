@@ -22,8 +22,12 @@ const SETTLE_MS = 1500;
 fs.rmSync(dir, { recursive: true, force: true });
 const music = path.join(dir, "music");
 fs.mkdirSync(music, { recursive: true });
+const cover = path.join(dir, "cover.png");
+execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", cover]);
 for (let t = 1; t <= 3; t++) {
   execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", `anoisesrc=d=25:a=0.3:s=${t}`,
+    // A cover, which B shows for the song it plays along to.
+    "-i", cover, "-map", "0", "-map", "1", "-c:v", "png", "-disposition:v", "attached_pic",
     "-c:a", "flac", "-metadata", `title=T${t}`, "-metadata", "artist=Host", "-metadata", "album=Host",
     "-metadata", `track=${t}`, path.join(music, `${t}.flac`)]);
 }
@@ -142,6 +146,13 @@ async function settles(label, since) {
 const failures = [];
 const check = (label, worst) => { if (worst > WITHIN_MS) failures.push(`${label}: ${worst.toFixed(1)} ms`); };
 await settles("joining", t0);
+// B shows the host's details and cover for the song it plays along to.
+const playing = (await b.q({ type: "heard" })).heard.track;
+const found = await b.q({ type: "lookup", paths: [playing.id] });
+const art = found.tracks?.[0]?.art;
+const coverStatus = art ? (await fetch(`http://127.0.0.1:${PORTS.b}/art/${art}`)).status : null;
+console.log(`B's ${playing.source} song: details ${found.tracks?.length ? "found" : "missing"}, cover ${art} → ${coverStatus}`);
+if (coverStatus !== 200) failures.push(`B shows no cover (${art} → ${coverStatus})`);
 console.log("latency reported:", (await b.q({ type: "heard" })).heard.latency_us / 1000, "ms on B");
 check("steady", await measure(`steady, ${drift * 100} % drift`, 15000));
 

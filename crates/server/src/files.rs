@@ -101,6 +101,10 @@ const IN_FLIGHT: usize = 4;
 const STALL: Duration = Duration::from_secs(8);
 /// How long dialling a linked engine may take.
 const DIAL: Duration = Duration::from_secs(5);
+/// How long a new connection may wait for a direct path before the quality
+/// is chosen: on the same network it takes over a moment after the
+/// handshake, which often runs through the relay.
+const DIRECT: Duration = Duration::from_secs(1);
 /// How often a download tells how far it is.
 const TELL: Duration = Duration::from_millis(250);
 
@@ -540,7 +544,9 @@ async fn connect(
     (from, tell): (String, watch::Sender<Option<StreamState>>),
 ) -> Result<Dialled, String> {
     let conn = net.connect(key, addr, Alpn::Files).await?;
+    net::direct_within(&conn, DIRECT).await;
     let quality = quality(&conn);
+    tracing::info!(id, ?quality, route = ?net::route(&conn), "streaming a linked track");
     let started = match quality {
         Quality::Original => None,
         _ => ask(&conn, id, Duration::ZERO, quality).await?,
