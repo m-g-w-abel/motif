@@ -1649,7 +1649,7 @@ pub(crate) mod tests {
 
     /// Engine `secret`'s endpoint, linked with everyone (the gate is net's).
     async fn endpoint(secret: u8) -> Net {
-        Net::bind([secret; 32], 0, &net::Relays::Off, Arc::new(|_| true))
+        Net::bind([secret; 32], 0, &net::Relays::Off, Arc::new(|_, _| true))
             .await
             .unwrap()
     }

@@ -16,9 +16,9 @@ use std::{
 use axum::http::StatusCode;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use protocol::{
-    Connection, LanState, LinkState, MpdState, NetState, PairRequest, Paired, PairedDevice,
-    PairingAction, PairingCode, PairingCommand, PairingLogEntry, PairingState, PendingDevice,
-    Preset, Qualities, Quality, QualityFor, Reach, Scope,
+    Connection, JamJoin, JamJoined, JamState, LanState, LinkState, MpdState, NetState, PairRequest,
+    Paired, PairedDevice, PairingAction, PairingCode, PairingCommand, PairingLogEntry,
+    PairingState, PendingDevice, Preset, Qualities, Quality, QualityFor, Reach, Scope,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, oneshot, watch};
@@ -40,6 +40,8 @@ const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 pub(crate) enum Who {
     Local,
     Device(String),
+    /// A jam guest ([`protocol::JamGuest::id`]).
+    Guest(u32),
 }
 
 #[derive(Clone)]
@@ -88,6 +90,9 @@ struct Saved {
     /// this one, for [`TELL_FOR`] at most.
     #[serde(default)]
     to_tell: HashMap<String, u64>,
+    /// App guests of jams, by key.
+    #[serde(default)]
+    jam_guests: Vec<protocol::KnownGuest>,
 }
 
 impl Default for Saved {
@@ -105,6 +110,7 @@ impl Default for Saved {
             downloads_on_metered: false,
             full_size_covers: false,
             to_tell: HashMap::new(),
+            jam_guests: Vec::new(),
         }
     }
 }
@@ -174,6 +180,8 @@ struct Inner {
     /// Linked engines that said on meeting that they don't sync with this
     /// one ([`Pairing::syncs_with`]); till then they are taken to.
     sync_off_there: HashSet<String>,
+    /// The jam session open now; it ends with the engine.
+    jam: Option<crate::jam::Session>,
 }
 
 impl Pairing {
@@ -242,6 +250,7 @@ impl Pairing {
                 net: None,
                 metered: false,
                 sync_off_there: HashSet::new(),
+                jam: None,
             }),
             state: watch::Sender::new(PairingState::default()),
             store: crate::files::Store::new(streams),
@@ -387,7 +396,7 @@ impl Pairing {
     }
 
     /// The relays the endpoint should use, or `None` when it has nobody to
-    /// talk to: no links and no forgotten engine to tell.
+    /// talk to: no links, no forgotten engine to tell and no jam.
     pub(crate) fn wanted_relays(&self) -> Option<net::Relays> {
         let inner = self.lock();
         let saved = &inner.saved;
@@ -396,7 +405,8 @@ impl Pairing {
             || saved
                 .to_tell
                 .values()
-                .any(|&at| now.saturating_sub(at) < TELL_FOR_MS);
+                .any(|&at| now.saturating_sub(at) < TELL_FOR_MS)
+            || inner.jam.is_some();
         needed.then(|| match (saved.internet, &saved.own_relay) {
             (false, _) => net::Relays::Off,
             (true, Some(url)) => net::Relays::Own(url.clone()),
@@ -461,6 +471,85 @@ impl Pairing {
             inner.iroh_port = port;
             self.publish(&inner);
         }
+    }
+
+    /// Where the endpoint can be reached changed: a jam's ticket shows it.
+    pub(crate) fn addr_changed(&self) {
+        let inner = self.lock();
+        if inner.jam.is_some() {
+            self.publish(&inner);
+        }
+    }
+
+    /// Joins the open jam as `name`, with the session secret; `key` is the
+    /// device key of a guest that came over iroh, which proved it.
+    pub(crate) fn jam_join(
+        &self,
+        join: &JamJoin,
+        key: Option<&str>,
+    ) -> Result<JamJoined, &'static str> {
+        let mut inner = self.lock();
+        let inner = &mut *inner;
+        let session = inner.jam.as_mut().ok_or("no jam is on")?;
+        let joined = session.join(&mut inner.saved.jam_guests, join, key)?;
+        if key.is_some() {
+            self.save(inner);
+        }
+        self.publish(inner);
+        Ok(joined)
+    }
+
+    /// The jam guest holding `token`.
+    pub(crate) fn jam_guest(&self, token: &str) -> Option<u32> {
+        self.lock().jam.as_ref()?.guest(token)
+    }
+
+    /// Whether the key may open a jam connection: a session is open and the
+    /// key isn't blocked.
+    pub(crate) fn jam_admits(&self, key: &str) -> bool {
+        let inner = self.lock();
+        inner.jam.is_some() && !crate::jam::blocked(&inner.saved.jam_guests, key)
+    }
+
+    /// Whether `proof` is the open session's secret.
+    pub(crate) fn jam_proves(&self, proof: &[u8]) -> bool {
+        let inner = self.lock();
+        inner.jam.as_ref().is_some_and(|s| s.proves(proof))
+    }
+
+    /// Keeps a guest's iroh connection, to close when it leaves or the
+    /// session ends (at once, if none is open).
+    pub(crate) fn jam_dialled(&self, conn: &net::Connection) {
+        match &mut self.lock().jam {
+            Some(session) => session.dialled(conn),
+            None => crate::jam::ended(conn),
+        }
+    }
+
+    /// Lists a guest's new connection, like [`Pairing::connected`];
+    /// `None`: it is no longer in the jam.
+    pub(crate) fn jam_connected(&self, guest: u32) -> Option<(u32, Arc<Notify>)> {
+        let mut inner = self.lock();
+        let socket = inner.next_id();
+        let close = inner.jam.as_mut()?.connected(guest, socket)?;
+        Some((socket, close))
+    }
+
+    /// A guest's connection closed; with its last one it leaves the jam.
+    pub(crate) fn jam_disconnected(&self, guest: u32, socket: u32) {
+        let mut inner = self.lock();
+        if let Some(session) = &mut inner.jam
+            && session.disconnected(guest, socket)
+        {
+            self.publish(&inner);
+        }
+    }
+
+    /// What `guest` sees of its jam: the host's name and the guests'.
+    pub(crate) fn jam_view(&self, guest: u32) -> Option<(String, Vec<String>)> {
+        let inner = self.lock();
+        let guests = inner.jam.as_ref()?.names(guest)?;
+        Some((inner.name(), guests))
     }
 
     /// How the linked engine with `key` is reached now.
@@ -539,7 +628,9 @@ impl Pairing {
             .map(|c| c.expires_at_ms)
             .filter(|&at| at > engine::wall_clock_ms());
         let wanted = inner.saved.lan
-            && (expires.is_some() || !inner.pending.is_empty() || !inner.saved.devices.is_empty());
+            && (expires.is_some() || !inner.pending.is_empty() || !inner.saved.devices.is_empty())
+            // A jam opens it for the session, whatever the switch says.
+            || inner.jam.is_some();
         (wanted, expires)
     }
 
@@ -631,6 +722,8 @@ impl Pairing {
     pub(crate) fn scopes(&self, who: &Who) -> Vec<Scope> {
         match who {
             Who::Local => Preset::Full.scopes(),
+            // Only reads and adds (`guest_may` in lib.rs), checked apart.
+            Who::Guest(_) => Vec::new(),
             Who::Device(id) => self
                 .lock()
                 .saved
@@ -651,6 +744,7 @@ impl Pairing {
         let device = match who {
             Who::Local => None,
             Who::Device(device) => Some(device.clone()),
+            Who::Guest(_) => None,
         };
         let close = Arc::new(Notify::new());
         // Last seen is saved on disconnecting only: connected devices show as
@@ -999,6 +1093,26 @@ impl Pairing {
             PairingCommand::SetEngineKey { .. } => {
                 return Err("only a paired device has an engine key to send".into());
             }
+            PairingCommand::StartJam => {
+                inner.jam.get_or_insert_with(crate::jam::Session::new);
+            }
+            PairingCommand::EndJam => {
+                if let Some(session) = inner.jam.take() {
+                    session.end();
+                }
+            }
+            PairingCommand::KickGuest { guest } => {
+                inner.jam.as_mut().ok_or("no jam is on")?.kick(guest)?;
+            }
+            PairingCommand::BlockGuest { guest } => {
+                let session = inner.jam.as_mut().ok_or("no jam is on")?;
+                if let Some(key) = session.kick(guest)? {
+                    crate::jam::block(&mut inner.saved.jam_guests, &key, true);
+                }
+            }
+            PairingCommand::UnblockGuest { key } => {
+                crate::jam::block(&mut inner.saved.jam_guests, &key, false);
+            }
             PairingCommand::Disconnect { connection } => {
                 let (_, close) = inner
                     .connections
@@ -1125,6 +1239,13 @@ impl Pairing {
                         })
                     })
                     .collect(),
+            },
+            jam: JamState {
+                session: inner.jam.as_ref().map(|session| {
+                    let net = inner.net.as_ref().map(net::Net::addr);
+                    session.state(&self.0.engine_key, net, addresses)
+                }),
+                known: inner.saved.jam_guests.clone(),
             },
         });
     }
@@ -1283,7 +1404,7 @@ fn hostname() -> Option<String> {
     }
 }
 
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     let name: String = name.trim().chars().take(NAME_CAP).collect();
     if name.is_empty() {
         "Unnamed device".into()
@@ -1305,6 +1426,11 @@ fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).expect("the OS has a random source");
     bytes
+}
+
+/// A new secret or token.
+pub(crate) fn random_hex() -> String {
+    hex(&random::<32>())
 }
 
 fn hash(token: &str) -> String {

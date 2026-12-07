@@ -10,7 +10,8 @@
 //! swaps catalogs ([`net::Alpn::Catalog`], catalog.rs) when they meet and
 //! after each change here; unlinking drops that engine's catalog. It serves
 //! this engine's tracks to them ([`net::Alpn::Files`], files.rs), and their
-//! apps control it from away ([`net::Alpn::Remote`], tunnel.rs).
+//! apps control it from away ([`net::Alpn::Remote`], tunnel.rs). It also
+//! runs while a jam session is open, for guests ([`net::Alpn::Jam`], jam.rs).
 //! Connections for other purposes are refused until the features that use
 //! them exist.
 
@@ -26,7 +27,7 @@ use net::{Alpn, Connection, Net};
 use protocol::{LibraryStatus, Reach};
 use tokio::{sync::mpsc, task::JoinSet};
 
-use crate::{Pairing, art, catalog, files, sync, tunnel};
+use crate::{Pairing, art, catalog, files, jam, sync, tunnel};
 
 // shortcut: a fixed retry; back off if unreachable engines cost battery.
 const RETRY: Duration = Duration::from_secs(60);
@@ -63,7 +64,10 @@ pub(crate) async fn run(
             continue;
         };
         let gate = pairing.clone();
-        let linked: net::Linked = Arc::new(move |key| {
+        let linked: net::Admit = Arc::new(move |key, alpn| {
+            if alpn == Alpn::Jam {
+                return gate.jam_admits(key);
+            }
             let linked = gate.is_linked(key);
             if !linked {
                 // Refused: an engine forgotten here learns it now.
@@ -92,6 +96,7 @@ pub(crate) async fn run(
             // The endpoint closed under us: start again.
             () = keep_links(&net, &pairing, library.as_ref(), tunnels.as_ref()) => {}
             () = changed => {}
+            () = net.follow_addr(|| pairing.addr_changed()) => {}
         }
         net.close().await;
         pairing.set_net(None);
@@ -174,7 +179,8 @@ async fn keep_links(
                     net::sync_off(&conn);
                     continue;
                 }
-                if alpn != Alpn::Link {
+                // Jam guests aren't linked: the session closes theirs.
+                if !matches!(alpn, Alpn::Link | Alpn::Jam) {
                     let mut shared = lock(&links);
                     shared.accepted.retain(|(_, c)| c.close_reason().is_none());
                     shared.accepted.push((alpn, conn.clone()));
@@ -203,6 +209,13 @@ async fn keep_links(
                         let transfers = pairing.store().transfers();
                         tasks.spawn(files::serve(library.clone(), conn, linked, None, transfers));
                     }
+                    (Alpn::Jam, _) => match tunnels {
+                        Some(tunnels) => {
+                            pairing.jam_dialled(&conn);
+                            tasks.spawn(jam::accept(pairing.clone(), conn, tunnels.clone()));
+                        }
+                        None => conn.close(2u32.into(), b"not yet"),
+                    },
                     (Alpn::Remote, _) => match tunnels {
                         Some(tunnels) => {
                             tasks.spawn(tunnel::accept(conn, tunnels.clone()));
@@ -949,7 +962,7 @@ mod tests {
         tokio::spawn(run(b.clone(), 0, Some(library_b), None));
         let b_port = bound(&b).await;
         // A's side by hand: a sync session B accepts and waits on.
-        let net_a = Net::bind(a.secret(), 0, &net::Relays::Off, Arc::new(|_| true))
+        let net_a = Net::bind(a.secret(), 0, &net::Relays::Off, Arc::new(|_, _| true))
             .await
             .unwrap();
         let at_b = net::PeerAddr {

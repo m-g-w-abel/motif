@@ -14,6 +14,7 @@ mod art;
 mod catalog;
 mod downloads;
 mod files;
+mod jam;
 mod lan;
 mod links;
 mod live;
@@ -160,6 +161,7 @@ fn app(live: live::Live, config: Config) -> Router {
         .route("/art/{key}", get(art))
         .route("/images", get(images))
         .route("/pair", pair_route)
+        .route("/jam", post(join_jam))
         .with_state(AppState {
             engine: live.engine().clone(),
             live,
@@ -230,6 +232,9 @@ fn authorise(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
     if let Some(token) = bearer.or(token) {
+        if let Some(guest) = state.pairing.jam_guest(token) {
+            return Some(Who::Guest(guest));
+        }
         let device = state.pairing.authenticate(token)?;
         let from = dialler.map(|Extension(ConnectInfo(tunnel::Dialler(key)))| key);
         let own = !tunnel::tunnelled(peer)
@@ -263,6 +268,24 @@ async fn pair(
     match state.pairing.redeem(request, peer).await {
         Ok(paired) => Json(paired).into_response(),
         Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// A jam guest joins with the ticket's secret, on the LAN or over iroh
+/// (jam.rs), where its device key is known.
+async fn join_jam(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    dialler: Dialler,
+    Json(join): Json<protocol::JamJoin>,
+) -> Response {
+    if !reachable(&state, peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let key = dialler.map(|Extension(ConnectInfo(tunnel::Dialler(key)))| key);
+    match state.pairing.jam_join(&join, key.as_deref()) {
+        Ok(joined) => Json(joined).into_response(),
+        Err(why) => (StatusCode::FORBIDDEN, why).into_response(),
     }
 }
 
@@ -493,6 +516,49 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
     }
 }
 
+/// What a jam guest may send: searching and browsing the library, and
+/// adding to the queue. Anything not listed is refused, new queries too:
+/// not the host's folders, listening history or downloads.
+fn guest_may(message: &ClientMessage) -> bool {
+    match message {
+        ClientMessage::Command { command, .. } => {
+            matches!(
+                command,
+                Command::Enqueue { .. } | Command::EnqueueNext { .. }
+            )
+        }
+        ClientMessage::Query { query, .. } => matches!(
+            query,
+            LibraryQuery::Status
+                | LibraryQuery::Tracks { .. }
+                | LibraryQuery::Groups { .. }
+                | LibraryQuery::Albums { .. }
+                | LibraryQuery::Artists { .. }
+                | LibraryQuery::AlbumTracks { .. }
+                | LibraryQuery::AlbumPosition { .. }
+                | LibraryQuery::Lookup { .. }
+                | LibraryQuery::Playlists
+                | LibraryQuery::PlaylistTracks { .. }
+                | LibraryQuery::Waveform { .. }
+                | LibraryQuery::Lyrics { .. }
+        ),
+        ClientMessage::Subscribe { .. } => true,
+        ClientMessage::SetIntegrations { .. } | ClientMessage::Pairing { .. } => false,
+    }
+}
+
+/// Why `who` may not send `message`, if it may not.
+fn refusal(pairing: &Pairing, who: &Who, message: &ClientMessage) -> Option<String> {
+    match (who, required_scope(message)) {
+        (Who::Guest(_), _) if !guest_may(message) => {
+            Some("not allowed: jam guests can only add".into())
+        }
+        (Who::Guest(_), _) | (_, None) => None,
+        (who, Some(scope)) => (!pairing.allows(who, scope))
+            .then(|| format!("not allowed: needs the {scope:?} permission")),
+    }
+}
+
 /// Browsers let any website open a WebSocket to localhost, so a page must come
 /// from this machine or be the Tauri window. Clients that send no `Origin`
 /// are not browsers and can't be driven by a website. Only asked for
@@ -517,7 +583,14 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
     } else {
         peer.to_string()
     };
-    let (connection, close) = state.pairing.connected(&who, address);
+    let (connection, close) = match who {
+        Who::Guest(guest) => match state.pairing.jam_connected(guest) {
+            Some(listed) => listed,
+            // Kicked between authorising and now.
+            None => return,
+        },
+        _ => state.pairing.connected(&who, address),
+    };
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(32);
 
@@ -560,6 +633,8 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
         let _no_library = no_library;
         // What this connection may do, as last sent.
         let mut scopes: Option<Vec<Scope>> = None;
+        // What a guest last heard of its jam.
+        let mut jam = None;
         loop {
             // Biased towards the entries: the engine updates them before the
             // state that refers to them.
@@ -583,10 +658,19 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
                             break;
                         }
                     }
-                    if !now.contains(&Scope::Pairing) {
+                    if let Who::Guest(guest) = publisher_who {
+                        let Some((host, guests)) = pairing_handle.jam_view(guest) else { continue };
+                        let event = Event::Jam { host, guests };
+                        if jam.as_ref() == Some(&event) {
+                            continue;
+                        }
+                        jam = Some(event.clone());
+                        event
+                    } else if now.contains(&Scope::Pairing) {
+                        Event::Pairing { state }
+                    } else {
                         continue;
                     }
-                    Event::Pairing { state }
                 }
                 else => break,
             };
@@ -610,10 +694,9 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
         };
         let message = serde_json::from_str::<ClientMessage>(&text);
         if let Ok(message) = &message
-            && let Some(scope) = required_scope(message)
-            && !state.pairing.allows(&who, scope)
+            && let Some(error) = refusal(&state.pairing, &who, message)
         {
-            let error = Some(format!("not allowed: needs the {scope:?} permission"));
+            let error = Some(error);
             let reply = match *message {
                 ClientMessage::Query { id, .. } => ServerMessage::QueryResult {
                     id,
@@ -709,7 +792,10 @@ async fn session(socket: WebSocket, state: AppState, who: Who, peer: SocketAddr)
         }
     }
 
-    state.pairing.disconnected(connection);
+    match who {
+        Who::Guest(guest) => state.pairing.jam_disconnected(guest, connection),
+        _ => state.pairing.disconnected(connection),
+    }
     publisher.abort();
     if let Some(task) = bands {
         task.abort();
@@ -1466,5 +1552,258 @@ mod tests {
         assert_eq!(status(other, "GET", art).await, "HTTP/1.1 401 Unauthorized");
         let shown = pairing.subscribe().borrow().connected[0].address.clone();
         assert_eq!(shown, "internet");
+    }
+
+    fn jam_secret(pairing: &Pairing) -> String {
+        let state = pairing.subscribe();
+        let state = state.borrow();
+        state.jam.session.as_ref().unwrap().ticket.secret.clone()
+    }
+
+    /// Sends `json` and waits for the reply to it (`id` 1): its error.
+    async fn reply_error(
+        ws: &mut (
+                 impl StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>>
+                 + SinkExt<WsMessage>
+                 + Unpin
+             ),
+        json: &str,
+    ) -> Option<String> {
+        let _ = ws.send(WsMessage::Text(json.into())).await;
+        loop {
+            match next_message(ws).await {
+                ServerMessage::Response { id: 1, error }
+                | ServerMessage::QueryResult { id: 1, error, .. } => return error,
+                ServerMessage::Event {
+                    event: Event::Pairing { .. },
+                } => {
+                    panic!("pairing state is for the host")
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn closes(
+        ws: &mut (
+                 impl StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin
+             ),
+    ) {
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+        assert!(closed.await.is_ok(), "the socket stayed open");
+    }
+
+    /// A LAN guest joins with the secret, hears the jam, may add but do
+    /// nothing else, and is cut off when kicked.
+    #[tokio::test]
+    async fn jam_guests_join_on_the_lan_and_may_only_add() {
+        let pairing = Pairing::in_memory();
+        let addr = lan_server(pairing.clone()).await;
+        let join = |secret: &str| {
+            let body = format!(r#"{{"secret":"{secret}","name":"Ann"}}"#);
+            async move { http(addr, "POST", "/jam", &body).await }
+        };
+        assert!(
+            join("guess").await.starts_with("HTTP/1.1 403"),
+            "no session"
+        );
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let refused = join("guess").await;
+        assert!(refused.starts_with("HTTP/1.1 403") && refused.contains("wrong secret"));
+        let response = join(&jam_secret(&pairing)).await;
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        let joined: protocol::JamJoined = serde_json::from_str(body).unwrap();
+
+        let url = format!("ws://{addr}/ws?token={}", joined.token);
+        let (mut ws, _) = connect_async(&url).await.unwrap();
+        loop {
+            if let ServerMessage::Event {
+                event: Event::Jam { host, guests },
+            } = next_message(&mut ws).await
+            {
+                assert_eq!(
+                    (host, guests),
+                    (pairing.engine_name(), vec!["Ann".to_owned()])
+                );
+                break;
+            }
+        }
+        let add =
+            r#"{"id":1,"command":{"type":"enqueue","tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
+        assert_eq!(reply_error(&mut ws, add).await, None);
+        for json in [
+            r#"{"id":1,"command":{"type":"play"}}"#,
+            r#"{"id":1,"command":{"type":"clear_queue"}}"#,
+            r#"{"id":1,"pairing":{"type":"end_jam"}}"#,
+            r#"{"id":1,"query":{"type":"rescan"}}"#,
+            // Not the host's folders or listening history.
+            r#"{"id":1,"query":{"type":"folders","search":null,"offset":0,"limit":10}}"#,
+            r#"{"id":1,"query":{"type":"recently_played","offset":0,"limit":10}}"#,
+        ] {
+            let error = reply_error(&mut ws, json).await.expect(json);
+            assert!(error.starts_with("not allowed"), "{json}: {error}");
+        }
+        assert!(
+            pairing.subscribe().borrow().connected.is_empty(),
+            "guests aren't devices"
+        );
+
+        pairing
+            .command(protocol::PairingCommand::KickGuest {
+                guest: joined.guest,
+            })
+            .unwrap();
+        closes(&mut ws).await;
+        assert!(connect_async(&url).await.is_err(), "the token died with it");
+    }
+
+    /// Whether `conn` gets closed soon (a wrong secret, the session ended).
+    async fn closed_soon(conn: &net::Connection) -> bool {
+        tokio::time::timeout(std::time::Duration::from_secs(5), conn.closed())
+            .await
+            .is_ok()
+    }
+
+    /// An app guest over iroh: let in for any key while the session is open,
+    /// every stream proves the secret first, then it joins as on the LAN
+    /// with its key known; ending the session or blocking it shuts it out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn jam_guests_join_over_iroh_with_the_secret() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let pairing = Pairing::in_memory();
+        pairing
+            .command(protocol::PairingCommand::SetInternet { allowed: false })
+            .unwrap();
+        let config = Config {
+            addr: "127.0.0.1:0".parse().unwrap(),
+            ui: None,
+            library: None,
+            integrations: watch::channel(Default::default()).0,
+            pairing: pairing.clone(),
+        };
+        let (_, serve) = bind(Engine::spawn(engine::LocalFiles), config)
+            .await
+            .unwrap();
+        tokio::spawn(serve);
+        assert_eq!(pairing.iroh_port(), None, "no links, no jam: no endpoint");
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let port = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match pairing.iroh_port() {
+                    Some(port) => return port,
+                    None => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .expect("the jam started no endpoint");
+        let ticket = pairing
+            .subscribe()
+            .borrow()
+            .jam
+            .session
+            .clone()
+            .unwrap()
+            .ticket;
+        assert!(!ticket.direct.is_empty(), "the ticket says where to dial");
+
+        let guest = net::Net::bind([7; 32], 0, &net::Relays::Off, Arc::new(|_, _| true))
+            .await
+            .unwrap();
+        let at = net::PeerAddr {
+            direct: vec![([127, 0, 0, 1], port).into()],
+            relay: None,
+        };
+        let dial = || guest.connect(pairing.engine_key(), &at, net::Alpn::Jam);
+        // A stream that proves `secret` first.
+        let open = async |conn: &net::Connection, secret: &str| {
+            let (mut send, recv) = conn.open_bi().await.unwrap();
+            send.write_all(secret.as_bytes()).await.unwrap();
+            tokio::io::join(recv, send)
+        };
+
+        let conn = dial().await.unwrap();
+        let mut stream = open(&conn, &ticket.secret).await;
+        let body = format!(r#"{{"secret":"{}","name":"Ann's phone"}}"#, ticket.secret);
+        let request = format!(
+            "POST /jam HTTP/1.1\r\nHost: motif\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let joined: protocol::JamJoined =
+            serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let guests = pairing
+            .subscribe()
+            .borrow()
+            .jam
+            .session
+            .clone()
+            .unwrap()
+            .guests;
+        assert_eq!(guests[0].key.as_deref(), Some(guest.key().as_str()));
+        assert_eq!(
+            pairing.subscribe().borrow().jam.known[0].name,
+            "Ann's phone"
+        );
+
+        let url = format!("ws://motif/ws?token={}", joined.token);
+        let (mut ws, _) = tokio_tungstenite::client_async(&url, open(&conn, &ticket.secret).await)
+            .await
+            .unwrap();
+        let add = r#"{"id":1,"command":{"type":"enqueue_next","tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
+        assert_eq!(reply_error(&mut ws, add).await, None);
+
+        // Ending drops the guest and refuses new connections.
+        pairing.command(protocol::PairingCommand::EndJam).unwrap();
+        closes(&mut ws).await;
+        assert!(closed_soon(&conn).await);
+        // Else refused, or gone: the endpoint stops with no session.
+        if let Ok(Ok(conn)) = tokio::time::timeout(std::time::Duration::from_secs(5), dial()).await
+        {
+            assert!(closed_soon(&conn).await, "let in after the end");
+        }
+
+        // Blocked: refused at the gate, in later sessions too.
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let mut port = None;
+        while port.is_none() {
+            port = pairing.iroh_port();
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let at = net::PeerAddr {
+            direct: vec![([127, 0, 0, 1], port.unwrap()).into()],
+            relay: None,
+        };
+        let dial = || guest.connect(pairing.engine_key(), &at, net::Alpn::Jam);
+        // A wrong secret closes the connection.
+        let conn = dial().await.unwrap();
+        let _ = open(&conn, &"0".repeat(64)).await;
+        assert!(closed_soon(&conn).await, "a wrong secret was let in");
+
+        let secret = jam_secret(&pairing);
+        let join = protocol::JamJoin {
+            secret,
+            name: "Ann".into(),
+        };
+        let joined = pairing.jam_join(&join, Some(&guest.key())).unwrap();
+        pairing
+            .command(protocol::PairingCommand::BlockGuest {
+                guest: joined.guest,
+            })
+            .unwrap();
+        match tokio::time::timeout(std::time::Duration::from_secs(5), dial()).await {
+            Ok(Ok(conn)) => {
+                assert!(closed_soon(&conn).await, "a blocked key was let in");
+                assert!(net::refused(&conn));
+            }
+            Ok(Err(err)) => assert!(err.refused, "{err}"),
+            Err(_) => panic!("neither let in nor refused"),
+        }
     }
 }
