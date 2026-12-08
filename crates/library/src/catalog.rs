@@ -324,8 +324,13 @@ impl Library {
         }
         self.db()
             .query_row(
+                // The album key comparison uses `tracks_album`: without it each
+                // call scanned the tracks for every track of theirs, holding
+                // the connection (and every other query) for over a second.
                 "SELECT mine.art FROM tracks theirs JOIN tracks mine
-                   ON mine.album = theirs.album AND mine.album_artist IS theirs.album_artist
+                   ON coalesce(mine.album_artist, mine.artist, '') || char(31) || coalesce(mine.album, '')
+                    = coalesce(theirs.album_artist, theirs.artist, '') || char(31) || coalesce(theirs.album, '')
+                   AND mine.album = theirs.album AND mine.album_artist IS theirs.album_artist
                  WHERE theirs.art = ?1 AND theirs.device != '' AND mine.device = ''
                    AND mine.art IS NOT NULL AND mine.art != ?1
                    AND EXISTS (SELECT 1 FROM art WHERE art.key = mine.art)
@@ -1231,6 +1236,33 @@ mod remote_art_tests {
         assert_eq!(library.art_owner(KEY).as_deref(), Some("a"));
         library.save_remote_art(KEY, &png()).unwrap();
         assert!(library.art_image(KEY, None).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_cover_whose_file_moved_is_read_from_beside_its_tracks() {
+        // A download moved to another folder: its cover row still names the
+        // old file, but the same image now sits next to the tracks.
+        let (library, dir) = library();
+        let album = dir.join("album");
+        std::fs::create_dir_all(&album).unwrap();
+        std::fs::write(album.join("cover.png"), png()).unwrap();
+        let key = crate::scan::art_key(&png());
+        let track = album.join("01.opus");
+        let db = library.db();
+        db.execute(
+            "INSERT INTO tracks (path, size, mtime, title, art) VALUES (?1, 0, 0, 'T', ?2)",
+            params![track.to_string_lossy(), key],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO art (key, path) VALUES (?1, '/gone/01.opus')",
+            [&key],
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(library.art_image(&key, None).unwrap().0, png());
+        assert!(library.art_image(&key, Some(2)).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 

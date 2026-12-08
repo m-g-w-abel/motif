@@ -1104,11 +1104,21 @@ fn thumbnail(
 /// picture embedded in an audio file. If that file is gone or has another
 /// cover now, the picture is read from one of the `others` that show it.
 fn art_bytes(key: &str, source: &Path, others: &dyn Fn() -> Vec<PathBuf>) -> Result<Vec<u8>> {
-    if !tags::is_audio(source) {
+    if !tags::is_audio(source) && source.exists() {
         return Ok(fs::read(source)?);
     }
     tags::embedded(source, key)
-        .or_else(|| others().iter().find_map(|track| tags::embedded(track, key)))
+        .or_else(|| {
+            let others = others();
+            // A moved album's cover row names its old file; a folder image is
+            // cheaper to check than reading every track for a picture.
+            let mut folders = tags::FolderArt::default();
+            others
+                .iter()
+                .filter_map(|track| folders.find(track).filter(|image| image.key == key))
+                .find_map(|image| fs::read(image.path).ok())
+                .or_else(|| others.iter().find_map(|track| tags::embedded(track, key)))
+        })
         .ok_or_else(|| Error::Other("artwork not in its file".into()))
 }
 
