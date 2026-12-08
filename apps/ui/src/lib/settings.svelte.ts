@@ -38,6 +38,8 @@ export interface Settings {
   viewOptions: SavedOptions;
   /** Lists, albums, artists and search show only songs on the engine's own device, not its linked ones'. */
   thisDevice: boolean;
+  /** Playing along with a jam: this device's sound moves this much later (ms, −500 to 500), for outputs that report their delay wrong. */
+  outputDelay: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -57,6 +59,7 @@ export const DEFAULT_SETTINGS: Settings = {
   remoteControls: false,
   viewOptions: {},
   thisDevice: false,
+  outputDelay: 0,
 };
 
 const KEY = 'settings';

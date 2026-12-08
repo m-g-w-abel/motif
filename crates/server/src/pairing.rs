@@ -16,8 +16,8 @@ use std::{
 use axum::http::StatusCode;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use protocol::{
-    Connection, JamJoin, JamJoined, JamState, LanState, LinkState, MpdState, NetState, PairRequest,
-    Paired, PairedDevice, PairingAction, PairingCode, PairingCommand, PairingLogEntry,
+    Connection, JamJoin, JamJoined, JamState, LanState, LinkState, Listening, MpdState, NetState,
+    PairRequest, Paired, PairedDevice, PairingAction, PairingCode, PairingCommand, PairingLogEntry,
     PairingState, PendingDevice, Preset, Qualities, Quality, QualityFor, Reach, Scope,
 };
 use serde::{Deserialize, Serialize};
@@ -557,6 +557,7 @@ impl Pairing {
         inner
             .listeners
             .push((connection, key.map(str::to_owned), relayed));
+        self.publish(&inner);
         Ok(())
     }
 
@@ -566,7 +567,12 @@ impl Pairing {
     }
 
     pub(crate) fn jam_unlisten(&self, connection: u32) {
-        self.lock().listeners.retain(|(c, ..)| *c != connection);
+        let mut inner = self.lock();
+        let before = inner.listeners.len();
+        inner.listeners.retain(|(c, ..)| *c != connection);
+        if inner.listeners.len() != before {
+            self.publish(&inner);
+        }
     }
 
     /// Whether the engine with `key` listens along here: it may fetch the
@@ -611,18 +617,38 @@ impl Pairing {
             .is_some_and(|a| a.ticket.engine_key == key)
     }
 
-    /// Whether it plays along now, or why not.
-    pub(crate) fn set_along(&self, result: Result<(), String>) {
+    /// How playing along goes now, or why it doesn't.
+    pub(crate) fn set_along(&self, status: protocol::ListenStatus) {
         let mut inner = self.lock();
         let Some(along) = &mut inner.listening else {
             return;
         };
-        let (playing, problem) = (result.is_ok(), result.err());
-        if along.playing != playing || along.problem != problem {
-            along.playing = playing;
-            along.problem = problem;
+        if along.status != status {
+            along.status = status;
             self.publish(&inner);
         }
+    }
+
+    /// Plays along with a jam, or stops ([`PairingCommand::ListenAlong`],
+    /// [`PairingCommand::StopListening`]), at the word of this device's
+    /// own app, which is a guest there. Refuses any other command.
+    pub fn listen_along(&self, command: PairingCommand) -> Result<Option<Listening>, String> {
+        if !matches!(
+            command,
+            PairingCommand::ListenAlong { .. } | PairingCommand::StopListening
+        ) {
+            return Err("not a listen-along command".into());
+        }
+        self.command(command)?;
+        Ok(self.listening())
+    }
+
+    /// How playing along goes, if this engine does.
+    pub fn listening(&self) -> Option<Listening> {
+        self.lock()
+            .listening
+            .as_ref()
+            .map(crate::listen::Along::state)
     }
 
     /// Keeps the host's details of the song played along to.
@@ -1284,9 +1310,16 @@ impl Pairing {
                 ticket,
                 name,
                 offset_ms,
+                token,
             } => match &mut inner.listening {
-                Some(along) if along.ticket == ticket => along.offset_ms = offset_ms,
-                _ => inner.listening = Some(crate::listen::Along::new(ticket, name, offset_ms)),
+                Some(along) if along.ticket == ticket => {
+                    along.offset_ms = offset_ms;
+                    along.token = token.or(along.token.take());
+                }
+                _ => {
+                    let along = crate::listen::Along::new(ticket, name, offset_ms, token);
+                    inner.listening = Some(along);
+                }
             },
             PairingCommand::StopListening => inner.listening = None,
             PairingCommand::Disconnect { connection } => {
@@ -1419,7 +1452,7 @@ impl Pairing {
             jam: JamState {
                 session: inner.jam.as_ref().map(|session| {
                     let net = inner.net.as_ref().map(net::Net::addr);
-                    session.state(&self.0.engine_key, net, addresses)
+                    session.state(&self.0.engine_key, net, addresses, &inner.listeners)
                 }),
                 known: inner.saved.jam_guests.clone(),
                 listening: inner.listening.as_ref().map(crate::listen::Along::state),

@@ -270,6 +270,24 @@ pub async fn jam_tunnel(
     jam_proxy(&jam, pairing, ticket).await
 }
 
+/// Plays along with the jam this app is a guest in ("Play here too"), or
+/// stops: `PairingCommand::ListenAlong` or `StopListening` on this app's
+/// engine. Answers how it goes.
+#[tauri::command]
+pub fn listen_along(
+    own: tauri::State<'_, OwnEngine>,
+    command: protocol::PairingCommand,
+) -> Result<Option<protocol::Listening>, String> {
+    let pairing = own.0.as_ref().ok_or("this app's engine runs elsewhere")?;
+    pairing.listen_along(command)
+}
+
+/// How playing along goes on this app's engine, if it does.
+#[tauri::command]
+pub fn listening(own: tauri::State<'_, OwnEngine>) -> Option<protocol::Listening> {
+    own.0.as_ref().and_then(server::Pairing::listening)
+}
+
 /// The device's network may have changed (`motifNetworkChanged` from
 /// Android's MainActivity): this app's engine's iroh endpoint looks again.
 #[tauri::command]
@@ -280,7 +298,8 @@ pub async fn network_changed(own: tauri::State<'_, OwnEngine>) -> Result<(), Str
     Ok(())
 }
 
-/// The app left the jam: the proxy goes, and the endpoint may stop.
+/// The app left the jam: the proxy and playing along go, and the endpoint
+/// may stop.
 #[tauri::command]
 pub fn leave_jam(own: tauri::State<'_, OwnEngine>, jam: tauri::State<'_, JamProxy>) {
     if let Some((_, _, task)) = jam.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -288,6 +307,8 @@ pub fn leave_jam(own: tauri::State<'_, OwnEngine>, jam: tauri::State<'_, JamProx
     }
     if let Some(pairing) = &own.0 {
         pairing.jam_left();
+        // Nothing to play along with outside the jam.
+        let _ = pairing.listen_along(protocol::PairingCommand::StopListening);
     }
 }
 

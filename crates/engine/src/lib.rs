@@ -74,6 +74,8 @@ pub struct Heard {
     pub playing: bool,
     /// How long audio takes from the engine to the ear, as the device says.
     pub latency: std::time::Duration,
+    /// How in step it is with what it follows ([`Engine::follow`]), if it does.
+    pub following: Option<protocol::ListenSync>,
 }
 
 /// Handle to a running engine. Cheap to clone.
@@ -132,7 +134,7 @@ impl Engine {
                             None => break,
                             Some(Request::Command { command, reply }) => {
                                 tracing::debug!(?command, "engine command");
-                                let result = player.apply(command, now);
+                                let result = command_now(&mut player, &mut output, command, now);
                                 let changed = result.is_ok();
                                 let _ = reply.send(result);
                                 changed
@@ -165,6 +167,7 @@ impl Engine {
                                         at: now,
                                         playing: player.status() == PlaybackStatus::Playing,
                                         latency,
+                                        following: output.sync(now),
                                     }
                                 });
                                 let _ = reply.send(heard);
@@ -341,6 +344,20 @@ impl Engine {
     }
 }
 
+/// Applies a command of the user's. While following, a pause holds here
+/// only and playing again rejoins (#334).
+fn command_now(
+    player: &mut Player,
+    output: &mut Output,
+    command: Command,
+    now: Instant,
+) -> Result<(), EngineError> {
+    let before = player.status();
+    player.apply(command, now)?;
+    output.transport_changed(before, player.status());
+    Ok(())
+}
+
 /// Makes the player play what is followed: its track as the context, paused
 /// or playing, with the output keeping in step.
 fn follow_now(player: &mut Player, output: &mut Output, follow: Option<Follow>, now: Instant) {
@@ -368,8 +385,10 @@ fn follow_now(player: &mut Player, output: &mut Output, follow: Option<Follow>, 
         );
     }
     let playing = player.status() == PlaybackStatus::Playing;
-    if follow.playing != playing {
-        let command = if follow.playing {
+    // Paused here, it stays so while the other engine plays on.
+    let wanted = follow.playing && !output.held();
+    if wanted != playing {
+        let command = if wanted {
             Command::Play
         } else {
             Command::Pause
@@ -393,6 +412,40 @@ pub fn wall_clock_ms() -> u64 {
 mod tests {
     use super::*;
     use protocol::{PlaybackStatus, TrackRef};
+
+    /// A guest's pause while listening along (#334): only this device goes
+    /// quiet, the host's music keeps going, and Play rejoins it.
+    #[test]
+    fn a_pause_while_following_holds_here_till_play() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut player, mut output) = (Player::default(), Output::new(tx));
+        let t0 = Instant::now();
+        let follow = |at: Instant, ms: u64| Follow {
+            entry: 7,
+            track: TrackRef {
+                source: "demo".into(),
+                id: "/a.flac".into(),
+                ..Default::default()
+            },
+            position: Duration::from_millis(ms),
+            at,
+            playing: true,
+        };
+        follow_now(&mut player, &mut output, Some(follow(t0, 0)), t0);
+        assert_eq!(player.status(), PlaybackStatus::Playing);
+
+        command_now(&mut player, &mut output, Command::Pause, t0).unwrap();
+        let later = t0 + Duration::from_secs(5);
+        // The host is told of again, still playing: this device stays paused.
+        follow_now(&mut player, &mut output, Some(follow(later, 5_000)), later);
+        assert_eq!(player.status(), PlaybackStatus::Paused);
+        assert_eq!(output.sync(later), Some(protocol::ListenSync::PausedHere));
+
+        command_now(&mut player, &mut output, Command::Play, later).unwrap();
+        follow_now(&mut player, &mut output, Some(follow(later, 5_000)), later);
+        assert_eq!(player.status(), PlaybackStatus::Playing);
+        assert_eq!(output.sync(later), Some(protocol::ListenSync::Buffering));
+    }
 
     #[tokio::test]
     async fn commands_update_published_state() {

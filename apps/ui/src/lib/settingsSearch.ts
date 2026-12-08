@@ -28,6 +28,7 @@ const SETTINGS: { group: SettingsGroup; label: string }[] = [
   { group: 'playback', label: 'ReplayGain' },
   { group: 'playback', label: 'Skip songs that can\'t be reached' },
   { group: 'playback', label: 'Decoders' },
+  { group: 'playback', label: 'Output delay' },
   { group: 'keyboard', label: 'Vim keys (navigation only)' },
   { group: 'integrations', label: 'Lyrics from LRCLIB' },
   { group: 'integrations', label: 'ListenBrainz' },

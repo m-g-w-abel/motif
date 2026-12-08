@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use protocol::{PlaybackStatus, ReplayGain};
+use protocol::{ListenSync, PlaybackStatus, ReplayGain};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
@@ -90,6 +90,30 @@ impl Output {
         let new = follower.target().is_none_or(|t| t.entry != target.entry);
         follower.retarget(target, now);
         new
+    }
+
+    /// Whether it is paused here while the engine followed plays on.
+    pub fn held(&self) -> bool {
+        self.follower.as_ref().is_some_and(Follower::held)
+    }
+
+    /// While following: playback here went from `before` to `after` at the
+    /// user's word, so a pause holds here (the other engine plays on) and
+    /// playing again rejoins it.
+    pub fn transport_changed(&mut self, before: PlaybackStatus, after: PlaybackStatus) {
+        let Some(follower) = &mut self.follower else {
+            return;
+        };
+        let playing = |s| s == PlaybackStatus::Playing;
+        if playing(before) != playing(after) {
+            follower.hold(!playing(after));
+        }
+    }
+
+    /// How in step it is with what it follows, while following.
+    pub fn sync(&self, now: Instant) -> Option<ListenSync> {
+        let heard = self.heard(now).map(|(position, _)| position);
+        Some(self.follower.as_ref()?.sync(heard, now))
     }
 
     /// What the listener hears now of the loaded track, and the output

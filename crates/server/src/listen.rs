@@ -25,8 +25,8 @@ use engine::{Engine, Follow};
 use futures_util::{SinkExt, StreamExt};
 use library::Library;
 use protocol::{
-    ClientMessage, Event, JamJoined, JamTicket, LibraryQuery, LibraryTrack, ListenNow, Listening,
-    QueryResult, ServerMessage, TrackRef,
+    ClientMessage, Event, JamJoined, JamTicket, LibraryQuery, LibraryTrack, ListenNow,
+    ListenStatus, ListenSync, Listening, QueryResult, ServerMessage, TrackRef,
 };
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 use tokio_tungstenite::tungstenite::Message;
@@ -203,20 +203,26 @@ pub(crate) struct Along {
     pub ticket: JamTicket,
     name: String,
     pub offset_ms: i32,
-    pub playing: bool,
-    pub problem: Option<String>,
+    /// The app's guest token, to join in its place.
+    pub token: Option<String>,
+    pub status: ListenStatus,
     /// The host's details of the song played along to, as a `jam` track.
     pub details: Option<LibraryTrack>,
 }
 
 impl Along {
-    pub(crate) fn new(ticket: JamTicket, name: String, offset_ms: i32) -> Self {
+    pub(crate) fn new(
+        ticket: JamTicket,
+        name: String,
+        offset_ms: i32,
+        token: Option<String>,
+    ) -> Self {
         Self {
             ticket,
             name,
             offset_ms,
-            playing: false,
-            problem: None,
+            token,
+            status: ListenStatus::Joining,
             details: None,
         }
     }
@@ -225,8 +231,7 @@ impl Along {
         Listening {
             host: self.ticket.engine_key.clone(),
             offset_ms: self.offset_ms,
-            playing_along: self.playing,
-            problem: self.problem.clone(),
+            status: self.status.clone(),
         }
     }
 
@@ -270,9 +275,9 @@ pub(crate) async fn run(engine: Engine, pairing: Pairing) {
         loop {
             tokio::select! {
                 result = follow(&engine, &pairing, &along) => {
-                    let result = result.and(Err("the host went".to_string()));
-                    tracing::info!(?result, "listen-along: lost the host");
-                    pairing.set_along(result);
+                    let problem = result.err().unwrap_or_else(|| "the host went".into());
+                    tracing::info!(problem, "listen-along: lost the host");
+                    pairing.set_along(ListenStatus::Failed { problem });
                     let _ = engine.follow(None).await;
                     let _ = engine.send(protocol::Command::Pause).await;
                 }
@@ -304,7 +309,10 @@ async fn follow(engine: &Engine, pairing: &Pairing, along: &Along) -> Result<(),
         .connect(&ticket.engine_key, &along.address(), net::Alpn::Jam)
         .await
         .map_err(|e| format!("can't reach the host: {e}"))?;
-    let joined = join(&conn, ticket, &along.name).await?;
+    // In the app's place (its token may be new since); the host also knows
+    // this device by its key, which the app shares when it joined over iroh.
+    let token = pairing.along().and_then(|a| a.token);
+    let joined = join(&conn, ticket, &along.name, token).await?;
     let (send, recv) = proven(&conn, &ticket.secret).await?;
     let url = format!("ws://motif/ws?token={}", joined.token);
     let (ws, _) = tokio_tungstenite::client_async(&url, tokio::io::join(recv, send))
@@ -391,13 +399,18 @@ async fn apply(
         return Ok(());
     };
     let Some(now) = now else {
-        pairing.set_along(Ok(()));
+        // Nothing plays there: nothing to be out of step with.
+        pairing.set_along(ListenStatus::Along {
+            sync: ListenSync::InSync,
+        });
         let _ = engine.follow(None).await;
         let _ = engine.send(protocol::Command::Pause).await;
         return Ok(());
     };
     let Some(file) = now.file else {
-        pairing.set_along(Err("the host plays a song it can't send".into()));
+        pairing.set_along(ListenStatus::Failed {
+            problem: "the host plays a song it can't send".into(),
+        });
         let _ = engine.follow(None).await;
         let _ = engine.send(protocol::Command::Pause).await;
         return Ok(());
@@ -426,7 +439,11 @@ async fn apply(
         .follow(Some(follow))
         .await
         .map_err(|e| e.to_string())?;
-    pairing.set_along(Ok(()));
+    let heard = engine.heard().await.map_err(|e| e.to_string())?;
+    let sync = heard.and_then(|h| h.following);
+    pairing.set_along(ListenStatus::Along {
+        sync: sync.unwrap_or(ListenSync::Buffering),
+    });
     Ok(())
 }
 
@@ -443,14 +460,18 @@ async fn proven(
 }
 
 /// `POST /jam` on the host: joins as `name`.
-async fn join(conn: &net::Connection, ticket: &JamTicket, name: &str) -> Result<JamJoined, String> {
+async fn join(
+    conn: &net::Connection,
+    ticket: &JamTicket,
+    name: &str,
+    token: Option<String>,
+) -> Result<JamJoined, String> {
     let (send, recv) = proven(conn, &ticket.secret).await?;
     let mut stream = tokio::io::join(recv, send);
     let body = serde_json::to_string(&protocol::JamJoin {
         secret: ticket.secret.clone(),
         name: name.to_owned(),
-        // shortcut: each reconnect joins as a new guest (the old one lingers a minute); pass the last token in #334.
-        token: None,
+        token,
     })
     .map_err(|e| e.to_string())?;
     let request = format!(

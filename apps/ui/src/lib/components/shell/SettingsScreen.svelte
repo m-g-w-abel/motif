@@ -30,6 +30,7 @@
   import { canDiscover } from '../../discover';
   import { canShowRemoteMedia } from '../../remoteMedia';
   import { engines } from '../../engine.svelte';
+  import { canListenAlong, listenAlong } from '../../listenAlong.svelte';
   import { GROUP_INFO, phoneGroups, searchSettings } from '../../settingsSearch';
   import { SETTINGS_GROUPS } from '../../settingsView.svelte';
   import { LOCAL_ID, switchTo } from '../../engines';
@@ -180,6 +181,17 @@
   const snapScale = (v: number) => 90 + Math.round(v / 5) * 5;
   // The number follows the thumb; the layout is only redone on release.
   let scaleDraft = $state<number>();
+  // Output delay, −500 to 500 ms in steps of 5, as a slider from 0 to 1000.
+  const snapDelay = (v: number) => Math.round(v / 5) * 5 - 500;
+  let delayDraft = $state<number>();
+  const delayShown = $derived(delayDraft ?? settings.current.outputDelay);
+  const delayText = $derived(`${delayShown > 0 ? '+' : ''}${delayShown} ms`);
+  function setDelay(ms: number) {
+    settings.set('outputDelay', ms);
+    delayDraft = undefined;
+    // Heard at once while playing along, to set it by ear.
+    if (listenAlong.state && engines.guest) void listenAlong.start(engines.guest, ms).catch(() => {});
+  }
   const scaleShown = $derived(scaleDraft ?? settings.current.scale);
   const OTHER = '\0other';
   const FONTS = [['', 'Theme default'], ['system-ui', 'System UI'], ['sans-serif', 'Sans-serif'], ['serif', 'Serif'], ['monospace', 'Monospace'], ['Inter', 'Inter'], ['Allo', 'Allo']];
@@ -403,6 +415,28 @@
             {/each}
           </div>
           <p class="status">While you control another engine, its track and buttons show in the notification and on the lock screen.</p>
+        </div>
+      {/if}
+      {#if group === 'playback' && canListenAlong()}
+        <!-- This device's own, so it shows even as a jam guest, which can't change the host's playback settings. -->
+        <div class="row">
+          <span class="label">Output delay</span>
+          <div class="scale">
+            <Slider
+              label="Output delay"
+              value={delayShown + 500}
+              max={1000}
+              valueText={delayText}
+              oninput={(v) => (delayDraft = snapDelay(v))}
+              onchange={(v) => setDelay(snapDelay(v))}
+            />
+            <span class="status">{delayText}</span>
+          </div>
+          <p class="status">
+            Listening along with a jam, this device's sound moves this much later (or earlier, below 0) than its output says it
+            takes, which Bluetooth and phone speakers often get wrong. To set it, stand between the two devices while a song with a
+            sharp beat plays, tap along to the host's beat, and slide this until this device's beat lands on your taps.
+          </p>
         </div>
       {/if}
       {#if !allowed}

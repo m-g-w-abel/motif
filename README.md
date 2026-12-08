@@ -155,6 +155,13 @@ control isn't an add-on: it's the normal code path.
   session token, away from home the app's engine dials the host over iroh
   and proves the secret on every stream. Approvals, vote to skip, kicks and
   the end of the jam all show.
+- **Listen along**: a guest's "Play here too" makes its own engine play what
+  the host plays, in step with it (within ~8 ms between engines): NTP-style
+  clock pings on the host's monotonic audio clock, a start timed to the
+  moment, then a PI controller nudging the resampler's speed within ±0.5 %,
+  a hard seek past 200 ms. Pausing quiets only that device; Play rejoins the
+  host live. An output delay per device (Settings → Playback) fixes outputs
+  that misreport their latency, by ear.
 - An **MPD server**, so existing MPD clients can drive Motif.
 - Scrobbling to Last.fm, ListenBrainz and Libre.fm, with an offline queue.
 - Discord Rich Presence, plus OS media controls (MPRIS, SMTC, macOS Now

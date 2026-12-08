@@ -6,6 +6,8 @@
 
 use std::time::{Duration, Instant};
 
+use protocol::ListenSync;
+
 /// Where the engine followed is: `position` of its entry `entry` heard at
 /// `at`, moving on in real time while `playing`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,6 +52,8 @@ const RESTARTS: u32 = 2;
 /// holds (a change is heard that much later).
 const KP: f64 = 0.5;
 const KI: f64 = 0.1;
+/// Heard within this of the target is in sync, as told ([`Follower::sync`]).
+const IN_SYNC: Duration = Duration::from_millis(25);
 /// The largest speed change: 0.5 % is inaudible with the sinc resampler (#328).
 pub const MAX_CHANGE: f64 = 0.005;
 
@@ -81,6 +85,8 @@ pub struct Follower {
     checking: bool,
     /// Starts tried again since the last jump.
     restarts: u32,
+    /// Paused on this device: the host plays on ([`Follower::hold`]).
+    held: bool,
 }
 
 impl Follower {
@@ -105,9 +111,38 @@ impl Follower {
         self.target
     }
 
+    /// Paused here while the host plays on (`true`), or played again: that
+    /// starts where the host is by then.
+    pub fn hold(&mut self, held: bool) {
+        if self.held && !held {
+            self.start = true;
+            self.restarts = 0;
+        }
+        self.held = held;
+    }
+
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// How in step `heard` (`None`: no audio heard yet) is with the target.
+    pub fn sync(&self, heard: Option<Duration>, now: Instant) -> ListenSync {
+        let Some(target) = self.target.filter(|t| t.playing) else {
+            return ListenSync::InSync;
+        };
+        match heard {
+            _ if self.held => ListenSync::PausedHere,
+            None => ListenSync::Buffering,
+            Some(heard) if heard.abs_diff(target.at(now)) <= IN_SYNC => ListenSync::InSync,
+            Some(_) => ListenSync::CatchingUp,
+        }
+    }
+
     /// A start, if one is due: where to start and when, from now.
     pub fn start(&mut self, now: Instant) -> Option<(Duration, Instant)> {
-        let target = self.target.filter(|t| t.playing && self.start)?;
+        let target = self
+            .target
+            .filter(|t| t.playing && self.start && !self.held)?;
         self.start = false;
         let at = now + LEAD;
         self.settled = Some(at + SETTLE);
@@ -322,5 +357,41 @@ mod tests {
         }
         assert!(worst_late < 0.001, "{worst_late}");
         assert!((speed * 1.002 - 1.0).abs() < 0.0002, "{speed}");
+    }
+
+    /// Paused here while the host plays on (#334): nothing starts, and
+    /// Play starts again where the host is then, not where it paused.
+    #[test]
+    fn held_starts_nothing_and_release_starts_at_the_live_position() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        f.retarget(target(1, 0, t0, true), t0);
+        assert!(f.start(t0).is_some());
+        f.hold(true);
+        let later = t0 + Duration::from_secs(10);
+        // Told again while held: the course goes on, nothing to start.
+        f.retarget(target(1, 10_000, later, true), later);
+        assert_eq!(f.start(later), None);
+        assert_eq!(f.sync(None, later), ListenSync::PausedHere);
+        f.hold(false);
+        let (position, at) = f.start(later).expect("released, it starts again");
+        assert_eq!(position, Duration::from_secs(10) + LEAD);
+        assert_eq!(at, later + LEAD);
+    }
+
+    #[test]
+    fn sync_says_how_far_off_what_is_heard_is() {
+        let t0 = Instant::now();
+        let mut f = Follower::default();
+        f.retarget(target(1, 5_000, t0, true), t0);
+        let want = Duration::from_secs(5);
+        assert_eq!(f.sync(None, t0), ListenSync::Buffering, "nothing heard yet");
+        let near = want + Duration::from_millis(10);
+        assert_eq!(f.sync(Some(near), t0), ListenSync::InSync);
+        let off = want + Duration::from_millis(80);
+        assert_eq!(f.sync(Some(off), t0), ListenSync::CatchingUp);
+        // Both paused: nothing to be off from.
+        f.retarget(target(1, 5_000, t0, false), t0);
+        assert_eq!(f.sync(None, t0), ListenSync::InSync);
     }
 }
