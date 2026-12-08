@@ -22,11 +22,12 @@ serde.workspace = true
 protocol.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
+# The one axum's WebSocket uses: a guest engine talks to the host's /ws (listen.rs).
+tokio-tungstenite = "=0.29.0"
 tower-http.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-tokio-tungstenite = "0.29.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 
 [lints]

@@ -1,0 +1,563 @@
+//! Listen-along (#333): jam guests play what the host plays, in step with
+//! it. On the guest's `/ws` (jam.rs) the host answers [`ClientMessage::Clock`]
+//! pings at once, so the guest learns the offset between their clocks
+//! NTP-style ([`Clock`]), and, once the guest asks to listen, sends
+//! [`Event::Listen`]: the entry, its position heard there and when, on its
+//! clock, on every change and every second. The guest's engine plays the
+//! song from the host (`motif/files/1`, which lets listening guests in:
+//! originals on the LAN, Opus 256 direct, Opus 128 through the relay) so
+//! that each position sounds at the same moment ([`engine::Engine::follow`]).
+//!
+//! The clocks are the monotonic ones the audio plays by, never wall clocks
+//! (#328: Node's ran 17.9 ms off the system's).
+//!
+//! [`ClientMessage::Clock`]: protocol::ClientMessage::Clock
+//! [`Event::Listen`]: protocol::Event::Listen
+
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+
+use engine::{Engine, Follow};
+use futures_util::{SinkExt, StreamExt};
+use library::Library;
+use protocol::{
+    ClientMessage, Event, JamJoined, JamTicket, LibraryQuery, LibraryTrack, ListenNow, Listening,
+    QueryResult, ServerMessage, TrackRef,
+};
+use tokio::{io::AsyncWriteExt, sync::mpsc};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::Pairing;
+
+/// Listeners the host takes through the public relay: it carries about
+/// 1 Mbit/s of the host's upload, ~6 guests at Opus 128 (#328, #336). An
+/// own relay takes the full 32.
+pub(crate) const RELAY_LISTENERS: usize = 5;
+/// How often the host tells where it is, between changes.
+const TELL_EVERY: Duration = Duration::from_secs(1);
+/// How long the host's own audio takes to start after a change (decoding,
+/// the device's latency): till then what it hears is still the gap before.
+const STARTING: Duration = Duration::from_millis(300);
+/// Clock pings: a burst to start with, then a few now and then, keeping
+/// the latest [`SAMPLES`] and trusting the [`BEST`] quickest.
+const FIRST_PINGS: usize = 40;
+const PINGS: usize = 5;
+const PING_GAP: Duration = Duration::from_millis(25);
+const PINGS_EVERY: Duration = Duration::from_secs(2);
+const SAMPLES: usize = 40;
+const BEST: usize = 5;
+/// How soon playing along is tried again after the host was lost.
+const RETRY: Duration = Duration::from_secs(3);
+
+static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// `at` on the clock listen-along runs by: µs since the engine started.
+pub(crate) fn clock_us(at: Instant) -> u64 {
+    at.saturating_duration_since(*EPOCH).as_micros() as u64
+}
+
+fn instant(us: i64) -> Instant {
+    let since = Duration::from_micros(us.unsigned_abs());
+    match us >= 0 {
+        true => *EPOCH + since,
+        false => EPOCH.checked_sub(since).unwrap_or(*EPOCH),
+    }
+}
+
+/// The offset between another engine's clock and this one's, from pings:
+/// each one's round trip and the other clock's time when it answered.
+#[derive(Debug, Default)]
+pub(crate) struct Clock {
+    /// Round trip and offset (µs) of each, newest last.
+    samples: VecDeque<(u64, i64)>,
+}
+
+impl Clock {
+    /// A ping sent at `sent` and answered at `back` (this clock), which
+    /// the other clock answered at `there`.
+    pub(crate) fn add(&mut self, sent: u64, there: u64, back: u64) {
+        let Some(trip) = back.checked_sub(sent) else {
+            return;
+        };
+        // Halfway there, if the way is as long both ways.
+        let offset = there as i64 - (sent + trip / 2) as i64;
+        if self.samples.len() == SAMPLES {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((trip, offset));
+    }
+
+    /// How far the other clock is ahead of this one (µs): the median of
+    /// the quickest answers, which waited least on the way.
+    pub(crate) fn offset(&self) -> Option<i64> {
+        if self.samples.len() < BEST {
+            return None;
+        }
+        let mut quickest: Vec<_> = self.samples.iter().copied().collect();
+        quickest.sort_unstable_by_key(|&(trip, _)| trip);
+        let mut offsets: Vec<i64> = quickest[..BEST].iter().map(|&(_, o)| o).collect();
+        offsets.sort_unstable();
+        Some(offsets[BEST / 2])
+    }
+}
+
+// The host.
+
+/// Tells a listening guest what plays here, through `out`, on every change
+/// and every [`TELL_EVERY`], until `out` closes.
+pub(crate) async fn tell(
+    engine: Engine,
+    library: Option<Library>,
+    pairing: Pairing,
+    out: mpsc::Sender<ServerMessage>,
+) {
+    let mut states = engine.subscribe();
+    let mut every = tokio::time::interval(TELL_EVERY);
+    // The entry whose file was looked up: its id and library details.
+    let mut file: Option<(u64, Option<OwnFile>)> = None;
+    loop {
+        let changed = tokio::select! {
+            _ = every.tick() => false,
+            changed = states.changed() => if changed.is_err() { return } else { true },
+        };
+        let Ok(mut heard) = engine.heard().await else {
+            return;
+        };
+        // Moved and playing: told once it is heard there, so the guests
+        // start where it really is (a pause is told at once).
+        if changed && heard.as_ref().is_some_and(|h| h.playing) {
+            tokio::time::sleep(STARTING).await;
+            states.mark_unchanged();
+            every.reset();
+            let Ok(now) = engine.heard().await else {
+                return;
+            };
+            heard = now;
+        }
+        let now = match heard {
+            Some(heard) => {
+                let entry = heard.entry.id;
+                if file.as_ref().is_none_or(|(e, _)| *e != entry) {
+                    let track = heard.entry.track.clone();
+                    file = Some((entry, own_file(library.clone(), track).await));
+                }
+                let own = file.as_ref().and_then(|(_, own)| own.clone());
+                if let Some((id, _)) = own {
+                    pairing.jam_told(id);
+                }
+                Some(ListenNow {
+                    entry,
+                    track: heard.entry.track,
+                    file: own.as_ref().map(|(id, _)| *id),
+                    details: own.and_then(|(_, details)| details),
+                    position_us: heard.position.as_micros() as u64,
+                    at_us: clock_us(heard.at),
+                    playing: heard.playing,
+                })
+            }
+            None => None,
+        };
+        let event = Event::Listen { now };
+        if out.send(ServerMessage::Event { event }).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A song's library id here, and its details.
+type OwnFile = (i64, Option<LibraryTrack>);
+
+/// This engine's library id of `track`, if it plays it from its own files,
+/// and its details.
+async fn own_file(library: Option<Library>, track: TrackRef) -> Option<OwnFile> {
+    let library = library?;
+    tokio::task::spawn_blocking(move || {
+        let path = PathBuf::from(&track.id);
+        let path = match track.source == "local" && path.is_file() {
+            true => path,
+            false => library.find(&track)?,
+        };
+        let id = library.own_id(&path)?;
+        let paths = vec![path.to_string_lossy().into_owned()];
+        let details = match library.query(LibraryQuery::Lookup { paths }) {
+            Ok(QueryResult::Tracks { tracks, .. }) => tracks.into_iter().next(),
+            _ => None,
+        };
+        Some((id, details))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+// The guest.
+
+/// Playing along with another engine's jam, as asked
+/// ([`protocol::PairingCommand::ListenAlong`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Along {
+    pub ticket: JamTicket,
+    name: String,
+    pub offset_ms: i32,
+    pub playing: bool,
+    pub problem: Option<String>,
+    /// The host's details of the song played along to, as a `jam` track.
+    pub details: Option<LibraryTrack>,
+}
+
+impl Along {
+    pub(crate) fn new(ticket: JamTicket, name: String, offset_ms: i32) -> Self {
+        Self {
+            ticket,
+            name,
+            offset_ms,
+            playing: false,
+            problem: None,
+            details: None,
+        }
+    }
+
+    pub(crate) fn state(&self) -> Listening {
+        Listening {
+            host: self.ticket.engine_key.clone(),
+            offset_ms: self.offset_ms,
+            playing_along: self.playing,
+            problem: self.problem.clone(),
+        }
+    }
+
+    /// Where the host can be dialled, as its ticket says.
+    pub(crate) fn address(&self) -> net::PeerAddr {
+        net::PeerAddr {
+            direct: self
+                .ticket
+                .direct
+                .iter()
+                .filter_map(|a| a.parse().ok())
+                .collect(),
+            relay: self.ticket.relay.clone(),
+        }
+    }
+}
+
+/// Plays along whenever this engine is asked to, and gives back what it
+/// played before when it stops. Never ends.
+pub(crate) async fn run(engine: Engine, pairing: Pairing) {
+    // The clock starts with the server: anything heard is later.
+    LazyLock::force(&EPOCH);
+    let mut states = pairing.subscribe();
+    loop {
+        let Some(along) = pairing.along() else {
+            if states.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        let before = engine.playback().await.ok();
+        let ticket = along.ticket.clone();
+        let stopped = async {
+            while states.changed().await.is_ok() {
+                if pairing.along().is_none_or(|a| a.ticket != ticket) {
+                    return;
+                }
+            }
+        };
+        tokio::pin!(stopped);
+        loop {
+            tokio::select! {
+                result = follow(&engine, &pairing, &along) => {
+                    let result = result.and(Err("the host went".to_string()));
+                    tracing::info!(?result, "listen-along: lost the host");
+                    pairing.set_along(result);
+                    let _ = engine.follow(None).await;
+                    let _ = engine.send(protocol::Command::Pause).await;
+                }
+                () = &mut stopped => break,
+            }
+            tokio::select! {
+                () = tokio::time::sleep(RETRY) => {}
+                () = &mut stopped => break,
+            }
+        }
+        let _ = engine.follow(None).await;
+        if let Some(before) = before {
+            let _ = engine.restore(before).await;
+        }
+    }
+}
+
+/// Joins the host's jam and follows it until the connection ends.
+async fn follow(engine: &Engine, pairing: &Pairing, along: &Along) -> Result<(), String> {
+    let net = loop {
+        if let Some(net) = pairing.net() {
+            break net;
+        }
+        // Started for this, it comes up in a moment.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let ticket = &along.ticket;
+    let conn = net
+        .connect(&ticket.engine_key, &along.address(), net::Alpn::Jam)
+        .await
+        .map_err(|e| format!("can't reach the host: {e}"))?;
+    let joined = join(&conn, ticket, &along.name).await?;
+    let (send, recv) = proven(&conn, &ticket.secret).await?;
+    let url = format!("ws://motif/ws?token={}", joined.token);
+    let (ws, _) = tokio_tungstenite::client_async(&url, tokio::io::join(recv, send))
+        .await
+        .map_err(|e| e.to_string())?;
+    let (mut sink, mut stream) = ws.split();
+    let send = |message: ClientMessage| {
+        Message::Text(serde_json::to_string(&message).unwrap_or_default().into())
+    };
+    sink.send(send(ClientMessage::Listen {
+        id: 1,
+        listen: true,
+    }))
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut clock = Clock::default();
+    let (mut pings, mut next_ping) = (FIRST_PINGS, tokio::time::Instant::now());
+    let mut ping_id = 1;
+    let mut last: Option<ListenNow> = None;
+    loop {
+        let message = tokio::select! {
+            () = tokio::time::sleep_until(next_ping) => {
+                ping_id += 1;
+                let ping = ClientMessage::Clock { id: ping_id, clock: clock_us(Instant::now()) };
+                sink.send(send(ping)).await.map_err(|e| e.to_string())?;
+                pings -= 1;
+                if pings == 0 {
+                    pings = PINGS;
+                    next_ping += PINGS_EVERY;
+                } else {
+                    next_ping += PING_GAP;
+                }
+                continue;
+            }
+            message = stream.next() => message,
+        };
+        let back = clock_us(Instant::now());
+        let text = match message {
+            Some(Ok(Message::Text(text))) => text,
+            Some(Ok(Message::Close(_)) | Err(_)) | None => return Ok(()),
+            _ => continue,
+        };
+        let Ok(message) = serde_json::from_str::<ServerMessage>(&text) else {
+            continue;
+        };
+        match message {
+            ServerMessage::Clock {
+                clock: sent,
+                host_us,
+                ..
+            } => {
+                let first = clock.offset().is_none();
+                clock.add(sent, host_us, back);
+                // The clock is known now: what was heard can be followed.
+                if first && clock.offset().is_some() {
+                    apply(engine, pairing, &ticket.engine_key, last.as_ref(), &clock).await?;
+                }
+            }
+            ServerMessage::Response {
+                id: 1,
+                error: Some(refused),
+            } => return Err(refused),
+            ServerMessage::Event {
+                event: Event::Listen { now },
+            } => {
+                last = now;
+                apply(engine, pairing, &ticket.engine_key, last.as_ref(), &clock).await?;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Follows what the host plays now, once the clocks are matched.
+async fn apply(
+    engine: &Engine,
+    pairing: &Pairing,
+    host: &str,
+    now: Option<&ListenNow>,
+    clock: &Clock,
+) -> Result<(), String> {
+    let Some(offset) = clock.offset() else {
+        return Ok(());
+    };
+    let Some(now) = now else {
+        pairing.set_along(Ok(()));
+        let _ = engine.follow(None).await;
+        let _ = engine.send(protocol::Command::Pause).await;
+        return Ok(());
+    };
+    let Some(file) = now.file else {
+        pairing.set_along(Err("the host plays a song it can't send".into()));
+        let _ = engine.follow(None).await;
+        let _ = engine.send(protocol::Command::Pause).await;
+        return Ok(());
+    };
+    let manual = pairing.along().map_or(0, |a| a.offset_ms);
+    // Later by the offset asked for: the sound must leave that much sooner.
+    let at = instant(now.at_us as i64 - offset - i64::from(manual) * 1000);
+    let track = TrackRef {
+        source: "jam".into(),
+        id: format!("{host}:{file}"),
+        ..now.track.clone()
+    };
+    let details = now.details.clone().map(|d| LibraryTrack {
+        track: track.clone(),
+        ..d
+    });
+    pairing.set_along_details(details);
+    let follow = Follow {
+        entry: now.entry,
+        track,
+        position: Duration::from_micros(now.position_us),
+        at,
+        playing: now.playing,
+    };
+    engine
+        .follow(Some(follow))
+        .await
+        .map_err(|e| e.to_string())?;
+    pairing.set_along(Ok(()));
+    Ok(())
+}
+
+/// A new stream on the jam connection, the secret sent first.
+async fn proven(
+    conn: &net::Connection,
+    secret: &str,
+) -> Result<(net::SendStream, net::RecvStream), String> {
+    let (mut send, recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+    send.write_all(secret.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((send, recv))
+}
+
+/// `POST /jam` on the host: joins as `name`.
+async fn join(conn: &net::Connection, ticket: &JamTicket, name: &str) -> Result<JamJoined, String> {
+    let (send, recv) = proven(conn, &ticket.secret).await?;
+    let mut stream = tokio::io::join(recv, send);
+    let body = serde_json::to_string(&protocol::JamJoin {
+        secret: ticket.secret.clone(),
+        name: name.to_owned(),
+        // shortcut: each reconnect joins as a new guest (the old one lingers a minute); pass the last token in #334.
+        token: None,
+    })
+    .map_err(|e| e.to_string())?;
+    let request = format!(
+        "POST /jam HTTP/1.1\r\nHost: motif\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut response = Vec::new();
+    let mut limited = tokio::io::AsyncReadExt::take(stream, 64 << 10);
+    let read = tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut response);
+    tokio::time::timeout(Duration::from_secs(10), read)
+        .await
+        .map_err(|_| "the host didn't answer")?
+        .map_err(|e| e.to_string())?;
+    let response = String::from_utf8_lossy(&response);
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    if !head.starts_with("HTTP/1.1 200") {
+        return Err(match body.is_empty() {
+            true => head.lines().next().unwrap_or("refused").to_owned(),
+            false => body.to_owned(),
+        });
+    }
+    serde_json::from_str(body).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_quickest_pings_say_the_offset() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.offset(), None);
+        // The other clock is 1 s ahead. Quick pings, symmetric: exact.
+        for i in 0..5u64 {
+            let sent = i * 100_000;
+            clock.add(sent, sent + 1_000_000 + 500, sent + 1_000);
+        }
+        // Slow ones, held up one way only, would say otherwise.
+        for i in 5..20u64 {
+            let sent = i * 100_000;
+            clock.add(sent, sent + 1_000_000 + 30_000, sent + 31_000);
+        }
+        assert_eq!(clock.offset(), Some(1_000_000));
+    }
+
+    #[test]
+    fn old_pings_make_way_for_new_ones() {
+        let mut clock = Clock::default();
+        for i in 0..SAMPLES as u64 {
+            clock.add(i * 1000, i * 1000 + 500, i * 1000 + 1000);
+        }
+        assert_eq!(clock.offset(), Some(0));
+        // The other clock moved on by 2 ms (drift, or it restarted).
+        for i in 0..SAMPLES as u64 {
+            let sent = 1_000_000 + i * 1000;
+            clock.add(sent, sent + 2_500, sent + 1000);
+        }
+        assert_eq!(clock.offset(), Some(2000));
+    }
+
+    /// Past 5 listeners through the public relay the next is refused,
+    /// with what to do; an own relay, or the LAN, takes more.
+    #[test]
+    fn the_public_relay_takes_five_listeners() {
+        let pairing = Pairing::in_memory();
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        for c in 0..RELAY_LISTENERS as u32 {
+            pairing.jam_listen(c, Some(&format!("k{c}")), true).unwrap();
+        }
+        let refused = pairing.jam_listen(10, Some("k10"), true).unwrap_err();
+        assert!(refused.contains("own relay"), "{refused}");
+        assert!(!pairing.jam_listening("k10"));
+        pairing.jam_listen(11, Some("k11"), false).unwrap();
+        // Only the songs told, the one playing and the one before.
+        for told in [1, 2, 3] {
+            pairing.jam_told(told);
+        }
+        assert!(pairing.jam_may_fetch("k11", 3) && pairing.jam_may_fetch("k11", 2));
+        assert!(!pairing.jam_may_fetch("k11", 1) && !pairing.jam_may_fetch("k10", 3));
+        // Asking again takes no second place.
+        pairing.jam_listen(0, Some("k0"), true).unwrap();
+        pairing.jam_unlisten(1);
+        pairing.jam_listen(10, Some("k10"), true).unwrap();
+        assert!(pairing.jam_listening("k10") && !pairing.jam_listening("k1"));
+
+        let relay = Some("https://relay.example.com".to_owned());
+        pairing
+            .command(protocol::PairingCommand::SetRelay { url: relay })
+            .unwrap();
+        pairing.jam_listen(12, Some("k12"), true).unwrap();
+        // Listeners fetch songs only while the jam is on.
+        pairing.command(protocol::PairingCommand::EndJam).unwrap();
+        assert!(!pairing.jam_listening("k10"));
+    }
+
+    #[test]
+    fn clock_times_go_back_and_forth_to_instants() {
+        LazyLock::force(&EPOCH);
+        let now = Instant::now();
+        let us = clock_us(now) as i64;
+        let back = instant(us);
+        assert!(back.max(now) - back.min(now) <= Duration::from_micros(1));
+        assert!(instant(us - 1_000) < now);
+    }
+}

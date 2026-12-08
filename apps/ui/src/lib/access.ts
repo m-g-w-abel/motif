@@ -49,6 +49,7 @@ const QUERY_SCOPES: Record<LibraryQuery['type'], Scope | null> = {
   playlists: null,
   playlist_tracks: null,
   downloaded: null,
+  heard: null,
   play: 'playback',
   play_album: 'playback',
   play_folder: 'playback',

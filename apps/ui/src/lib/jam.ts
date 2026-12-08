@@ -73,5 +73,5 @@ export function devJam(state: PairingState, empty = false): PairingState {
       skip: null,
     },
   };
-  return { ...state, jam: { session, known: [{ key: 'k9', name: 'Blocked Bob', blocked: true }] } };
+  return { ...state, jam: { ...state.jam, session, known: [{ key: 'k9', name: 'Blocked Bob', blocked: true }] } };
 }

@@ -101,6 +101,10 @@ const IN_FLIGHT: usize = 4;
 const STALL: Duration = Duration::from_secs(8);
 /// How long dialling a linked engine may take.
 const DIAL: Duration = Duration::from_secs(5);
+/// How long a new connection may wait for a direct path before the quality
+/// is chosen: on the same network it takes over a moment after the
+/// handshake, which often runs through the relay.
+const DIRECT: Duration = Duration::from_secs(1);
 /// How often a download tells how far it is.
 const TELL: Duration = Duration::from_millis(250);
 
@@ -114,12 +118,16 @@ pub(crate) struct Pace {
     pub served: Arc<Mutex<Vec<u64>>>,
 }
 
-/// Answers range requests on `conn` from a linked engine (while `linked`
-/// says it is) until it closes.
+/// Whether the engine with a key may have this engine's track with an id:
+/// a linked one any, a jam guest playing along what plays (listen.rs).
+pub(crate) type May = Arc<dyn Fn(&str, i64) -> bool + Send + Sync>;
+
+/// Answers range requests on `conn` from a linked engine (while `may` says
+/// it is) until it closes.
 pub(crate) async fn serve(
     library: Library,
     conn: Connection,
-    linked: net::Linked,
+    may: May,
     pace: Option<Pace>,
     transfers: Arc<Transfers>,
 ) {
@@ -136,12 +144,13 @@ pub(crate) async fn serve(
         };
         let (library, free, pace) = (library.clone(), free.clone(), pace.clone());
         let transfers = transfers.clone();
-        let allowed = linked(&peer);
+        let (may, peer) = (may.clone(), peer.clone());
         tokio::spawn(async move {
             let mut recv = recv;
             let asked = tokio::time::timeout(STALL, read::<Ask>(&mut recv)).await;
             let done = match asked {
                 Ok(Ok(Ask::Range(range))) => {
+                    let allowed = may(&peer, range.id);
                     if let Some(pace) = &pace {
                         pace.served
                             .lock()
@@ -156,6 +165,7 @@ pub(crate) async fn serve(
                 // Lasts as long as the track plays: it holds no slot.
                 Ok(Ok(Ask::Opus(opus))) => {
                     drop(slot);
+                    let allowed = may(&peer, opus.id);
                     encode(library, allowed, opus, send, transfers).await
                 }
                 Ok(Err(err)) => Err(err),
@@ -405,15 +415,25 @@ async fn dial(
         .ok_or("on a linked engine, but not connected to any now")?;
     let mut copies = copies.to_vec();
     copies.sort_by_key(|(key, _)| pairing.reach(key) == Reach::Unreachable);
+    // A jam host played along with: Opus 128 through the relay, which
+    // carries little (#336), else 256.
+    let along = pairing.along().map(|a| a.ticket.engine_key);
     let quality = |conn: &Connection| match (download, net::lan(conn)) {
         (Some(quality), _) => quality,
         (None, true) => Quality::Original,
+        (None, false) if along.as_deref() == Some(&net::key(conn)) => {
+            match net::reach(conn) == Reach::Relayed {
+                true => Quality::Opus128,
+                false => Quality::Opus256,
+            }
+        }
         (None, false) => pairing.stream_quality(),
     };
     let mut reasons = Vec::new();
     for (key, id) in copies {
-        let addr = pairing.syncing().into_iter().find(|(k, _)| *k == key);
-        let Some((_, addr)) = addr else { continue };
+        let Some(addr) = pairing.address(&key) else {
+            continue;
+        };
         let locate = locate(pairing.clone(), key.clone());
         let from = (pairing.linked_name(&key).unwrap_or_default(), tell.clone());
         let store = pairing.store();
@@ -500,8 +520,8 @@ type Locate = Arc<dyn Fn() -> Result<(Net, net::PeerAddr), String> + Send + Sync
 
 fn locate(pairing: Pairing, key: String) -> Locate {
     Arc::new(move || {
-        let addr = pairing.syncing().into_iter().find(|(k, _)| *k == key);
-        let (_, addr) = addr.ok_or("the engine with it is no longer synced with")?;
+        let addr = pairing.address(&key);
+        let addr = addr.ok_or("the engine with it is no longer synced with")?;
         let net = pairing
             .net()
             .ok_or("on a linked engine, but not connected to any now")?;
@@ -524,7 +544,9 @@ async fn connect(
     (from, tell): (String, watch::Sender<Option<StreamState>>),
 ) -> Result<Dialled, String> {
     let conn = net.connect(key, addr, Alpn::Files).await?;
+    net::direct_within(&conn, DIRECT).await;
     let quality = quality(&conn);
+    tracing::info!(id, ?quality, route = ?net::route(&conn), "streaming a linked track");
     let started = match quality {
         Quality::Original => None,
         _ => ask(&conn, id, Duration::ZERO, quality).await?,
@@ -1675,8 +1697,8 @@ pub(crate) mod tests {
     ) -> (Net, Net) {
         let (owner, reader) = (endpoint(1).await, endpoint(2).await);
         let serving = owner.clone();
-        let linked: net::Linked =
-            Arc::new(move |_| !unlinked.load(std::sync::atomic::Ordering::Relaxed));
+        let linked: May =
+            Arc::new(move |_, _| !unlinked.load(std::sync::atomic::Ordering::Relaxed));
         tokio::spawn(async move {
             while let Some((alpn, conn)) = serving.accept().await {
                 assert_eq!(alpn, Alpn::Files);
@@ -1864,7 +1886,7 @@ pub(crate) mod tests {
         let (serving, counting, served) = (owner.clone(), sent.clone(), library.clone());
         tokio::spawn(async move {
             while let Some((_, conn)) = serving.accept().await {
-                let linked: net::Linked = Arc::new(|_| true);
+                let linked: May = Arc::new(|_, _| true);
                 tokio::spawn(serve(served.clone(), conn, linked, None, counting.clone()));
             }
         });

@@ -52,8 +52,14 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const DIAL: Duration = Duration::from_secs(5);
 
 /// Answers requests on `conn` from a linked engine (while `linked` says it
-/// is) until it closes.
-pub(crate) async fn serve(library: Library, conn: Connection, linked: net::Linked) {
+/// is), or covers only for a jam guest playing along (while `listens` says
+/// it does), until it closes.
+pub(crate) async fn serve(
+    library: Library,
+    conn: Connection,
+    linked: net::Linked,
+    listens: net::Linked,
+) {
     let peer = net::key(&conn);
     let slots = Arc::new(Semaphore::new(SERVING));
     loop {
@@ -63,7 +69,12 @@ pub(crate) async fn serve(library: Library, conn: Connection, linked: net::Linke
         let Ok((send, recv)) = conn.accept_bi().await else {
             return;
         };
-        let (library, allowed) = (library.clone(), linked(&peer));
+        let library = library.clone();
+        let allowed = match linked(&peer) {
+            true => Allowed::All,
+            false if listens(&peer) => Allowed::Covers,
+            false => Allowed::Nothing,
+        };
         tokio::spawn(async move {
             let answered = answer(&library, allowed, send, recv);
             match tokio::time::timeout(TIMEOUT, answered).await {
@@ -87,14 +98,29 @@ fn cover_of(library: &Library, key: &str, full: bool) -> Result<Vec<u8>, String>
         .map_err(|e| e.to_string())
 }
 
+/// What a peer may ask for.
+#[derive(Clone, Copy, PartialEq)]
+enum Allowed {
+    All,
+    Covers,
+    Nothing,
+}
+
 async fn answer(
     library: &Library,
-    allowed: bool,
+    allowed: Allowed,
     mut send: SendStream,
     mut recv: RecvStream,
 ) -> Result<(), String> {
     let ask: Ask = read(&mut recv).await?;
-    let found = if allowed {
+    let refused = match (&ask, allowed) {
+        (_, Allowed::All) | (Ask::Art { .. }, Allowed::Covers) => None,
+        (_, Allowed::Covers) => Some("covers only"),
+        (_, Allowed::Nothing) => Some("not linked"),
+    };
+    let found = if let Some(why) = refused {
+        Err(why.into())
+    } else {
         let library = library.clone();
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
             match ask {
@@ -109,8 +135,6 @@ async fn answer(
         })
         .await
         .map_err(|e| e.to_string())?
-    } else {
-        Err("not linked".into())
     };
     match found {
         Ok(bytes) => {
@@ -157,7 +181,10 @@ impl Remote {
                 .await
                 .map_err(|e| e.to_string())?
         };
-        let Some(owner) = owner else { return Ok(()) };
+        // Or the cover of the song played along to, from its host.
+        let Some(owner) = owner.or_else(|| pairing.along_art_owner(key)) else {
+            return Ok(());
+        };
         let bytes = self
             .ask(
                 pairing,
@@ -216,7 +243,7 @@ impl Remote {
     }
 
     async fn ask(&self, pairing: &Pairing, owner: &str, ask: &Ask) -> Result<Vec<u8>, String> {
-        if pairing.reach(owner) == Reach::Unreachable {
+        if pairing.reach(owner) == Reach::Unreachable && !pairing.along_with(owner) {
             return Err("the linked engine can't be reached now".into());
         }
         let conn = self.connection(pairing, owner).await?;
@@ -245,10 +272,8 @@ impl Remote {
             _ => {}
         }
         let dialled = async {
-            let (_, addr) = pairing
-                .syncing()
-                .into_iter()
-                .find(|(key, _)| key == owner)
+            let addr = pairing
+                .address(owner)
                 .ok_or("the engine with it is no longer linked")?;
             let net = pairing
                 .net()

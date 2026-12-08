@@ -48,6 +48,22 @@ pub enum ClientMessage {
         id: u32,
         jam: JamCommand,
     },
+    /// Asks the engine's clock, for listening along (#333): answered at
+    /// once with [`ServerMessage::Clock`], which echoes `clock` (the
+    /// sender's own time, in µs on the clock its audio plays by).
+    Clock {
+        id: u32,
+        #[ts(type = "number")]
+        clock: u64,
+    },
+    /// A jam guest starts (`true`) or stops playing along ("Play here
+    /// too"): [`Event::Listen`] then says what the host plays. Refused past
+    /// ~5 listeners on the public relay, and by phones, which host no
+    /// listen-along.
+    Listen {
+        id: u32,
+        listen: bool,
+    },
 }
 
 /// A message sent from the engine to a client.
@@ -79,6 +95,15 @@ pub enum ServerMessage {
     },
     /// Pushed whenever engine state changes.
     Event { event: Event },
+    /// The answer to [`ClientMessage::Clock`]: the engine's clock (µs,
+    /// monotonic, the one [`ListenNow::at_us`] is on) when it answered.
+    Clock {
+        id: u32,
+        #[ts(type = "number")]
+        clock: u64,
+        #[ts(type = "number")]
+        host_us: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -289,6 +314,35 @@ pub enum Event {
         /// The jam's rules; `pending` holds this guest's own adds only.
         rules: JamRules,
     },
+    /// What the host plays, to a guest listening along
+    /// ([`ClientMessage::Listen`]): when it changes and every second.
+    Listen {
+        now: Option<ListenNow>,
+    },
+}
+
+/// The host's playback as heard there: `position_us` into the entry at
+/// `at_us` on the host's clock ([`ServerMessage::Clock`]), moving on in real
+/// time while `playing`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ListenNow {
+    /// The host's queue entry ([`QueueItem::id`]): a new one starts over.
+    #[ts(type = "number")]
+    pub entry: u64,
+    pub track: TrackRef,
+    /// Its id for `motif/files/1` (ranges or Opus); `None` if the host
+    /// can't send it (a song it streams from elsewhere).
+    #[ts(type = "number | null")]
+    pub file: Option<i64>,
+    /// The host's library details of it (title, album, cover key…), shown
+    /// by the guest for the song it plays along to.
+    pub details: Option<LibraryTrack>,
+    #[ts(type = "number")]
+    pub position_us: u64,
+    #[ts(type = "number")]
+    pub at_us: u64,
+    pub playing: bool,
 }
 
 /// Settings for integrations with outside services (lyrics, scrobbling…),
@@ -798,6 +852,8 @@ pub enum LibraryQuery {
     },
     /// What this device's Downloaded group holds.
     Downloaded,
+    /// What the listener hears this moment, to the millisecond (#333).
+    Heard,
     /// Adds to or removes from the Downloaded group: linked engines' tracks
     /// it takes in are downloaded here, and copies no member needs any more
     /// deleted. Safe to repeat.
@@ -947,7 +1003,25 @@ pub enum QueryResult {
     PlaylistTracks {
         entries: Vec<PlaylistEntry>,
     },
+    Heard {
+        heard: Option<Heard>,
+    },
     Done,
+}
+
+/// What the listener hears: `position_us` into `track` at `wall_us` (the
+/// engine's wall clock), and the output latency the device reports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Heard {
+    pub track: TrackRef,
+    #[ts(type = "number")]
+    pub position_us: u64,
+    #[ts(type = "number")]
+    pub wall_us: u64,
+    pub playing: bool,
+    #[ts(type = "number")]
+    pub latency_us: u64,
 }
 
 /// A saved playlist, summed up like a [`LibraryAlbum`].
@@ -1304,6 +1378,18 @@ pub enum PairingCommand {
     UnblockGuest {
         key: String,
     },
+    /// Plays along with a jam on this engine ("Play here too", #333): joins
+    /// it as `name` and plays what the host plays, in step with it.
+    /// `offset_ms` moves this device's sound later (positive) or earlier,
+    /// on top of the output latency the device reports. Safe to repeat:
+    /// the same ticket keeps playing along with the new offset. What played
+    /// here before comes back when it stops.
+    ListenAlong {
+        ticket: JamTicket,
+        name: String,
+        offset_ms: i32,
+    },
+    StopListening,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
@@ -1337,6 +1423,22 @@ pub struct JamState {
     pub session: Option<JamSession>,
     /// App guests, remembered by device key between sessions.
     pub known: Vec<KnownGuest>,
+    /// The jam this engine plays along with, if any.
+    #[serde(default)]
+    pub listening: Option<Listening>,
+}
+
+/// Playing along with another engine's jam ([`PairingCommand::ListenAlong`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Listening {
+    /// The host's engine key.
+    pub host: String,
+    pub offset_ms: i32,
+    /// In step with the host now.
+    pub playing_along: bool,
+    /// Why it isn't, if the host refused or can't be reached.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

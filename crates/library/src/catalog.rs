@@ -400,6 +400,21 @@ impl Library {
         });
     }
 
+    /// The id of this engine's own track at `path`, which [`Self::own_file`]
+    /// finds again.
+    pub fn own_id(&self, path: &std::path::Path) -> Option<i64> {
+        self.db()
+            .query_row(
+                "SELECT id FROM tracks
+                 WHERE path = ?1 AND device = '' AND missing = 0 AND problem IS NULL",
+                [path.to_string_lossy()],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// The file of this engine's own track `id`, if it is here: what a
     /// linked engine may read ([`Self::copies`]).
     pub fn own_file(&self, id: i64) -> Option<OwnFile> {

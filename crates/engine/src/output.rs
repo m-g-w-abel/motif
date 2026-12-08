@@ -13,6 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::{
     Playable, Player, Resolver, Source, StreamState,
     audio::{Audio, AudioEvent, decoder::Plugin},
+    follow::{Follower, Step, Target},
 };
 
 /// Larger differences between the player's clock and the audio output are
@@ -41,6 +42,10 @@ pub struct Output {
     tap: bool,
     /// Whether another app is talking over us ([`crate::Engine::duck`]).
     ducked: bool,
+    /// Keeping in step with another engine ([`crate::Engine::follow`]).
+    follower: Option<Follower>,
+    /// The speed the audio was last told; `None`: as the files are.
+    speed: Option<f64>,
 }
 
 struct Preloaded {
@@ -69,7 +74,30 @@ impl Output {
             underruns: 0,
             tap: false,
             ducked: false,
+            follower: None,
+            speed: None,
         }
+    }
+
+    /// Follows `target` (`None`: stops following). Returns whether the
+    /// target's entry is new.
+    pub fn follow(&mut self, target: Option<Target>, now: Instant) -> bool {
+        let Some(target) = target else {
+            self.follower = None;
+            return false;
+        };
+        let follower = self.follower.get_or_insert_default();
+        let new = follower.target().is_none_or(|t| t.entry != target.entry);
+        follower.retarget(target, now);
+        new
+    }
+
+    /// What the listener hears now of the loaded track, and the output
+    /// latency the device reports.
+    pub fn heard(&self, now: Instant) -> Option<(Duration, Duration)> {
+        let (audio, (token, _, _)) = (self.audio.as_ref()?, self.loaded?);
+        let (head, latency) = audio.heard_at(now)?;
+        (head.token == token).then_some((head.position, latency))
     }
 
     /// Makes the output match the player after it changed.
@@ -113,6 +141,8 @@ impl Output {
                     audio.set_tap(self.tap);
                     self.audio = Some(audio);
                     self.device = device;
+                    // A new output plays as the files are till told otherwise.
+                    self.speed = None;
                 }
                 Err(reason) => {
                     player.fail(item, format!("no audio output: {reason}"), now);
@@ -121,6 +151,18 @@ impl Output {
             }
         }
         let Some(audio) = &mut self.audio else { return };
+        let speed = self.follower.as_ref().map(|_| self.speed.unwrap_or(1.0));
+        if speed.is_some() != self.speed.is_some() {
+            audio.set_speed(speed);
+            self.speed = speed;
+        }
+        let start = match &mut self.follower {
+            Some(follower) if player.status() == PlaybackStatus::Playing => follower.start(now),
+            _ => None,
+        };
+        if let Some((position, _)) = start {
+            player.sync_position(position, now);
+        }
 
         if self.loaded.map(|(_, i, _)| i) != Some(item) {
             // Skipped to the preloaded track: its stream, connected and knowing how it comes.
@@ -131,12 +173,16 @@ impl Output {
                 path = next.path.clone();
                 player.preloaded(item, Playable::File(next.path, next.tags));
             }
-            let token = audio.load(item, path, player.position(now), gain);
+            let at = start.map(|(_, at)| at);
+            let token = audio.load(item, path, (player.position(now), at), gain);
             self.loaded = Some((token, item, gain));
             self.preloaded = None;
             self.seeks = player.seeks();
+        } else if let Some((position, at)) = start {
+            audio.seek(position, Some(at));
+            self.seeks = player.seeks();
         } else if self.seeks != player.seeks() {
-            audio.seek(player.position(now));
+            audio.seek(player.position(now), None);
             self.seeks = player.seeks();
         }
         if let Some((token, _, sent)) = &mut self.loaded
@@ -241,6 +287,24 @@ impl Output {
             self.loaded = None;
             player.track_ended(now);
             return true;
+        }
+        if let Some(follower) = &mut self.follower
+            && player.status() == PlaybackStatus::Playing
+        {
+            match follower.step(head.position, now) {
+                Step::Wait => {}
+                Step::Start(position, at) => {
+                    audio.seek(position, Some(at));
+                    player.sync_position(position, now);
+                    return true;
+                }
+                Step::Speed(speed) => {
+                    if self.speed != Some(speed) {
+                        audio.set_speed(Some(speed));
+                        self.speed = Some(speed);
+                    }
+                }
+            }
         }
         if player.position(now).abs_diff(head.position) > MAX_DRIFT {
             player.sync_position(head.position, now);

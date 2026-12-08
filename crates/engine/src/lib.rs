@@ -10,13 +10,14 @@
 //! audio device in step with it.
 
 pub mod audio;
+pub mod follow;
 mod output;
 mod player;
 mod resolve;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use protocol::{Command, PlayerState, QueueItem};
+use protocol::{Command, ContextKind, PlaybackStatus, PlayerState, QueueItem, TrackRef};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use output::Output;
@@ -48,6 +49,31 @@ enum Request {
     Playback(oneshot::Sender<Playback>),
     Restore(Box<Playback>),
     Duck(bool),
+    Follow(Option<Box<Follow>>),
+    Heard(oneshot::Sender<Option<Heard>>),
+}
+
+/// Another engine's playback to play in step with ([`Engine::follow`]):
+/// its entry `entry`, `track` here, is heard at `position` at `at` (this
+/// engine's clock, output latency and any offset taken into account).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Follow {
+    pub entry: u64,
+    pub track: TrackRef,
+    pub position: std::time::Duration,
+    pub at: Instant,
+    pub playing: bool,
+}
+
+/// What this engine's listener hears at `at` ([`Engine::heard`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    pub entry: QueueItem,
+    pub position: std::time::Duration,
+    pub at: Instant,
+    pub playing: bool,
+    /// How long audio takes from the engine to the ear, as the device says.
+    pub latency: std::time::Duration,
 }
 
 /// Handle to a running engine. Cheap to clone.
@@ -123,6 +149,27 @@ impl Engine {
                                 output.duck(ducked);
                                 true
                             }
+                            Some(Request::Follow(follow)) => {
+                                follow_now(&mut player, &mut output, follow.map(|f| *f), now);
+                                true
+                            }
+                            Some(Request::Heard(reply)) => {
+                                let now = Instant::now();
+                                let heard = player.current_item().map(|entry| {
+                                    let (position, latency) = output
+                                        .heard(now)
+                                        .unwrap_or((player.position(now), Duration::ZERO));
+                                    Heard {
+                                        entry: entry.clone(),
+                                        position,
+                                        at: now,
+                                        playing: player.status() == PlaybackStatus::Playing,
+                                        latency,
+                                    }
+                                });
+                                let _ = reply.send(heard);
+                                false
+                            }
                         }
                     }
                     Some(event) = audio_events.recv() => {
@@ -130,6 +177,8 @@ impl Engine {
                         true
                     }
                     _ = tick.tick() => {
+                        // `now` was taken before waiting for the tick: following needs it exact.
+                        let now = Instant::now();
                         // Subscribers are noticed within a tick; the tap costs nothing without them.
                         let wanted = bands_tx.receiver_count() > 0;
                         if wanted != tapping {
@@ -242,6 +291,21 @@ impl Engine {
         self.request(Request::Duck(ducked)).await
     }
 
+    /// Plays in step with another engine (listen-along, #333): its track, at
+    /// its position, paused or playing as it is, with the speed nudged to
+    /// stay within milliseconds of it. Repeat it whenever the other engine
+    /// is heard of; `None` stops following and leaves playback as it is.
+    pub async fn follow(&self, follow: Option<Follow>) -> Result<(), EngineError> {
+        self.request(Request::Follow(follow.map(Box::new))).await
+    }
+
+    /// What the listener hears now, and when that is, to the millisecond.
+    pub async fn heard(&self) -> Result<Option<Heard>, EngineError> {
+        let (reply, response) = oneshot::channel();
+        self.request(Request::Heard(reply)).await?;
+        response.await.map_err(|_| EngineError::Stopped)
+    }
+
     async fn request(&self, request: Request) -> Result<(), EngineError> {
         self.requests
             .send(request)
@@ -274,6 +338,43 @@ impl Engine {
     /// is alive, so drop it when the visualiser hides.
     pub fn subscribe_bands(&self) -> watch::Receiver<Vec<u8>> {
         self.bands.subscribe()
+    }
+}
+
+/// Makes the player play what is followed: its track as the context, paused
+/// or playing, with the output keeping in step.
+fn follow_now(player: &mut Player, output: &mut Output, follow: Option<Follow>, now: Instant) {
+    let Some(follow) = follow else {
+        output.follow(None, now);
+        return;
+    };
+    let target = follow::Target {
+        entry: follow.entry,
+        position: follow.position,
+        at: follow.at,
+        playing: follow.playing,
+    };
+    let new = output.follow(Some(target), now);
+    let ended = player.status() == PlaybackStatus::Stopped;
+    if new || ended || player.current_item().map(|i| &i.track) != Some(&follow.track) {
+        let _ = player.apply(
+            Command::SetContext {
+                tracks: vec![follow.track],
+                start: Some(0),
+                kind: ContextKind::List,
+                label: None,
+            },
+            now,
+        );
+    }
+    let playing = player.status() == PlaybackStatus::Playing;
+    if follow.playing != playing {
+        let command = if follow.playing {
+            Command::Play
+        } else {
+            Command::Pause
+        };
+        let _ = player.apply(command, now);
     }
 }
 
