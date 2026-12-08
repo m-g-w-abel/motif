@@ -1,29 +1,37 @@
 <script lang="ts">
   import { getApp } from '../../context';
   import Icon from '../Icon.svelte';
+  import { listenAlong, pausesHere } from '../../listenAlong.svelte';
 
   /** Previous / play-pause / next; `compact` is play-pause alone. */
   let { compact = false, size = 20 }: { compact?: boolean; size?: number } = $props();
 
   const { engine } = getApp();
-  const playing = $derived(engine.player?.status === 'playing');
+  // Listening along without the host's leave to pause the jam: play/pause acts on this device only.
+  const here = $derived(pausesHere(engine.guest, listenAlong.state, !!engine.jamRules?.options.guest_transport));
+  const pausedHere = $derived(listenAlong.state?.status.type === 'along' && listenAlong.state.status.sync === 'paused_here');
+  const playing = $derived(engine.player?.status === 'playing' && !(here && pausedHere));
   /** Stopped on a song whose device couldn't be reached: play becomes Retry. */
   const retry = $derived(!!engine.player?.unreachable?.stopped);
   // A jam guest: play, pause and next only where the host allows them, and a vote to skip where that's on.
   const options = $derived(engine.guest ? engine.jamRules?.options : null);
-  const controls = $derived(engine.can('playback') || !!options?.guest_transport);
+  const controls = $derived(engine.can('playback') || !!options?.guest_transport || here);
   const skip = $derived(engine.jamRules?.skip);
   const current = $derived(engine.current?.id);
   const votes = $derived(skip && skip.item === current ? `${skip.votes}/${skip.needed}` : '');
 </script>
 
+{#snippet vote()}
+  <button class="icon-button vote" aria-label="Vote to skip{votes ? ` (${votes} votes)` : ''}" title="Vote to skip" disabled={current == null} onclick={() => current != null && engine.jam({ type: 'vote_skip', item_id: current })}>
+    <Icon name="next" {size} />{#if votes}<span class="votes">{votes}</span>{/if}
+  </button>
+{/snippet}
+
 <!-- Hidden on devices that may only look (View only). -->
 {#if controls || (options?.vote_skip && !compact)}
 <div class="transport" class:guest={engine.guest} style:--size="{size}px">
   {#if !controls}
-    <button class="icon-button vote" aria-label="Vote to skip{votes ? ` (${votes} votes)` : ''}" title="Vote to skip" disabled={current == null} onclick={() => current != null && engine.jam({ type: 'vote_skip', item_id: current })}>
-      <Icon name="next" {size} />{#if votes}<span class="votes">{votes}</span>{/if}
-    </button>
+    {@render vote()}
   {:else}
   {#if !compact && engine.guest}
     <!-- A guest has no Previous: its place stays, so Play sits where it always does. -->
@@ -40,11 +48,15 @@
     aria-label={retry ? 'Retry' : playing ? 'Pause' : 'Play'}
     title={retry ? 'Retry' : undefined}
     disabled={!engine.current && !engine.queue.length && !engine.context.items.length}
-    onclick={() => engine.run({ type: retry ? 'retry' : 'toggle_playback' })}
+    onclick={() => (here ? void listenAlong.pauseHere(playing).catch(() => {}) : engine.run({ type: retry ? 'retry' : 'toggle_playback' }))}
   >
     <Icon name={retry ? 'retry' : playing ? 'pause' : 'play'} size={size * (retry ? 1.1 : 1.35)} />
   </button>
-  {#if !compact}
+  {#if !compact && here && options?.vote_skip}
+    {@render vote()}
+  {:else if !compact && here}
+    <span class="icon-button placeholder" aria-hidden="true"></span>
+  {:else if !compact}
     <button class="icon-button" aria-label="Next" onclick={() => engine.run({ type: 'next' })}>
       <Icon name="next" {size} />
     </button>

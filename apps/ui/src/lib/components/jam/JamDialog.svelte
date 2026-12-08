@@ -141,7 +141,7 @@
               <input type="checkbox" role="switch" checked={!!listenAlong.state} onchange={(e) => setPlayHere(e.currentTarget.checked)} />
             </label>
             {#if alongError}<p class="hint error" role="alert">{alongError}</p>
-            {:else if along}<p class="hint" role="status">{along}. Its volume, and pausing it from the notification or headphones, change only this device.</p>
+            {:else if along}<p class="hint" role="status">{along}. Its volume, and pausing from the notification, headphones{o.guest_transport ? '' : ' or the player'}, change only this device.</p>
             {:else}<p class="hint">This device plays the jam too, in step with {host}. Set Output delay in Settings → Playback if it sounds early or late.</p>{/if}
           {/if}
           <h3>In the jam · {view.guests.length + 1}</h3>

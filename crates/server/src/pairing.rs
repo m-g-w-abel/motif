@@ -643,6 +643,17 @@ impl Pairing {
         Ok(self.listening())
     }
 
+    /// This device was paused (or played again) while playing along: says
+    /// so at once, rather than at the host's next word. How it goes now.
+    pub fn paused_here(&self, paused: bool) -> Option<Listening> {
+        let sync = match paused {
+            true => protocol::ListenSync::PausedHere,
+            false => protocol::ListenSync::Buffering,
+        };
+        self.set_along(protocol::ListenStatus::Along { sync });
+        self.listening()
+    }
+
     /// How playing along goes, if this engine does.
     pub fn listening(&self) -> Option<Listening> {
         self.lock()

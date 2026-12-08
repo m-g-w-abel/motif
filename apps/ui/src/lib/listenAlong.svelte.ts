@@ -8,9 +8,17 @@ export const canListenAlong = () => typeof window !== 'undefined' && '__TAURI_IN
 /** How often the sync status is asked for while playing along: it changes about as often (the host tells every second). */
 const POLL_MS = 1000;
 
-type Invoke = (cmd: string, args?: { command: PairingCommand }) => Promise<Listening | null>;
+type Invoke = (cmd: string, args?: { command: PairingCommand } | { paused: boolean }) => Promise<Listening | null>;
 
 const tauriInvoke: Invoke = async (cmd, args) => (await import('@tauri-apps/api/core')).invoke<Listening | null>(cmd, args);
+
+/**
+ * Whether a guest's own play/pause acts on this device only: it listens along and the host doesn't let guests
+ * pause the jam. Then pause quiets this device and Play rejoins the host live (as the notification's do).
+ */
+export function pausesHere(guest: boolean, listening: Listening | null, guestTransport: boolean): boolean {
+  return guest && !!listening && !guestTransport;
+}
 
 /** What the guest view says of playing along. */
 export function listenLabel(l: Listening | null): string | null {
@@ -36,6 +44,11 @@ export class ListenAlong {
 
   stop(): Promise<void> {
     return this.#send({ type: 'stop_listening' });
+  }
+
+  /** Pauses this device only while the host plays on, or plays again in step with it. */
+  async pauseHere(paused: boolean) {
+    this.#set(await this.invoke('pause_here', { paused }));
   }
 
   /** Picks up playing along that was on before a reload. */
