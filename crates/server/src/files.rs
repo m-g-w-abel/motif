@@ -1,7 +1,7 @@
 //! Plays tracks held by linked engines ([`net::Alpn::Files`], #243): the
 //! reader asks the owner for byte ranges of one of its own tracks by id, so
 //! decoders read and seek it as if it were a file here. One connection per
-//! stream; each range is a QUIC stream of its own: a [`Range`] frame
+//! linked engine ([`net::Net::reuse`]); each range is a QUIC stream of its own: a [`Range`] frame
 //! (sync.rs's framing), then the owner's answer frame, `{"Ok": size of the
 //! file}` or `{"Err": why}`, then up to `len` bytes (fewer only at the end of
 //! the file) and the end of the stream. The owner serves only its own tracks,
@@ -543,8 +543,10 @@ async fn connect(
     (quality, download): (&(dyn Fn(&Connection) -> Quality + Sync), bool),
     (from, tell): (String, watch::Sender<Option<StreamState>>),
 ) -> Result<Dialled, String> {
-    let conn = net.connect(key, addr, Alpn::Files).await?;
-    net::direct_within(&conn, DIRECT).await;
+    let (conn, new) = net.reuse(key, addr, Alpn::Files).await?;
+    if new {
+        net::direct_within(&conn, DIRECT).await;
+    }
     let quality = quality(&conn);
     tracing::info!(id, ?quality, route = ?net::route(&conn), "streaming a linked track");
     let started = match quality {
@@ -883,11 +885,11 @@ impl Link {
         }
         let dialled = async {
             let (net, addr) = (self.locate)()?;
-            let dialled = net.connect(&self.key, &addr, Alpn::Files);
+            let dialled = net.reuse(&self.key, &addr, Alpn::Files);
             let conn = tokio::time::timeout(DIAL, dialled)
                 .await
                 .map_err(|_| "the linked engine stopped answering".to_string())??;
-            Ok::<_, String>(conn)
+            Ok::<_, String>(conn.0)
         };
         match dialled.await {
             Ok(conn) => {

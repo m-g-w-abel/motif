@@ -107,18 +107,20 @@ pub fn run() {
             } else {
                 library::data_dir()
             };
-            let (url, pairing) = tauri::async_runtime::block_on(start_engine(
+            let (url, own) = tauri::async_runtime::block_on(start_engine(
                 media_controls,
                 built_in_ui(app),
                 data_dir,
             ))?;
             tracing::info!(%url, "engine");
+            let (pairing, player) = own.unzip();
             app.manage(EngineUrl(url));
             #[cfg(target_os = "android")]
             if let Some(pairing) = &pairing {
                 media::name_engine(&app.state::<media::Kotlin<tauri::Wry>>(), pairing.clone());
             }
             app.manage(remote::OwnEngine(pairing));
+            app.manage(remote::OwnPlayer(player));
             app.manage(remote::Tunnels::default());
             app.manage(remote::JamProxy::default());
             Ok(())
@@ -139,7 +141,10 @@ pub fn run() {
             remote::jam_tunnel,
             remote::leave_jam,
             remote::join_jam,
-            remote::network_changed
+            remote::network_changed,
+            remote::listen_along,
+            remote::listening,
+            remote::pause_here
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app")
@@ -238,7 +243,7 @@ async fn start_engine(
     media_controls: impl FnOnce(Engine, Option<library::Library>, server::Pairing),
     ui: Option<server::Ui>,
     data_dir: Option<std::path::PathBuf>,
-) -> Result<(String, Option<server::Pairing>), Box<dyn std::error::Error>> {
+) -> Result<(String, Option<(server::Pairing, Engine)>), Box<dyn std::error::Error>> {
     let library = match &data_dir {
         Some(dir) => match library::Claim::take(dir)? {
             Ok(claim) => Some((library::Library::open(dir)?, claim)),
@@ -301,7 +306,7 @@ async fn start_engine(
         integrations,
         pairing: pairing.clone(),
     };
-    let (addr, serve) = server::bind(engine, config).await?;
+    let (addr, serve) = server::bind(engine.clone(), config).await?;
     if let Some(file) = &port_file {
         let _ = std::fs::write(file, addr.port().to_string());
     }
@@ -316,7 +321,7 @@ async fn start_engine(
             tracing::error!(%err, "engine server stopped");
         }
     });
-    Ok((url, Some(pairing)))
+    Ok((url, Some((pairing, engine))))
 }
 
 const DEFAULT_PORT: u16 = 7700;

@@ -5,6 +5,7 @@
   import { openInAppLink, ownEngineName } from '../../discover';
   import { engines } from '../../engine.svelte';
   import { jamLink, parseJamLink, votesNeeded } from '../../jam';
+  import { canListenAlong, listenAlong, listenLabel } from '../../listenAlong.svelte';
   import { isAndroid } from '../../platform';
   import { openAppSettings, scanQr } from '../../scan';
   import { surface } from '../../motion/surface';
@@ -17,7 +18,7 @@
    */
   let { onClose }: { onClose: () => void } = $props();
 
-  const { engine, views, settingsView } = getApp();
+  const { engine, views, settingsView, settings } = getApp();
 
   // Joining: a ticket from a link or QR, else the link pasted here.
   let joining = $state(!!views.jamTicket);
@@ -73,7 +74,21 @@
   const qr = $derived(link ? renderSVG(link, { border: 2 }) : '');
   const blocked = $derived((jam?.known ?? []).filter((k) => k.blocked));
   const canShare = typeof navigator !== 'undefined' && 'share' in navigator;
-  // Which guests are listening along isn't in the host's state yet (#333), so the list shows names only.
+
+  // "Play here too": this device's own engine plays what the host plays, in step (#334).
+  const playHere = $derived(canListenAlong() && !!view?.listen_along && !!engines.guest);
+  const along = $derived(listenLabel(listenAlong.state));
+  let alongError = $state<string | null>(null);
+  async function setPlayHere(on: boolean) {
+    alongError = null;
+    const guest = engines.guest;
+    try {
+      if (on && guest) await listenAlong.start(guest, settings.current.outputDelay);
+      else await listenAlong.stop();
+    } catch (err) {
+      alongError = String(err);
+    }
+  }
 
   function set(change: Partial<JamOptions>) {
     if (options) void engine.jam({ type: 'set_options', options: { ...options, ...change } });
@@ -121,6 +136,14 @@
             {#if o.vote_skip}<li>You can vote to skip the playing song.</li>{/if}
             {#if o.guest_transport}<li>You can play, pause and skip.</li>{/if}
           </ul>
+          {#if playHere}
+            <label class="row"><span>Play here too</span>
+              <input type="checkbox" role="switch" checked={!!listenAlong.state} onchange={(e) => setPlayHere(e.currentTarget.checked)} />
+            </label>
+            {#if alongError}<p class="hint error" role="alert">{alongError}</p>
+            {:else if along}<p class="hint" role="status">{along}. Its volume, and pausing from the notification, headphones{o.guest_transport ? '' : ' or the player'}, change only this device.</p>
+            {:else}<p class="hint">This device plays the jam too, in step with {host}. Set Output delay in Settings → Playback if it sounds early or late.</p>{/if}
+          {/if}
           <h3>In the jam · {view.guests.length + 1}</h3>
           <div class="row guest"><span class="name">{host}</span><span class="hint">host</span></div>
           {#each view.guests as guest, i (i)}
@@ -201,6 +224,7 @@
       {#each session.guests as guest (guest.id)}
         <div class="row guest">
           <span class="name">{guest.name}</span>
+          {#if guest.listening}<span class="hint">listening along</span>{/if}
           <button class="button" onclick={() => engine.pair({ type: 'kick_guest', guest: guest.id })}>Kick</button>
           <!-- Only app guests have a device key to block by (LAN guests are only kicked). -->
           {#if guest.key}<button class="button" onclick={() => engine.pair({ type: 'block_guest', guest: guest.id })}>Block</button>{/if}

@@ -313,6 +313,9 @@ pub enum Event {
         guests: Vec<String>,
         /// The jam's rules; `pending` holds this guest's own adds only.
         rules: JamRules,
+        /// Whether guests may play along ([`ClientMessage::Listen`]):
+        /// phones host no listen-along.
+        listen_along: bool,
     },
     /// What the host plays, to a guest listening along
     /// ([`ClientMessage::Listen`]): when it changes and every second.
@@ -1383,11 +1386,16 @@ pub enum PairingCommand {
     /// `offset_ms` moves this device's sound later (positive) or earlier,
     /// on top of the output latency the device reports. Safe to repeat:
     /// the same ticket keeps playing along with the new offset. What played
-    /// here before comes back when it stops.
+    /// here before comes back when it stops. `token` is the app's own
+    /// guest token in that jam ([`JamJoined::token`]): the engine joins in
+    /// its place, so the two are one guest rather than replacing each other.
     ListenAlong {
         ticket: JamTicket,
         name: String,
         offset_ms: i32,
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
     },
     StopListening,
 }
@@ -1435,10 +1443,38 @@ pub struct Listening {
     /// The host's engine key.
     pub host: String,
     pub offset_ms: i32,
-    /// In step with the host now.
-    pub playing_along: bool,
-    /// Why it isn't, if the host refused or can't be reached.
-    pub problem: Option<String>,
+    pub status: ListenStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ListenStatus {
+    /// Joining the host's jam and matching clocks with it.
+    Joining,
+    Along {
+        sync: ListenSync,
+    },
+    /// Not playing along: the host refused or can't be reached (tried
+    /// again in a moment), or plays a song it can't send.
+    Failed {
+        problem: String,
+    },
+}
+
+/// How in step with the host an engine playing along is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ListenSync {
+    /// Within a few milliseconds (or both paused).
+    InSync,
+    /// Off by more, closing in by speed changes or a jump.
+    CatchingUp,
+    /// Waiting for the song's audio to arrive.
+    Buffering,
+    /// Paused on this device: the host plays on, and Play rejoins it.
+    PausedHere,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1568,6 +1604,8 @@ pub struct JamGuest {
     pub name: String,
     /// Its device key, for app guests joining over iroh.
     pub key: Option<String>,
+    /// It plays along ("Play here too").
+    pub listening: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

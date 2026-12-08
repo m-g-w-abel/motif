@@ -318,25 +318,23 @@ impl Session {
         if key.is_some_and(|k| blocked(known, k)) {
             return Err("the host blocked this device");
         }
-        // Rejoining with its token while still in: its own place again (a retry).
-        if let Some(token) = &join.token
-            && let Some(guest) = self.guests.iter().find(|g| &g.token == token)
-        {
+        // Its own place again while still in: rejoining with its token (a
+        // retry), or the same device (its page and its engine playing
+        // along are one guest, #334), whose connections stay.
+        let mine = |g: &Guest| {
+            join.token.as_ref() == Some(&g.token) || (key.is_some() && g.key.as_deref() == key)
+        };
+        let name = crate::pairing::clean_name(&join.name);
+        if let Some(guest) = self.guests.iter_mut().find(|g| mine(g)) {
+            if guest.key.is_none() {
+                guest.key = key.map(str::to_owned);
+            }
+            remember(known, key, &name);
+            guest.name = name;
             return Ok(JamJoined {
                 token: guest.token.clone(),
                 guest: guest.id,
             });
-        }
-        // The same app joining again (a retry) takes its own place, on
-        // the connection it came on.
-        if let Some(at) = self
-            .guests
-            .iter()
-            .position(|g| g.key.as_deref() == key && key.is_some())
-        {
-            let old = self.guests.remove(at);
-            close_sockets(&old);
-            self.rules.left(old.id);
         }
         let now = Instant::now();
         self.guests
@@ -344,17 +342,7 @@ impl Session {
         if self.guests.len() >= GUESTS {
             return Err("the jam is full (32 guests)");
         }
-        let name = crate::pairing::clean_name(&join.name);
-        if let Some(key) = key {
-            match known.iter_mut().find(|k| k.key == key) {
-                Some(k) => k.name.clone_from(&name),
-                None => known.push(KnownGuest {
-                    key: key.to_owned(),
-                    name: name.clone(),
-                    blocked: false,
-                }),
-            }
-        }
+        remember(known, key, &name);
         self.next_id += 1;
         let token = crate::pairing::random_hex();
         self.guests.push(Guest {
@@ -472,6 +460,7 @@ impl Session {
         engine_key: &str,
         net: Option<net::PeerAddr>,
         lan: &[std::net::SocketAddr],
+        listeners: &[(u32, Option<String>, bool)],
     ) -> JamSession {
         let net = net.unwrap_or_default();
         JamSession {
@@ -489,6 +478,10 @@ impl Session {
                     id: g.id,
                     name: g.name.clone(),
                     key: g.key.clone(),
+                    listening: g
+                        .sockets
+                        .iter()
+                        .any(|(s, _)| listeners.iter().any(|(c, ..)| c == s)),
                 })
                 .collect(),
             rules: self.rules.view(&self.voters(), None),
@@ -504,6 +497,19 @@ fn close_sockets(guest: &Guest) {
 
 pub(crate) fn blocked(known: &[KnownGuest], key: &str) -> bool {
     known.iter().any(|k| k.key == key && k.blocked)
+}
+
+/// Remembers the app guest with `key` under `name`.
+fn remember(known: &mut Vec<KnownGuest>, key: Option<&str>, name: &str) {
+    let Some(key) = key else { return };
+    match known.iter_mut().find(|k| k.key == key) {
+        Some(k) => name.clone_into(&mut k.name),
+        None => known.push(KnownGuest {
+            key: key.to_owned(),
+            name: name.to_owned(),
+            blocked: false,
+        }),
+    }
 }
 
 /// Blocks or unblocks a known guest's key.
@@ -994,7 +1000,8 @@ mod tests {
             [JamGuest {
                 id: joined.guest,
                 name: "Ann".into(),
-                key: None
+                key: None,
+                listening: false,
             }]
         );
         assert_eq!(pairing.jam_view(joined.guest).unwrap().1, ["Ann"]);
@@ -1042,6 +1049,36 @@ mod tests {
             token: Some(first.token.clone()),
         };
         assert!(pairing.jam_join(&join, None).is_err());
+    }
+
+    /// An app's page and its engine playing along share the device key
+    /// (#334): they are one guest, and neither drops the other's
+    /// connections. A page that joined on the LAN (no key) and the engine
+    /// joining with its token are one too, found by the key from then on.
+    #[test]
+    fn one_device_key_is_one_guest() {
+        let pairing = started();
+        let secret = secret(&pairing);
+        let page = join(&pairing, &secret, "Ann", Some("annkey")).unwrap();
+        let (_, page_socket) = pairing.jam_connected(page.guest).unwrap();
+        let engine = join(&pairing, &secret, "Ann", Some("annkey")).unwrap();
+        assert_eq!(engine, page);
+        let notified = page_socket.notified();
+        tokio::pin!(notified);
+        assert!(!notified.enable(), "the page's connection was dropped");
+
+        let lan = join(&pairing, &secret, "Bob", None).unwrap();
+        let with_token = JamJoin {
+            secret: secret.clone(),
+            name: "Bob".into(),
+            token: Some(lan.token.clone()),
+        };
+        assert_eq!(
+            pairing.jam_join(&with_token, Some("bobkey")),
+            Ok(lan.clone())
+        );
+        assert_eq!(join(&pairing, &secret, "Bob", Some("bobkey")), Ok(lan));
+        assert_eq!(jam(&pairing).session.unwrap().guests.len(), 2);
     }
 
     /// The notify fired: a permit is waiting.
@@ -1161,13 +1198,9 @@ mod tests {
         let secret = secret(&pairing);
         let first = join(&pairing, &secret, "Ann's phone", Some("annkey")).unwrap();
         let again = join(&pairing, &secret, "Ann", Some("annkey")).unwrap();
-        assert_eq!(
-            pairing.jam_guest(&first.token),
-            None,
-            "the retry replaced it"
-        );
-        assert!(pairing.jam_guest(&again.token).is_some());
-        assert_eq!(jam(&pairing).session.unwrap().guests.len(), 1);
+        assert_eq!(again, first, "the retry took its place, renamed");
+        let guests = jam(&pairing).session.unwrap().guests;
+        assert_eq!((guests.len(), guests[0].name.as_str()), (1, "Ann"));
         drop(pairing);
         let known = jam(&Pairing::open(&dir).unwrap()).known;
         assert_eq!(

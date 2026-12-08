@@ -4,4 +4,8 @@ export type JamGuest = { id: number, name: string,
 /**
  * Its device key, for app guests joining over iroh.
  */
-key: string | null, };
+key: string | null, 
+/**
+ * It plays along ("Play here too").
+ */
+listening: boolean, };

@@ -86,6 +86,9 @@ pub async fn discover_engines() -> Result<Vec<Found>, String> {
 /// serves the window (the headless one owns the library).
 pub struct OwnEngine(pub Option<server::Pairing>);
 
+/// This app's own engine, with [`OwnEngine`].
+pub struct OwnPlayer(pub Option<engine::Engine>);
+
 /// Redeems `code` at `address`'s `POST /pair`, sending this app's engine key
 /// and name (`name` only without one) so the host can link the two; the
 /// answer waits for the host's approval (up to 5 minutes). Errors are
@@ -270,6 +273,48 @@ pub async fn jam_tunnel(
     jam_proxy(&jam, pairing, ticket).await
 }
 
+/// Plays along with the jam this app is a guest in ("Play here too"), or
+/// stops: `PairingCommand::ListenAlong` or `StopListening` on this app's
+/// engine. Answers how it goes.
+#[tauri::command]
+pub fn listen_along(
+    own: tauri::State<'_, OwnEngine>,
+    command: protocol::PairingCommand,
+) -> Result<Option<protocol::Listening>, String> {
+    let pairing = own.0.as_ref().ok_or("this app's engine runs elsewhere")?;
+    pairing.listen_along(command)
+}
+
+/// How playing along goes on this app's engine, if it does.
+#[tauri::command]
+pub fn listening(own: tauri::State<'_, OwnEngine>) -> Option<protocol::Listening> {
+    own.0.as_ref().and_then(server::Pairing::listening)
+}
+
+/// Pauses only this device while it plays along (the host plays on), or
+/// plays again, rejoining the host live: a guest's own pause button where the
+/// host doesn't let guests pause the jam. Answers how playing along goes.
+#[tauri::command]
+pub async fn pause_here(
+    own: tauri::State<'_, OwnEngine>,
+    player: tauri::State<'_, OwnPlayer>,
+    paused: bool,
+) -> Result<Option<protocol::Listening>, String> {
+    let (Some(pairing), Some(engine)) = (own.0.clone(), player.0.clone()) else {
+        return Err("this app's engine runs elsewhere".into());
+    };
+    if pairing.listening().is_none() {
+        return Err("not playing along".into());
+    }
+    let command = if paused {
+        protocol::Command::Pause
+    } else {
+        protocol::Command::Play
+    };
+    engine.send(command).await.map_err(|e| e.to_string())?;
+    Ok(pairing.paused_here(paused))
+}
+
 /// The device's network may have changed (`motifNetworkChanged` from
 /// Android's MainActivity): this app's engine's iroh endpoint looks again.
 #[tauri::command]
@@ -280,7 +325,8 @@ pub async fn network_changed(own: tauri::State<'_, OwnEngine>) -> Result<(), Str
     Ok(())
 }
 
-/// The app left the jam: the proxy goes, and the endpoint may stop.
+/// The app left the jam: the proxy and playing along go, and the endpoint
+/// may stop.
 #[tauri::command]
 pub fn leave_jam(own: tauri::State<'_, OwnEngine>, jam: tauri::State<'_, JamProxy>) {
     if let Some((_, _, task)) = jam.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -288,6 +334,8 @@ pub fn leave_jam(own: tauri::State<'_, OwnEngine>, jam: tauri::State<'_, JamProx
     }
     if let Some(pairing) = &own.0 {
         pairing.jam_left();
+        // Nothing to play along with outside the jam.
+        let _ = pairing.listen_along(protocol::PairingCommand::StopListening);
     }
 }
 

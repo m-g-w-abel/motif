@@ -17,6 +17,7 @@ import type { ServerMessage } from './protocol/ServerMessage';
 import { addEngine, currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt, setName, setToken, toHandOver, withControlled, type EngineList, type Route, type SavedEngine } from './engines';
 import { toasts } from './toast.svelte';
 import { gone } from './jam';
+import { listenAlong } from './listenAlong.svelte';
 import type { JamJoined } from './protocol/JamJoined';
 import type { JamRules } from './protocol/JamRules';
 import type { JamTicket } from './protocol/JamTicket';
@@ -167,7 +168,11 @@ class Engines {
         joined = (await response.json()) as JamJoined;
       }
       const host = this.guest?.ticket.secret === ticket.secret ? this.guest.host : null;
-      this.#setGuest({ ticket, token: joined.token, id: joined.guest, name, host, ...way });
+      const guest = { ticket, token: joined.token, id: joined.guest, name, host, ...way };
+      this.#setGuest(guest);
+      // Playing along joins in this guest's place, which may be new.
+      const along = listenAlong.state;
+      if (along?.host === ticket.engine_key) void listenAlong.start(guest, along.offset_ms).catch(() => {});
       return null;
     } catch (e) {
       return String(e).startsWith("can't reach") ? String(e) : `can't reach the host: ${e}`;
@@ -336,7 +341,7 @@ export class EngineClient {
   /** The engine refused this device: never paired, or its token was revoked. */
   unpaired = $state(false);
   /** In a jam as a guest: the host's name, who else is in, and the rules (`pending` holds only this guest's adds). */
-  jamView = $state.raw<{ host: string; guests: string[]; rules: JamRules } | null>(null);
+  jamView = $state.raw<{ host: string; guests: string[]; rules: JamRules; listen_along: boolean } | null>(null);
   /** Why the host let this guest go; it doesn't try again. */
   gone = $state<'kicked' | 'ended' | null>(null);
   /** This connection is a guest in a jam, not a device in control. */
@@ -826,8 +831,8 @@ export class EngineClient {
         } else if (message.event.type === 'pairing') {
           this.pairing = message.event.state;
         } else if (message.event.type === 'jam') {
-          const { host, guests, rules } = message.event;
-          this.jamView = { host, guests, rules };
+          const { host, guests, rules, listen_along } = message.event;
+          this.jamView = { host, guests, rules, listen_along };
         } else if (message.event.type === 'bands') {
           for (const listener of this.#bands) listener(message.event.bands);
         }

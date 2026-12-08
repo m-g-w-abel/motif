@@ -20,4 +20,9 @@ guests: Array<string>,
 /**
  * The jam's rules; `pending` holds this guest's own adds only.
  */
-rules: JamRules, } | { "type": "listen", now: ListenNow | null, };
+rules: JamRules, 
+/**
+ * Whether guests may play along ([`ClientMessage::Listen`]):
+ * phones host no listen-along.
+ */
+listen_along: boolean, } | { "type": "listen", now: ListenNow | null, };

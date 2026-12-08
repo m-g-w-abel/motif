@@ -61,7 +61,7 @@ export function jamMark(session: JamSession): string {
 
 /** `?dev-jam`: this state with a made-up session (`empty`: no guests yet), to look at the host's UI without guests. */
 export function devJam(state: PairingState, empty = false): PairingState {
-  const guests = empty ? [] : [{ id: 1, name: 'Sam', key: 'k1' }, { id: 2, name: 'A very long guest name indeed', key: null }, { id: 3, name: 'Robin', key: null }];
+  const guests = empty ? [] : [{ id: 1, name: 'Sam', key: 'k1', listening: true }, { id: 2, name: 'A very long guest name indeed', key: null, listening: false }, { id: 3, name: 'Robin', key: null, listening: false }];
   const track = { source: 'local', id: '/x.flac', title: 'Teardrop', artist: 'Massive Attack' } as TrackRef;
   const session: JamSession = {
     ticket: { engine_key: 'ab'.repeat(32), secret: 'cd'.repeat(16), direct: ['192.168.1.5:41000'], relay: null, lan: ['192.168.1.5:7700'] },

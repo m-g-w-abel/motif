@@ -4,8 +4,9 @@
 //! addresses it gave last time they met ([`PeerAddr`], swapped by [`hello`]).
 
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -99,6 +100,8 @@ pub struct Net {
     internet: bool,
     /// Connections whose handshake is done, from [`handshakes`].
     accepted: Arc<tokio::sync::Mutex<mpsc::Receiver<(Alpn, Connection)>>>,
+    /// What [`Net::reuse`] dialled, by key and ALPN.
+    kept: Arc<Mutex<HashMap<(String, Alpn), Connection>>>,
 }
 
 /// How long an incoming handshake may take.
@@ -128,6 +131,7 @@ impl Net {
             endpoint,
             internet: *relays != Relays::Off,
             accepted: Arc::new(tokio::sync::Mutex::new(rx)),
+            kept: Arc::default(),
         })
     }
 
@@ -178,7 +182,8 @@ impl Net {
             refused: false,
             why: "bad engine key".into(),
         })?;
-        let addr = EndpointAddr::from_parts(id, dialled(addr, self.internet));
+        let home = self.endpoint.addr().relay_urls().next().cloned();
+        let addr = EndpointAddr::from_parts(id, dialled(addr, self.internet, home));
         self.endpoint
             .connect(addr, alpn.bytes())
             .await
@@ -186,6 +191,30 @@ impl Net {
                 refused: matches!(&err, ConnectError::Connection { source, .. } if not_linked(source)),
                 why: err.to_string(),
             })
+    }
+
+    /// [`Net::connect`], but to the connection dialled so before while it
+    /// lives: song after song comes on one (#334), not a new handshake
+    /// (through the relay, a slow one) each time. Says whether it is new.
+    pub async fn reuse(
+        &self,
+        key: &str,
+        addr: &PeerAddr,
+        alpn: Alpn,
+    ) -> Result<(Connection, bool), Failed> {
+        let kept = |kept: &Mutex<HashMap<_, Connection>>| {
+            let kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+            let conn = kept.get(&(key.to_owned(), alpn))?;
+            conn.close_reason().is_none().then(|| conn.clone())
+        };
+        if let Some(conn) = kept(&self.kept) {
+            return Ok((conn, false));
+        }
+        let conn = self.connect(key, addr, alpn).await?;
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|_, c| c.close_reason().is_none());
+        kept.insert((key.to_owned(), alpn), conn.clone());
+        Ok((conn, true))
     }
 
     /// The next connection from a linked engine; `None` once closed. Safe
@@ -474,13 +503,34 @@ impl EndpointHooks for Gate {
 }
 
 /// The addresses to try: all of them, or with no internet the LAN ones.
-fn dialled(addr: &PeerAddr, internet: bool) -> impl Iterator<Item = TransportAddr> {
+fn dialled(
+    addr: &PeerAddr,
+    internet: bool,
+    home: Option<RelayUrl>,
+) -> impl Iterator<Item = TransportAddr> {
     let direct = addr.direct.iter().copied();
     let relay = addr.relay.as_deref().and_then(|u| u.parse().ok());
+    let relay = relay.map(|relay| as_home(relay, home));
     direct
         .filter(move |a| internet || on_lan(a.ip()))
         .map(TransportAddr::Ip)
         .chain(relay.filter(|_| internet).map(TransportAddr::Relay))
+}
+
+/// `relay`, or this endpoint's `home` relay if that is the same one, named
+/// with the trailing dot jam tickets drop for WebKit. iroh tells relays apart
+/// by URL: a second connection to its own relay, under the same endpoint id,
+/// makes the relay drop the first ("another endpoint connected with the same
+/// endpoint id", #334).
+fn as_home(relay: RelayUrl, home: Option<RelayUrl>) -> RelayUrl {
+    let place = |u: &RelayUrl| {
+        let host = u.host_str().map(|h| h.trim_end_matches('.').to_owned());
+        (u.scheme().to_owned(), host, u.port_or_known_default())
+    };
+    match home {
+        Some(home) if place(&home) == place(&relay) => home,
+        _ => relay,
+    }
 }
 
 fn on_lan(ip: IpAddr) -> bool {
@@ -533,6 +583,41 @@ mod tests {
         assert_eq!(heard_by_b.unwrap(), at_a);
         assert_eq!(reach(&dialled), Reach::Direct);
         assert!(lan(&dialled));
+    }
+
+    #[test]
+    fn a_relay_named_without_the_dot_is_the_home_one() {
+        let url = |u: &str| u.parse::<RelayUrl>().unwrap();
+        let home = url("https://euc1-1.relay.n0.iroh.link./");
+        let undotted = url("https://euc1-1.relay.n0.iroh.link/");
+        assert_eq!(as_home(undotted.clone(), Some(home.clone())), home);
+        let other = url("https://use1-1.relay.n0.iroh.link/");
+        assert_eq!(as_home(other.clone(), Some(home.clone())), other);
+        assert_eq!(as_home(undotted.clone(), None), undotted);
+    }
+
+    #[tokio::test]
+    async fn reuse_dials_once_while_the_connection_lives() {
+        let (a, b) = (net(1, Some(2)).await, net(2, Some(1)).await);
+        let (at_b, b_key) = (loopback(&b), b.key());
+        let accepting = tokio::spawn(async move {
+            let mut accepted = Vec::new();
+            while let Some((_, conn)) = b.accept().await {
+                accepted.push(conn);
+            }
+        });
+        let (first, new) = a.reuse(&b_key, &at_b, Alpn::Files).await.unwrap();
+        let (again, again_new) = a.reuse(&b_key, &at_b, Alpn::Files).await.unwrap();
+        assert!(new && !again_new);
+        assert_eq!(first.stable_id(), again.stable_id());
+        // Another purpose gets its own; a closed one is dialled anew.
+        let (other, _) = a.reuse(&b_key, &at_b, Alpn::Art).await.unwrap();
+        assert_ne!(other.stable_id(), first.stable_id());
+        first.close(0u32.into(), b"done");
+        let (new, _) = a.reuse(&b_key, &at_b, Alpn::Files).await.unwrap();
+        assert_ne!(new.stable_id(), first.stable_id());
+        assert!(new.close_reason().is_none());
+        accepting.abort();
     }
 
     /// A select loop races accepting with other events: an event firing
@@ -633,10 +718,10 @@ mod tests {
             .into(),
             relay: Some("https://relay.example.com".into()),
         };
-        let lan: Vec<_> = dialled(&addr, false).collect();
+        let lan: Vec<_> = dialled(&addr, false, None).collect();
         assert_eq!(lan.len(), 3);
         assert!(lan.iter().all(|a| matches!(a, TransportAddr::Ip(_))));
-        assert_eq!(dialled(&addr, true).count(), 5);
+        assert_eq!(dialled(&addr, true, None).count(), 5);
     }
 
     #[test]

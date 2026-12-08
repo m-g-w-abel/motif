@@ -10,6 +10,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   library. Your songs play in turn with everyone else's; the host may approve
   them first, let you vote to skip, or let you pause and skip. Joining
   doesn't pair your device, and Leave jam takes you back to your own music.
+- **Play here too**: as a jam guest in the app, play the host's music on your
+  own device as well, in step with it; the jam shows whether you're in sync.
+  Pausing quiets only your device, and Play picks up where the host is. If
+  your speakers sound early or late, set Settings → Playback → Output delay
+  by ear. The host sees who listens along.
 
 ## Phase 6: Sync
 

@@ -775,7 +775,8 @@ async fn session(
                     }
                     if let Who::Guest(guest) = publisher_who {
                         let Some((host, guests, rules)) = pairing_handle.jam_view(guest) else { continue };
-                        let event = Event::Jam { host, guests, rules };
+                        let listen_along = !cfg!(target_os = "android");
+                        let event = Event::Jam { host, guests, rules, listen_along };
                         if jam.as_ref() == Some(&event) {
                             continue;
                         }
