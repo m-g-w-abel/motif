@@ -1422,6 +1422,13 @@
     flex: 1;
   }
 
+  /* A fixed width, so the slider doesn't resize as the number changes. */
+  .scale .status {
+    min-width: 7ch;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
   .swatches {
     display: flex;
     gap: var(--space-2);
