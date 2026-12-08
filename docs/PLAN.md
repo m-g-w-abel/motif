@@ -1275,6 +1275,60 @@ host, the phone on the same Wi-Fi, clocks compared over adb, ±16 ms):
   the cover from the host (listening guests may ask for covers, nothing
   else, over `motif/art`).
 
+### Browser guests on the LAN (#335, 2026-12-08)
+
+The jam link opens the host's own page (the full UI, which joins as a guest;
+the pair page's "open it in Motif" is gone). "Play here too" in a browser
+(`apps/ui/src/lib/listen/`) asks the host for the song as Opus 256 from a
+point (`ClientMessage::ListenAudio`), which comes as binary messages on the
+guest's `/ws`, encoded as the page takes them (`server/src/listen.rs`). The
+page pings the host's clock like the app guest, decodes 2 s ahead, starts
+each position at the output frame it is heard at (the host's timeline,
+mapped through the audio clock and `outputLatency`, 30 ms where WebKitGTK
+says 0, plus Output delay) and steers by resampling within ±0.5 %, starting
+over past 200 ms. Pre-skip: each decoder output is placed by where its packet
+ends, so what falls before the stream's start (WebKit's and the WASM
+decoder's 312 frames) is cut.
+
+**The spike missed one thing:** WebCodecs and AudioWorklet exist only in a
+secure context, and the host's page on the LAN is plain HTTP (the spike ran
+on localhost). There the page loads `opus-decoder` (WASM, 66 kB gzipped, only
+then) and renders on the main thread (ScriptProcessorNode, 4096 frames): a
+busy page can drop out. The #336 page on GitHub Pages is HTTPS and gets the
+first path.
+
+Checked muted (host volume 0, the page's output through a zero gain), host
+and browsers on this desktop, so the figures are the page's own estimate,
+not two speakers into a mic:
+
+| Browser, page | Path | Start | Steady |
+|---|---|---|---|
+| Chromium (pane), localhost | WebCodecs + worklet | −7 ms (outputLatency moved 80→72 ms) | ±0.01 ms after a seek |
+| WebKitGTK 2.52, localhost | WebCodecs + worklet | 0.01 ms | 0.00–0.01 ms |
+| WebKitGTK 2.52, LAN page | WASM + main thread | −11 ms | ±1 ms |
+| Chromium (pane), LAN page | WASM + main thread | the right song (602 Hz tone found) | "In sync" |
+
+Fixes after the user's first phone test (#348: Output delay couldn't bring
+the phone in step, even at −500 ms):
+
+- **Output delay ran backwards**, in the browser and the app's engine alike
+  (#334): positive moved the sound earlier, while Settings and the protocol
+  say later. Sliding a late phone toward "earlier, below 0" made it later.
+- **Base latency was left out.** `outputLatency` doesn't count the browser's
+  own buffering (`baseLatency`): Chromium's output timestamp put what is
+  heard 91.6 ms behind the audio clock with the `playback` hint, against an
+  `outputLatency` of 72 ms. The page now takes that timestamp (the middle of
+  the last 15), and base + output latency where the timestamp is wrong
+  (WebKitGTK's ran 0.7 s ahead of the page clock). The ScriptProcessorNode
+  path was checked too: its audio plays exactly at its `playbackTime` in
+  both engines, 0 frames off.
+- **Off and on again started 16 s late:** a new AudioContext kept the old
+  one's clock readings.
+
+Not done here: phones and the listen test by ear (the user's), the next song
+should start ~1 s late in the browser, by design, not measured (the host tells a new entry 300 ms in, and
+the page then fetches it), and relayed browser guests at Opus 128 (#336).
+
 ## Phase 1 plan: desktop player
 
 *Done 2026-10-26: all eight milestones below. CUE sheets and tracker, game

@@ -64,6 +64,21 @@ pub enum ClientMessage {
         id: u32,
         listen: bool,
     },
+    /// A browser guest listening along asks for the song the host plays
+    /// ([`ListenNow::file`]) as Opus from `from_ms` on, replacing any it
+    /// asked for before. It comes as binary messages, each starting with
+    /// this `id` (u32, big-endian) and a kind byte: `0`, the start, then
+    /// channels (u8), pre-skip frames (u16) and the point it really starts
+    /// at (u32 ms, as near as the file seeks); `1`, packets, each 2 bytes of
+    /// length, 2 of its frames at 48 kHz, then the packet. Answered with
+    /// [`ServerMessage::Response`] once it starts or is refused.
+    ListenAudio {
+        id: u32,
+        #[ts(type = "number")]
+        file: i64,
+        #[ts(type = "number")]
+        from_ms: u64,
+    },
 }
 
 /// A message sent from the engine to a client.

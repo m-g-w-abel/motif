@@ -18,6 +18,7 @@ import { addEngine, currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt,
 import { toasts } from './toast.svelte';
 import { gone } from './jam';
 import { listenAlong } from './listenAlong.svelte';
+import { browserListen } from './listen/player';
 import type { JamJoined } from './protocol/JamJoined';
 import type { JamRules } from './protocol/JamRules';
 import type { JamTicket } from './protocol/JamTicket';
@@ -197,6 +198,7 @@ class Engines {
   leave() {
     this.#setGuest(null);
     if (canTunnel()) void import('@tauri-apps/api/core').then(({ invoke }) => invoke('leave_jam')).catch(() => {});
+    else if (listenAlong.state) void listenAlong.stop();
   }
 
   /** The host let this guest go: shown until it leaves, but a reload starts on the engine in control before. */
@@ -511,21 +513,27 @@ export class EngineClient {
 
   /** Sends a message; failures show in the UI. */
   #ask(build: (id: number) => ClientMessage): Promise<boolean> {
-    const socket = this.#socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
+    if (this.#socket?.readyState !== WebSocket.OPEN) {
       this.error = 'not connected to the engine';
       return Promise.resolve(false);
     }
-    const id = this.#nextId++;
-    socket.send(JSON.stringify(build(id)));
-    this.#awaiting();
-    return new Promise<void>((resolve, reject) => this.#pending.set(id, { resolve, reject })).then(
+    return this.#request(build).then(
       () => true,
       (e: Error) => {
         this.error = e.message;
         return false;
       },
     );
+  }
+
+  /** Sends a message; resolves once answered, rejects with the engine's refusal. */
+  #request(build: (id: number) => ClientMessage): Promise<void> {
+    const socket = this.#socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error('not connected to the engine'));
+    const id = this.#nextId++;
+    socket.send(JSON.stringify(build(id)));
+    this.#awaiting();
+    return new Promise<void>((resolve, reject) => this.#pending.set(id, { resolve, reject }));
   }
 
   /** Asks the library a question. */
@@ -690,8 +698,16 @@ export class EngineClient {
       this.error = null;
       this.#backoff = 250;
       if (this.#bands.size) this.#subscribe(true);
+      // A browser guest plays along over this connection (listen/player.ts); the app's engine does on its own.
+      if (this.guest && !canTunnel()) {
+        browserListen.attach({
+          ask: (build) => this.#request(build),
+          post: (build) => socket.send(JSON.stringify(build(this.#nextId++))),
+        });
+      }
     };
-    socket.onmessage = (e) => this.#handle(JSON.parse(e.data) as ServerMessage);
+    socket.binaryType = 'arraybuffer';
+    socket.onmessage = (e) => (typeof e.data === 'string' ? this.#handle(JSON.parse(e.data) as ServerMessage) : browserListen.audio(e.data));
     socket.onclose = (e) => {
       if (this.guest) trace(`closed (${e.code}) after ${opened ? 'opening' : `${Date.now() - dialled} ms, never open`}`);
       clearTimeout(timeout);
@@ -700,6 +716,7 @@ export class EngineClient {
       clearTimeout(this.#quiet);
       this.#quiet = undefined;
       stopFollowing();
+      if (opened && this.guest && !canTunnel()) browserListen.detach();
       this.via = null;
       this.status = 'closed';
       for (const { reject } of [...this.#pending.values(), ...this.#queries.values()]) {
@@ -799,6 +816,9 @@ export class EngineClient {
           this.error = `engine speaks protocol v${message.protocol_version}, this UI expects v${PROTOCOL_VERSION}`;
         }
         break;
+      case 'clock':
+        browserListen.heard(message);
+        break;
       case 'response': {
         const pending = this.#pending.get(message.id);
         this.#pending.delete(message.id);
@@ -833,6 +853,8 @@ export class EngineClient {
         } else if (message.event.type === 'jam') {
           const { host, guests, rules, listen_along } = message.event;
           this.jamView = { host, guests, rules, listen_along };
+        } else if (message.event.type === 'listen') {
+          browserListen.heard(message);
         } else if (message.event.type === 'bands') {
           for (const listener of this.#bands) listener(message.event.bands);
         }

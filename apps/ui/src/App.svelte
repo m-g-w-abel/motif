@@ -53,6 +53,7 @@
   import PairPage from './lib/components/pairing/PairPage.svelte';
   import PendingRequest from './lib/components/pairing/PendingRequest.svelte';
   import JamDialog from './lib/components/jam/JamDialog.svelte';
+  import { listenAlong } from './lib/listenAlong.svelte';
   import { devJam, parseJamLink } from './lib/jam';
 
   const engine = new EngineClient();
@@ -374,6 +375,10 @@
     if (devJoin && !engines.guest) void engines.join(jamTicket, devJoin);
     else if (!engines.guest) views.joinJam(jamTicket);
   }
+  // `?dev-listen` (with `dev-join`): plays along at once, as "Play here too" (dev-mute keeps it silent).
+  if (import.meta.env.DEV && engines.guest && new URLSearchParams(location.search).has('dev-listen')) {
+    void listenAlong.start(engines.guest, settings.current.outputDelay);
+  }
 
   let editing = $state(false);
 
@@ -487,9 +492,9 @@
 <svelte:document oncontextmenu={onContextMenu} />
 <svelte:window onkeydown={onShortcut} ondragenter={onDragEnter} ondragleave={onDragLeave} ondragover={onDragOver} ondrop={onDrop} />
 
-{#if engine.unpaired && !remote}
-  <!-- A jam's link in a browser the page's host doesn't know: open it in Motif instead. -->
-  <PairPage unpaired jam={jamTicket ?? undefined} />
+<!-- A jam's link in a browser the page's host doesn't know: join it here (its dialog also offers the app). -->
+{#if engine.unpaired && !remote && !jamTicket}
+  <PairPage unpaired />
 {:else}
 <div class="shell">
   <Nav />

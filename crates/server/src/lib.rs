@@ -603,7 +603,7 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::SetDownloadAuto { .. } => Some(Scope::Library),
         },
         ClientMessage::Subscribe { .. } | ClientMessage::Clock { .. } => None,
-        ClientMessage::Listen { .. } => None,
+        ClientMessage::Listen { .. } | ClientMessage::ListenAudio { .. } => None,
         ClientMessage::SetIntegrations { .. } => Some(Scope::Settings),
         ClientMessage::Pairing { .. } | ClientMessage::Jam { .. } => Some(Scope::Pairing),
     }
@@ -649,7 +649,8 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
         ),
         ClientMessage::Subscribe { .. }
         | ClientMessage::Clock { .. }
-        | ClientMessage::Listen { .. } => true,
+        | ClientMessage::Listen { .. }
+        | ClientMessage::ListenAudio { .. } => true,
         ClientMessage::SetIntegrations { .. } | ClientMessage::Pairing { .. } => false,
     }
 }
@@ -707,11 +708,19 @@ async fn session(
     };
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(32);
+    // A browser guest's audio (listen.rs), binary.
+    let (audio_tx, mut audio_rx) = mpsc::channel::<Vec<u8>>(4);
 
     let writer = tokio::spawn(async move {
-        while let Some(msg) = out_rx.recv().await {
-            let json = serde_json::to_string(&msg).expect("protocol types serialise");
-            if sink.send(Message::Text(json.into())).await.is_err() {
+        loop {
+            let message = tokio::select! {
+                msg = out_rx.recv() => match msg {
+                    Some(msg) => Message::Text(serde_json::to_string(&msg).expect("protocol types serialise").into()),
+                    None => break,
+                },
+                Some(bytes) = audio_rx.recv() => Message::Binary(bytes.into()),
+            };
+            if sink.send(message).await.is_err() {
                 break;
             }
         }
@@ -802,6 +811,8 @@ async fn session(
     let mut told = false;
     // Tells a guest listening along what plays (listen.rs).
     let mut listening: Option<tokio::task::JoinHandle<()>> = None;
+    // Sends a browser guest listening along the song's audio.
+    let mut audio: Option<tokio::task::JoinHandle<()>> = None;
     loop {
         let msg = tokio::select! {
             msg = stream.next() => msg,
@@ -832,7 +843,8 @@ async fn session(
                 | ClientMessage::Pairing { id, .. }
                 | ClientMessage::Jam { id, .. }
                 | ClientMessage::Clock { id, .. }
-                | ClientMessage::Listen { id, .. } => ServerMessage::Response { id, error },
+                | ClientMessage::Listen { id, .. }
+                | ClientMessage::ListenAudio { id, .. } => ServerMessage::Response { id, error },
             };
             if out_tx.send(reply).await.is_err() {
                 break;
@@ -919,6 +931,9 @@ async fn session(
                     task.abort();
                     state.pairing.jam_unlisten(connection);
                 }
+                if let Some(task) = audio.take() {
+                    task.abort();
+                }
                 let allowed = match who {
                     _ if cfg!(target_os = "android") => {
                         Err("phones don't host listen-along".into())
@@ -946,6 +961,33 @@ async fn session(
                 };
                 ServerMessage::Response { id, error }
             }
+            Ok(ClientMessage::ListenAudio { id, file, from_ms }) => {
+                if let Some(task) = audio.take() {
+                    task.abort();
+                }
+                let error = match &state.library {
+                    _ if listening.is_none() => Some("not listening along".to_owned()),
+                    _ if !state.pairing.jam_plays(file) => Some("not a song that plays".to_owned()),
+                    None => Some("no library".to_owned()),
+                    Some(library) => {
+                        match listen::audio(library.clone(), id, file, from_ms).await {
+                            Ok(mut messages) => {
+                                let out = audio_tx.clone();
+                                audio = Some(tokio::spawn(async move {
+                                    while let Some(message) = messages.recv().await {
+                                        if out.send(message).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                }));
+                                None
+                            }
+                            Err(error) => Some(error),
+                        }
+                    }
+                };
+                ServerMessage::Response { id, error }
+            }
             Err(err) => {
                 tracing::debug!(%err, "malformed client message");
                 ServerMessage::Response {
@@ -962,6 +1004,9 @@ async fn session(
     if let Some(task) = listening {
         task.abort();
         state.pairing.jam_unlisten(connection);
+    }
+    if let Some(task) = audio {
+        task.abort();
     }
     match who {
         Who::Guest(guest) => {
@@ -2100,6 +2145,9 @@ mod tests {
             "{before} {host_us} {after}"
         );
 
+        // A browser guest's song: only while listening, only one that plays.
+        let refused = reply_error(&mut ws, r#"{"id":1,"file":5,"from_ms":0}"#).await;
+        assert!(refused.is_some_and(|e| e.contains("not listening")));
         assert_eq!(
             reply_error(&mut ws, r#"{"id":1,"listen":true}"#).await,
             None
@@ -2113,6 +2161,8 @@ mod tests {
                 break;
             }
         }
+        let refused = reply_error(&mut ws, r#"{"id":1,"file":5,"from_ms":0}"#).await;
+        assert!(refused.is_some_and(|e| e.contains("not a song that plays")));
         assert_eq!(
             reply_error(&mut ws, r#"{"id":1,"listen":false}"#).await,
             None
