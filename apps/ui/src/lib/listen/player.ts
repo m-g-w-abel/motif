@@ -168,6 +168,8 @@ export class BrowserListen {
     if (!this.#context) {
       // 48 kHz where the browser lets it, as Opus decodes; WebKit may run at the device's rate anyway (#328).
       this.#context = new AudioContext({ sampleRate: RATE, latencyHint: 'playback' });
+      // Its clock starts at 0: what the last one's said no longer holds.
+      this.#output = new OutputClock();
       const context = this.#context;
       const gain = new GainNode(context, { gain: testing ? 0 : 1 });
       gain.connect(context.destination);
@@ -311,7 +313,14 @@ export class BrowserListen {
       if (said !== this.#said) console.info((this.#said = said));
     }
     if (!context || !this.#wanted || !this.#player) return;
-    this.#output.add(now(), context.currentTime);
+    const stamp = context.getOutputTimestamp?.() ?? {};
+    this.#output.add({
+      contextS: context.currentTime,
+      perfMs: performance.now(),
+      stamp: { contextTime: stamp.contextTime ?? 0, performanceTime: stamp.performanceTime ?? 0 },
+      baseS: context.baseLatency ?? 0,
+      outputS: context.outputLatency ?? 0,
+    });
     if (offset === null || this.#status.type === 'failed') return;
     if (!playing || !playing.playing || this.#paused) {
       // Nothing to be out of step with.
@@ -323,7 +332,7 @@ export class BrowserListen {
       this.#status = { type: 'along', sync: 'buffering' };
       return;
     }
-    const latency = latencyUs(context.outputLatency ?? 0, this.#wanted.offsetMs);
+    const latency = latencyUs(this.#output.heardAfterS() ?? 0, this.#wanted.offsetMs);
     const stream = this.#stream;
     if (!stream || stream.entry !== playing.entry || stream.file !== playing.file) {
       this.#ask(playing, hostAt(playing, now(), offset));

@@ -40,17 +40,56 @@ export function hostAt(now: ListenNow, guestUs: number, offsetUs: number): numbe
 
 /** Readings of the audio clock kept: a few seconds' worth, so its drift against this page's clock shows. */
 const READINGS = 50;
+/** Latencies kept, whose middle is taken: they jitter by a block or two. */
+const LATENCIES = 15;
+
+/** What WebKitGTK's output takes, which it doesn't say (it reports 0, #328): PipeWire's usual, like Chromium's. */
+const UNKNOWN_LATENCY_S = 0.03;
+/** An output timestamp taken further from now than this is wrong: WebKitGTK's runs ahead (0.7 s, #335) and drifts. */
+const STAMP_SANE_MS = 100;
+
+/** A reading of the audio output: its clock (`currentTime`) read at `perfMs`, its timestamp of what plays now, and its latencies. */
+export type OutputReading = {
+  contextS: number;
+  perfMs: number;
+  stamp: { contextTime: number; performanceTime: number };
+  baseS: number;
+  outputS: number;
+};
 
 /**
- * The audio clock (`AudioContext.currentTime`, s) on this page's clock (µs). The audio clock moves in steps of
- * what the device takes at once, so the reading taken soonest after a step says best when it was.
+ * How long sound takes from the audio clock to the ear (s). The browser's timestamp of what plays now says it
+ * best, where it is sane; else the base latency (the browser's own buffering, which `outputLatency` leaves out:
+ * 21 ms in Chromium with the `playback` hint, more on phones) plus the output's (or a default where it says 0).
+ */
+export function heardAfterS(r: OutputReading): number {
+  const late = r.perfMs - r.stamp.performanceTime;
+  if (r.stamp.contextTime > 0 && Math.abs(late) < STAMP_SANE_MS) return r.contextS - r.stamp.contextTime - late / 1000;
+  return r.baseS + (r.outputS > 0 ? r.outputS : UNKNOWN_LATENCY_S);
+}
+
+/**
+ * How much sooner than the ear's moment sound must leave the audio clock (µs): {@link heardAfterS}, less the
+ * manual offset (Output delay), which moves the sound later where positive.
+ */
+export function latencyUs(heardS: number, offsetMs: number): number {
+  return Math.round(heardS * 1e6) - offsetMs * 1000;
+}
+
+/**
+ * The audio output: its clock (`AudioContext.currentTime`, s) on this page's clock (µs), and how long it takes to be
+ * heard. The audio clock moves in steps of what the device takes at once, so the reading taken soonest after a
+ * step says best when it was.
  */
 export class OutputClock {
   #gaps: number[] = [];
+  #latencies: number[] = [];
 
-  add(perfUs: number, contextS: number) {
-    this.#gaps.push(perfUs - contextS * 1e6);
+  add(reading: OutputReading) {
+    this.#gaps.push(reading.perfMs * 1000 - reading.contextS * 1e6);
     if (this.#gaps.length > READINGS) this.#gaps.shift();
+    this.#latencies.push(heardAfterS(reading));
+    if (this.#latencies.length > LATENCIES) this.#latencies.shift();
   }
 
   #gap = () => (this.#gaps.length ? Math.min(...this.#gaps) : null);
@@ -66,14 +105,12 @@ export class OutputClock {
     const gap = this.#gap();
     return gap === null ? null : (perfUs - gap) / 1e6;
   }
-}
 
-/** What WebKitGTK's output takes, which it doesn't say (it reports 0, #328): PipeWire's usual, like Chromium's. */
-const UNKNOWN_LATENCY_S = 0.03;
-
-/** How long sound takes from the audio clock to the ear: what the browser says (or a default), plus the manual offset. */
-export function latencyUs(outputLatencyS: number, offsetMs: number): number {
-  return Math.round((outputLatencyS > 0 ? outputLatencyS : UNKNOWN_LATENCY_S) * 1e6) + offsetMs * 1000;
+  /** How long sound takes from the audio clock to the ear (s): the middle of the latest readings. */
+  heardAfterS(): number | null {
+    if (!this.#latencies.length) return null;
+    return [...this.#latencies].sort((a, b) => a - b)[this.#latencies.length >> 1];
+  }
 }
 
 /** A message of the song's audio from the host (`ClientMessage::ListenAudio` in crates/protocol). */

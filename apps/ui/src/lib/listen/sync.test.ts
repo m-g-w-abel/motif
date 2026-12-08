@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Clock, OutputClock, hostAt, latencyUs, opusHead, parseAudio, place, steer } from './sync';
+import { Clock, OutputClock, heardAfterS, hostAt, latencyUs, opusHead, parseAudio, place, steer, type OutputReading } from './sync';
 import type { ListenNow } from '../protocol/ListenNow';
 
 describe('Clock', () => {
@@ -33,23 +33,48 @@ describe('hostAt', () => {
   });
 });
 
-describe('OutputClock', () => {
-  it('maps the audio clock to this page clock by the reading taken soonest after a step', () => {
-    const out = new OutputClock();
-    expect(out.perfUs(1)).toBeNull();
-    // currentTime moves in steps; read up to 20 ms after each, 0.25 ms at best.
-    for (const [late, at] of [[20_000, 1], [7_000, 2], [250, 3], [12_000, 4]]) out.add(at * 1e6 + 5_000_000 + late, at);
-    expect(out.perfUs(10)).toBe(15_000_250);
-    expect(out.contextS(15_000_250)).toBe(10);
+/** A reading of the output, as the browser gives it. */
+function reading(over: Partial<OutputReading> = {}): OutputReading {
+  return { contextS: 10, perfMs: 5000, stamp: { contextTime: 9.9084, performanceTime: 4999.2 }, baseS: 0.0213, outputS: 0.072, ...over };
+}
+
+describe('heardAfterS', () => {
+  it("takes the browser's timestamp of what plays now, base latency and all (Chromium)", () => {
+    // 91.6 ms behind the audio clock, read 0.8 ms after it was taken.
+    expect(heardAfterS(reading())).toBeCloseTo(0.0908, 6);
+  });
+  it('adds the base latency to the output latency where the timestamp is wrong (WebKitGTK: 0.7 s ahead)', () => {
+    expect(heardAfterS(reading({ stamp: { contextTime: 9.997, performanceTime: 5696 } }))).toBeCloseTo(0.0933, 6);
+  });
+  it('takes a default for an output that says nothing', () => {
+    expect(heardAfterS(reading({ stamp: { contextTime: 0, performanceTime: 0 }, baseS: 0.0027, outputS: 0 }))).toBeCloseTo(0.0327, 6);
   });
 });
 
 describe('latencyUs', () => {
-  it('adds the manual offset to what the browser says', () => {
-    expect(latencyUs(0.04, 10)).toBe(50_000);
+  it('takes off the manual offset, which moves the sound later (Output delay: positive is later)', () => {
+    expect(latencyUs(0.09, 10)).toBe(80_000);
+    expect(latencyUs(0.05, -20)).toBe(70_000);
   });
-  it('takes a default where the browser says nothing (WebKitGTK)', () => {
-    expect(latencyUs(0, 0)).toBeGreaterThan(0);
+});
+
+describe('OutputClock', () => {
+  it('maps the audio clock to this page clock by the reading taken soonest after a step', () => {
+    const out = new OutputClock();
+    expect(out.perfUs(1)).toBeNull();
+    expect(out.heardAfterS()).toBeNull();
+    // currentTime moves in steps; read up to 20 ms after each, 0.25 ms at best.
+    for (const [late, at] of [[20_000, 1], [7_000, 2], [250, 3], [12_000, 4]]) {
+      out.add(reading({ perfMs: (at * 1e6 + 5_000_000 + late) / 1000, contextS: at, stamp: { contextTime: 0, performanceTime: 0 } }));
+    }
+    expect(out.perfUs(10)).toBe(15_000_250);
+    expect(out.contextS(15_000_250)).toBe(10);
+  });
+
+  it('takes the middle of the latest latencies, which jitter', () => {
+    const out = new OutputClock();
+    for (const output of [0.08, 0.072, 0.5, 0.072, 0.08]) out.add(reading({ stamp: { contextTime: 0, performanceTime: 0 }, baseS: 0, outputS: output }));
+    expect(out.heardAfterS()).toBe(0.08);
   });
 });
 

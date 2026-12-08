@@ -1308,6 +1308,23 @@ not two speakers into a mic:
 | WebKitGTK 2.52, LAN page | WASM + main thread | −11 ms | ±1 ms |
 | Chromium (pane), LAN page | WASM + main thread | the right song (602 Hz tone found) | "In sync" |
 
+Fixes after the user's first phone test (#348: Output delay couldn't bring
+the phone in step, even at −500 ms):
+
+- **Output delay ran backwards**, in the browser and the app's engine alike
+  (#334): positive moved the sound earlier, while Settings and the protocol
+  say later. Sliding a late phone toward "earlier, below 0" made it later.
+- **Base latency was left out.** `outputLatency` doesn't count the browser's
+  own buffering (`baseLatency`): Chromium's output timestamp put what is
+  heard 91.6 ms behind the audio clock with the `playback` hint, against an
+  `outputLatency` of 72 ms. The page now takes that timestamp (the middle of
+  the last 15), and base + output latency where the timestamp is wrong
+  (WebKitGTK's ran 0.7 s ahead of the page clock). The ScriptProcessorNode
+  path was checked too: its audio plays exactly at its `playbackTime` in
+  both engines, 0 frames off.
+- **Off and on again started 16 s late:** a new AudioContext kept the old
+  one's clock readings.
+
 Not done here: phones and the listen test by ear (the user's), the next song
 should start ~1 s late in the browser, by design, not measured (the host tells a new entry 300 ms in, and
 the page then fetches it), and relayed browser guests at Opus 128 (#336).

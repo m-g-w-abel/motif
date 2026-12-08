@@ -466,8 +466,7 @@ async fn apply(
         return Ok(());
     };
     let manual = pairing.along().map_or(0, |a| a.offset_ms);
-    // Later by the offset asked for: the sound must leave that much sooner.
-    let at = instant(now.at_us as i64 - offset - i64::from(manual) * 1000);
+    let at = instant(heard_here(now.at_us, offset, manual));
     let track = TrackRef {
         source: "jam".into(),
         id: format!("{host}:{file}"),
@@ -495,6 +494,13 @@ async fn apply(
         sync: sync.unwrap_or(ListenSync::Buffering),
     });
     Ok(())
+}
+
+/// When the host's `at_us` is to be heard here, on this clock (µs): the
+/// host's clock is `offset` µs ahead, and the manual offset (Output delay)
+/// moves the sound later where positive.
+fn heard_here(at_us: u64, offset: i64, manual_ms: i32) -> i64 {
+    at_us as i64 - offset + i64::from(manual_ms) * 1000
 }
 
 /// A new stream on the jam connection, the secret sent first.
@@ -661,6 +667,16 @@ mod tests {
             "{frames}"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Output delay moves this device's sound later where positive, as
+    /// Settings says (it moved it earlier before #348).
+    #[test]
+    fn output_delay_moves_the_sound_later() {
+        // The host's clock is 1 s ahead: its 5 s is 4 s here.
+        assert_eq!(heard_here(5_000_000, 1_000_000, 0), 4_000_000);
+        assert_eq!(heard_here(5_000_000, 1_000_000, 30), 4_030_000);
+        assert_eq!(heard_here(5_000_000, 1_000_000, -30), 3_970_000);
     }
 
     #[test]
