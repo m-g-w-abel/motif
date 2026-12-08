@@ -101,6 +101,8 @@ pub fn start<R: Runtime>(
         };
         match serde_json::from_str::<Command>(&json) {
             Ok(command) => {
+                // Says what paused playback when nobody remembers pressing anything.
+                tracing::info!(?command, "media session button");
                 let engine = commands.clone();
                 runtime.spawn(async move {
                     if let Err(err) = engine.send(command).await {
@@ -211,6 +213,7 @@ fn focus_changes(engine: Engine, runtime: tokio::runtime::Handle) -> Channel<ser
         match serde_json::from_str::<Change>(&json) {
             Ok(change) => {
                 let playing = engine.state().status == PlaybackStatus::Playing;
+                tracing::info!(?change, playing, "audio focus");
                 let (command, ducked) = {
                     let mut focus = focus.lock().expect("focus state");
                     (focus.on(change, playing), focus.ducked())
