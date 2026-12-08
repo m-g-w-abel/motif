@@ -1,9 +1,13 @@
 import type { JamTicket } from './protocol/JamTicket';
 import type { Listening } from './protocol/Listening';
 import type { PairingCommand } from './protocol/PairingCommand';
+import { browserListen, canPlayHere } from './listen/player';
 
-/** Whether this is the app, whose own engine can play along with a jam it is a guest in; a browser can't. */
-export const canListenAlong = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+/** Whether this is the app, whose own engine plays along with a jam it is a guest in. */
+const isApp = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+/** Whether this device can play along with a jam it is a guest in: the app's engine, or the browser itself (#335). */
+export const canListenAlong = () => isApp() || (typeof window !== 'undefined' && canPlayHere());
 
 /** How often the sync status is asked for while playing along: it changes about as often (the host tells every second). */
 const POLL_MS = 1000;
@@ -70,5 +74,5 @@ export class ListenAlong {
   }
 }
 
-export const listenAlong = new ListenAlong();
-if (canListenAlong()) void listenAlong.refresh();
+export const listenAlong = new ListenAlong(isApp() ? tauriInvoke : browserListen.invoke);
+if (isApp()) void listenAlong.refresh();

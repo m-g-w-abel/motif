@@ -162,6 +162,15 @@ control isn't an add-on: it's the normal code path.
   a hard seek past 200 ms. Pausing quiets only that device; Play rejoins the
   host live. An output delay per device (Settings → Playback) fixes outputs
   that misreport their latency, by ear.
+- **Browser guests on the LAN**: the jam link opens the host's own page, so a
+  phone or laptop without Motif joins in its browser, adds songs and plays
+  along too. The host encodes the song to Opus 256 as the browser asks and
+  sends it over the guest's WebSocket; the page follows the host's timeline
+  with the same clock maths, starts each position at the output frame it
+  should be heard, and steers by resampling (in step within a few ms by its
+  own measure, in Chromium and WebKit). It decodes with WebCodecs into an AudioWorklet where
+  the page is a secure context; on the host's plain-HTTP LAN page, which
+  isn't, a WASM Opus decoder and the main thread stand in.
 - An **MPD server**, so existing MPD clients can drive Motif.
 - Scrobbling to Last.fm, ListenBrainz and Libre.fm, with an offline queue.
 - Discord Rich Presence, plus OS media controls (MPRIS, SMTC, macOS Now

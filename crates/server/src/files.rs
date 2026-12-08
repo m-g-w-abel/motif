@@ -229,6 +229,20 @@ async fn answer(
 /// Bytes of packets written at once: half a second of Opus 256.
 const BATCH: usize = 16 << 10;
 
+/// Adds `encode`'s next packets to `batch` up to [`BATCH`] bytes, each as
+/// 2 bytes of length, 2 of its frames, then the packet; whether it ended.
+pub(crate) fn fill(encode: &mut Encode, batch: &mut Vec<u8>) -> Result<bool, String> {
+    while batch.len() < BATCH {
+        let Some(packet) = encode.packet()? else {
+            return Ok(true);
+        };
+        batch.extend_from_slice(&(packet.data.len() as u16).to_be_bytes());
+        batch.extend_from_slice(&packet.frames.to_be_bytes());
+        batch.extend_from_slice(&packet.data);
+    }
+    Ok(false)
+}
+
 /// Answers an [`Opus`] request: encodes the track as the reader takes it,
 /// on a thread of its own, until its end or the reader stops it.
 async fn encode(
@@ -270,22 +284,14 @@ async fn encode(
         let mut batch = Vec::with_capacity(BATCH);
         loop {
             batch.clear();
-            let mut ended = false;
-            while batch.len() < BATCH && !ended {
-                match encode.packet() {
-                    Ok(Some(packet)) => {
-                        batch.extend_from_slice(&(packet.data.len() as u16).to_be_bytes());
-                        batch.extend_from_slice(&packet.frames.to_be_bytes());
-                        batch.extend_from_slice(&packet.data);
-                    }
-                    Ok(None) => ended = true,
-                    // Reset, so the reader can't take it for the end.
-                    Err(err) => {
-                        let _ = send.reset(0u32.into());
-                        return Err(err);
-                    }
+            let ended = match fill(&mut encode, &mut batch) {
+                Ok(ended) => ended,
+                // Reset, so the reader can't take it for the end.
+                Err(err) => {
+                    let _ = send.reset(0u32.into());
+                    return Err(err);
                 }
-            }
+            };
             runtime
                 .block_on(send.write_all(&batch))
                 .map_err(|e| e.to_string())?;

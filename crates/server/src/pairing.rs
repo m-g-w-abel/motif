@@ -600,7 +600,13 @@ impl Pairing {
 
     /// Whether the engine with `key`, listening along, may fetch song `file`.
     pub(crate) fn jam_may_fetch(&self, key: &str, file: i64) -> bool {
-        self.jam_listening(key) && self.lock().told.contains(&file)
+        self.jam_listening(key) && self.jam_plays(file)
+    }
+
+    /// Whether listeners were told song `file` plays (or just played) in the jam.
+    pub(crate) fn jam_plays(&self, file: i64) -> bool {
+        let inner = self.lock();
+        inner.jam.is_some() && inner.told.contains(&file)
     }
 
     /// The jam this engine plays along with, as asked.

@@ -15,6 +15,9 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   Pausing quiets only your device, and Play picks up where the host is. If
   your speakers sound early or late, set Settings → Playback → Output delay
   by ear. The host sees who listens along.
+- **Join from a browser**: on the same network, friends without Motif open
+  the jam link in their phone's or laptop's browser to join, add songs, and
+  turn on Play here too to hear the jam in step on their own device.
 
 ## Phase 6: Sync
 
