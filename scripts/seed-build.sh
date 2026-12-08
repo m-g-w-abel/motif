@@ -58,6 +58,13 @@ for profile in "${profiles[@]}"; do
   [ -d "$profile" ] || continue
   rel=${profile#"${src[0]}"/}
   mkdir -p "${dst[0]}/$rel"
+  # Compiled libraries (about three quarters of the bytes) are hard links, not
+  # copies, to spare the SSD: rustc and cargo replace those files rather than
+  # rewrite them, so a rebuild here never changes the source's. The small files
+  # they do rewrite in place (.d lists, build script outputs) are copied below.
+  rsync -a --ignore-existing --link-dest="$profile" "${excludes[@]}" \
+    --include='*/' --include='*.rlib' --include='*.rmeta' --include='*.so' --exclude='*' \
+    "$profile/" "${dst[0]}/$rel/"
   rsync -a --ignore-existing "${excludes[@]}" "$profile/" "${dst[0]}/$rel/"
   echo "Seeded ${dst[0]}/$rel."
 done
