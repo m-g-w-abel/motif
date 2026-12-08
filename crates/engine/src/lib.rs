@@ -355,6 +355,10 @@ fn command_now(
     let before = player.status();
     player.apply(command, now)?;
     output.transport_changed(before, player.status());
+    // The other engine is paused: nothing to play along to till it plays.
+    if output.follows_paused() && player.status() == PlaybackStatus::Playing {
+        player.apply(Command::Pause, now)?;
+    }
     Ok(())
 }
 
@@ -445,6 +449,34 @@ mod tests {
         follow_now(&mut player, &mut output, Some(follow(later, 5_000)), later);
         assert_eq!(player.status(), PlaybackStatus::Playing);
         assert_eq!(output.sync(later), Some(protocol::ListenSync::Buffering));
+    }
+
+    /// Play while the host is paused: nothing to play along to yet, so it
+    /// stays quiet (no stray audio) and starts in step with the host's Play.
+    #[test]
+    fn play_while_the_host_is_paused_waits_for_the_host() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut player, mut output) = (Player::default(), Output::new(tx));
+        let t0 = Instant::now();
+        let follow = |playing: bool| Follow {
+            entry: 7,
+            track: TrackRef {
+                source: "demo".into(),
+                id: "/a.flac".into(),
+                ..Default::default()
+            },
+            position: Duration::from_secs(5),
+            at: t0,
+            playing,
+        };
+        follow_now(&mut player, &mut output, Some(follow(true)), t0);
+        command_now(&mut player, &mut output, Command::Pause, t0).unwrap();
+        follow_now(&mut player, &mut output, Some(follow(false)), t0);
+        command_now(&mut player, &mut output, Command::Play, t0).unwrap();
+        assert_eq!(player.status(), PlaybackStatus::Paused, "stray audio");
+        assert!(!output.held(), "the hold is released");
+        follow_now(&mut player, &mut output, Some(follow(true)), t0);
+        assert_eq!(player.status(), PlaybackStatus::Playing);
     }
 
     #[tokio::test]

@@ -110,6 +110,12 @@ impl Output {
         }
     }
 
+    /// Whether it follows an engine that is paused.
+    pub fn follows_paused(&self) -> bool {
+        let target = self.follower.as_ref().and_then(Follower::target);
+        target.is_some_and(|t| !t.playing)
+    }
+
     /// How in step it is with what it follows, while following.
     pub fn sync(&self, now: Instant) -> Option<ListenSync> {
         let heard = self.heard(now).map(|(position, _)| position);
