@@ -16,13 +16,14 @@ import type { QueueItem } from './protocol/QueueItem';
 import type { ServerMessage } from './protocol/ServerMessage';
 import { addEngine, currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt, setName, setToken, toHandOver, withControlled, type EngineList, type Route, type SavedEngine } from './engines';
 import { toasts } from './toast.svelte';
-import { gone } from './jam';
+import { gone, versionProblem } from './jam';
 import { listenAlong } from './listenAlong.svelte';
 import { browserListen } from './listen/player';
 import type { JamJoined } from './protocol/JamJoined';
 import type { JamRules } from './protocol/JamRules';
 import type { JamTicket } from './protocol/JamTicket';
 import type { TrackRef } from './protocol/TrackRef';
+import { serveWorker, startWorker, WebLink, type Socket } from './weblink';
 
 export type ConnectionStatus = 'connecting' | 'open' | 'closed';
 /** How an open connection to another device's engine goes: the LAN, or the tunnel over the internet, directly or through a relay. */
@@ -90,11 +91,23 @@ const LAN_PROBE_MS = 2500;
 /** iroh may first have to find a way through, over a relay. */
 const TUNNEL_PROBE_MS = 20_000;
 
+/** The static guest page's iroh link to the jam's host (#336), while it has one. */
+let link: WebLink | null = null;
+
 /**
  * The way to a jam's host that answers first, all tried at once: each of its LAN addresses, and in the app
  * the iroh proxy through this app's engine. Rejects when none answers. Any HTTP answer will do (`GET /jam`).
+ * The static guest page (which carries the WASM client) dials over iroh instead, through the host's relay.
  */
 async function reach(ticket: JamTicket): Promise<{ address: string; tunnel: boolean }> {
+  if (!canTunnel() && (link || (await WebLink.available()))) {
+    if (!link || link.closed) {
+      link?.close();
+      link = null;
+      link = await WebLink.dial(ticket);
+    }
+    return { address: 'iroh', tunnel: true };
+  }
   // No CORS needed: an opaque answer still says the host is there.
   const probe = (address: string, ms: number) => fetch(`http://${address}/jam`, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(ms) });
   const ways = ticket.lan.map(async (address) => (await probe(address, LAN_PROBE_MS), { address, tunnel: false }));
@@ -162,6 +175,10 @@ class Engines {
       if (canTunnel()) {
         const { invoke } = await import('@tauri-apps/api/core');
         joined = await invoke<JamJoined>('join_jam', { address: way.address, ...body });
+      } else if (link && way.tunnel) {
+        const response = await link.fetch('/jam', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(body)) });
+        if (!response.ok) return (await response.text()) || response.statusText;
+        joined = (await response.json()) as JamJoined;
       } else {
         // The host's own page, or the dev server's proxy: the host sends no CORS headers for other pages.
         const response = await fetch('/jam', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -199,6 +216,8 @@ class Engines {
     this.#setGuest(null);
     if (canTunnel()) void import('@tauri-apps/api/core').then(({ invoke }) => invoke('leave_jam')).catch(() => {});
     else if (listenAlong.state) void listenAlong.stop();
+    link?.close();
+    link = null;
   }
 
   /** The host let this guest go: shown until it leaves, but a reload starts on the engine in control before. */
@@ -362,7 +381,7 @@ export class EngineClient {
   /** The entry that is playing or paused, if any. */
   current: QueueItem | null = $derived(this.player?.current ?? null);
 
-  #socket: WebSocket | null = null;
+  #socket: Socket | null = null;
   #nextId = 1;
   #pending = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
   #queries = new Map<number, { resolve: (r: QueryResult) => void; reject: (e: Error) => void }>();
@@ -428,7 +447,7 @@ export class EngineClient {
   }
 
   /** Handles `socket` as closed now and redials: its close event may itself take minutes (a dead network). */
-  #drop(socket: WebSocket) {
+  #drop(socket: Socket) {
     if (socket !== this.#socket || socket.readyState !== WebSocket.OPEN) return;
     trace('no answer from the host: redialling');
     const closed = socket.onclose;
@@ -616,6 +635,7 @@ export class EngineClient {
 
   close() {
     this.#closed = true;
+    this.#unserve?.();
     this.#unfollowNetwork();
     this.#socket?.close();
   }
@@ -649,7 +669,9 @@ export class EngineClient {
 
   async #connect() {
     // Stays `closed` while reconnecting, so a lost engine reads as lost.
-    if (this.guest && this.#attempts > 0) {
+    // The static guest page after a reload: its link went with the page.
+    const relink = !!engines.guest?.tunnel && !canTunnel() && !link;
+    if (this.guest && (this.#attempts > 0 || relink)) {
       // A dropped guest joins again, in its own place while the host still has it.
       // shortcut: the host lets a guest go with its last connection, so after a real drop the new token is a new guest and songs added before no longer count as its own; keep a guest's place for a while on the host if that matters.
       const since = Date.now();
@@ -663,15 +685,22 @@ export class EngineClient {
         return;
       }
     }
-    let socket: WebSocket;
+    let socket: Socket;
     const guest = engines.guest;
     // A guest goes the way its join found; a lost one joins again first, which finds the way anew.
     const route: Route = guest ? (guest.tunnel ? { kind: 'tunnel' } : { kind: 'lan', address: guest.address }) : routeAt(engines.current, this.#attempts, canTunnel());
     this.#attempts++;
     try {
-      const url = await this.#url(route);
-      this.httpBase = url.replace(/^ws/, 'http').replace(/\/ws$/, '');
-      socket = new WebSocket(withToken(url));
+      if (guest?.tunnel && link) {
+        // The static guest page: over its iroh link; covers through its service worker.
+        this.#unserve ??= serveWorker((path) => (link ? link.fetch(path) : Promise.reject(new Error('not in the jam'))));
+        this.httpBase = (await startWorker()) ?? '';
+        socket = link.socket(withToken('/ws'));
+      } else {
+        const url = await this.#url(route);
+        this.httpBase = url.replace(/^ws/, 'http').replace(/\/ws$/, '');
+        socket = new WebSocket(withToken(url));
+      }
     } catch (e) {
       // A guest's connection notice says it's trying again; this would only repeat it.
       if (!this.guest) this.error = String(e);
@@ -692,8 +721,10 @@ export class EngineClient {
       clearTimeout(timeout);
       this.status = 'open';
       if (route.kind === 'lan') this.via = 'lan';
+      // Browsers have no UDP: the static page's link always goes through the relay.
+      if (route.kind === 'tunnel' && link) this.via = 'relayed';
       // shortcut: a jam guest's tunnel always shows as the internet; ask the proxy how it goes if relayed guests need telling apart.
-      if (route.kind === 'tunnel' && this.guest) this.via = 'internet';
+      else if (route.kind === 'tunnel' && this.guest) this.via = 'internet';
       else if (route.kind === 'tunnel') stopFollowing = this.#followTunnel();
       this.error = null;
       this.#backoff = 250;
@@ -749,6 +780,9 @@ export class EngineClient {
     }
     this.#retry();
   }
+
+  /** Stops answering the service worker over the link. */
+  #unserve: (() => void) | undefined;
 
   /** The redial waiting for its backoff, if one is. */
   #retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -812,9 +846,7 @@ export class EngineClient {
         else if (message.engine_name && engines.current.id !== LOCAL_ID) {
           engines.update((list) => setName(list, list.current, message.engine_name));
         }
-        if (message.protocol_version !== PROTOCOL_VERSION) {
-          this.error = `engine speaks protocol v${message.protocol_version}, this UI expects v${PROTOCOL_VERSION}`;
-        }
+        this.error = versionProblem(message.protocol_version, PROTOCOL_VERSION, message.engine_name || engines.current.name) ?? this.error;
         break;
       case 'clock':
         browserListen.heard(message);

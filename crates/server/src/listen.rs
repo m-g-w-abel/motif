@@ -197,24 +197,27 @@ async fn own_file(library: Option<Library>, track: TrackRef) -> Option<OwnFile> 
 /// Kinds of a browser guest's audio messages ([`ClientMessage::ListenAudio`]).
 const AUDIO_START: u8 = 0;
 const AUDIO_PACKETS: u8 = 1;
-/// Browser guests listen on the LAN, so at the LAN's quality (Phase 7 decisions).
-/// shortcut: always 256; take 128 for relayed browser guests when #336 brings them.
-const BROWSER_KBPS: u32 = 256;
+/// A browser guest's bitrate: Opus 256 as on the LAN or a direct path,
+/// 128 through the relay, which carries little (#336).
+const fn browser_kbps(relayed: bool) -> u32 {
+    if relayed { 128 } else { 256 }
+}
 
 /// Song `file` as Opus from `from_ms`, as the binary messages of
 /// [`ClientMessage::ListenAudio`] tagged `id`, for a browser guest
-/// listening along; `Err` if it can't start. Encoded as it is taken, on a
+/// listening along (through the relay if `relayed`); `Err` if it can't start. Encoded as it is taken, on a
 /// thread that stops when the receiver is dropped.
 pub(crate) async fn audio(
     library: Library,
     id: u32,
     file: i64,
     from_ms: u64,
+    relayed: bool,
 ) -> Result<mpsc::Receiver<Vec<u8>>, String> {
     let opened = tokio::task::spawn_blocking(move || {
         let own = library.own_file(file).ok_or("not in the host's library")?;
         let from = Duration::from_millis(from_ms);
-        library::transcode::Encode::open(&own.path, from, BROWSER_KBPS)
+        library::transcode::Encode::open(&own.path, from, browser_kbps(relayed))
     });
     let mut encode = opened.await.map_err(|e| e.to_string())??;
     let (out, messages) = mpsc::channel(2);
@@ -635,9 +638,9 @@ mod tests {
         let wav = crate::files::tests::wav(2);
         let (library, dir) = crate::files::tests::library("audio", &[("a.wav", wav)]).await;
         let file = crate::files::tests::ids(&library)[0];
-        assert!(audio(library.clone(), 7, 9999, 0).await.is_err());
+        assert!(audio(library.clone(), 7, 9999, 0, false).await.is_err());
 
-        let mut messages = audio(library, 7, file, 500).await.unwrap();
+        let mut messages = audio(library, 7, file, 500, false).await.unwrap();
         let start = messages.recv().await.unwrap();
         assert_eq!(
             start[..6],
@@ -666,6 +669,28 @@ mod tests {
             (rest..=rest + 960 + u32::from(pre_skip)).contains(&frames),
             "{frames}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Browser guests through the relay get Opus 128, which it can carry
+    /// for 5 of them; the rest get 256 (#336).
+    #[tokio::test]
+    async fn relayed_browser_guests_get_opus_128() {
+        let wav = crate::files::tests::wav(2);
+        let (library, dir) = crate::files::tests::library("audio128", &[("a.wav", wav)]).await;
+        let file = crate::files::tests::ids(&library)[0];
+        let mut bytes = Vec::new();
+        for relayed in [false, true] {
+            let mut messages = audio(library.clone(), 7, file, 0, relayed).await.unwrap();
+            let mut sum = 0;
+            while let Some(message) = messages.recv().await {
+                sum += message.len();
+            }
+            bytes.push(sum as f64);
+        }
+        // Two seconds of noise fill the bitrate: 64 kB at 256, 32 kB at 128.
+        let ratio = bytes[1] / bytes[0];
+        assert!((0.4..0.6).contains(&ratio), "{bytes:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

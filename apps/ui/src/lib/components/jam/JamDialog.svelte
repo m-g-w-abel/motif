@@ -4,7 +4,7 @@
   import { guessName } from '../../deviceName';
   import { openInAppLink, ownEngineName } from '../../discover';
   import { engines } from '../../engine.svelte';
-  import { jamLink, parseJamLink, votesNeeded } from '../../jam';
+  import { JAM_PAGE, jamLink, parseJamLink, votesNeeded } from '../../jam';
   import { canListenAlong, listenAlong, listenLabel } from '../../listenAlong.svelte';
   import { isAndroid } from '../../platform';
   import { openAppSettings, scanQr } from '../../scan';
@@ -70,7 +70,7 @@
   const jam = $derived(engine.pairing?.jam);
   const session = $derived(jam?.session ?? null);
   const options = $derived(session?.rules.options);
-  const link = $derived(session ? jamLink(session.ticket) : '');
+  const link = $derived(session ? jamLink(session.ticket, settings.current.jamPage || JAM_PAGE) : '');
   const qr = $derived(link ? renderSVG(link, { border: 2 }) : '');
   const blocked = $derived((jam?.known ?? []).filter((k) => k.blocked));
   const canShare = typeof navigator !== 'undefined' && 'share' in navigator;
@@ -158,7 +158,10 @@
     {:else if joining}
       <form onsubmit={join}>
         {#if views.jamTicket}
-          <p class="hint">Join the jam at {views.jamTicket.lan[0] ?? 'a host away from home'}.</p>
+          {@const t = views.jamTicket}
+          <!-- The internet page reaches the host over iroh, not at its LAN address. -->
+          {@const onLan = t.lan[0] && ('__TAURI_INTERNALS__' in window || t.lan.includes(location.host))}
+          <p class="hint">Join the jam at {onLan ? t.lan[0] : 'a host away from home'}.</p>
           {#if inApp}
             <a class="button primary open" href={inApp}>Open in Motif</a>
             <p class="hint">Or join in this browser:</p>

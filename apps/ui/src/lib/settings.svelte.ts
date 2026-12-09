@@ -40,6 +40,8 @@ export interface Settings {
   thisDevice: boolean;
   /** Playing along with a jam: this device's sound moves this much later (ms, −500 to 500), for outputs that report their delay wrong. */
   outputDelay: number;
+  /** The static guest page jam links open (`jam.ts` JAM_PAGE); empty for Motif's own. */
+  jamPage: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -60,6 +62,7 @@ export const DEFAULT_SETTINGS: Settings = {
   viewOptions: {},
   thisDevice: false,
   outputDelay: 0,
+  jamPage: '',
 };
 
 const KEY = 'settings';

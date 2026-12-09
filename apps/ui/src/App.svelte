@@ -365,11 +365,11 @@
   (globalThis as { motifLinkArrived?: () => void }).motifLinkArrived = takeLink;
   takeLink();
 
-  // A jam's link opens the host's own page (or this dev server's) at /jam: join it.
-  const jamTicket = location.pathname === '/jam' ? parseJamLink(location.href) : null;
+  // A jam's link opens the host's own page (or this dev server's, or the static guest page) at …/jam: join it.
+  const jamTicket = location.pathname.endsWith('/jam') ? parseJamLink(location.href) : null;
   if (jamTicket) {
     // Taken: leaving the jam later starts the app over without asking again.
-    history.replaceState(null, '', `/${location.search}`);
+    history.replaceState(null, '', `${location.pathname.slice(0, -'jam'.length)}${location.search}`);
     // `?dev-join=<name>` joins it at once, to look at the guest's view without clicking.
     const devJoin = import.meta.env.DEV ? new URLSearchParams(location.search).get('dev-join') : null;
     if (devJoin && !engines.guest) void engines.join(jamTicket, devJoin);

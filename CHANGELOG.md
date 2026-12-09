@@ -18,6 +18,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 - **Join from a browser**: on the same network, friends without Motif open
   the jam link in their phone's or laptop's browser to join, add songs, and
   turn on Play here too to hear the jam in step on their own device.
+- **Join from a browser anywhere**: the jam link now opens a web page that
+  reaches the host over the internet, so friends away from home join, add
+  songs and play along in their browser too. Up to 5 can play along through
+  the public relay (at a lower quality); set your own relay for more. Settings
+  → Devices → Jam page can point links at your own copy of the page.
 
 ## Phase 6: Sync
 

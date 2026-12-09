@@ -1329,6 +1329,47 @@ Not done here: phones and the listen test by ear (the user's), the next song
 should start ~1 s late in the browser, by design, not measured (the host tells a new entry 300 ms in, and
 the page then fetches it), and relayed browser guests at Opus 128 (#336).
 
+### Browser guests over the internet (#336, 2026-12-09)
+
+Jam links of a host on a relay open the static guest page (GitHub Pages by
+default, Settings → Devices → Jam page for an own copy; README, "The jam
+page"). It is the same UI, built with relative paths, plus `crates/weblink`:
+iroh 1.4.1 (only `tls-ring`) for wasm, which dials the ticket's relay (its
+endpoint homes on that relay too, so an own relay carries both ways), opens
+bi streams and writes the secret on each, as `Tunnel::open` does. The page
+(`lib/weblink.ts`) speaks HTTP/1.0 (one request per stream, the host closes
+it) and WebSocket framing over them: `POST /jam`, then `/ws` as on the LAN,
+so the server needed nothing new but the bitrate. `<img src>` can't use a
+stream, so a service worker (`public/link-worker.js`) hands requests under
+`link/` to the page, which fetches them over iroh. The page dials only when
+it carries `weblink/` (its HEAD answers JavaScript), so the host's own page
+and the dev server keep the LAN way. Relayed browser listeners get Opus 128,
+and the cap of 5 relay listeners without an own relay (#333) counts them too
+(they have keys like app guests). The hello's protocol version names the
+side that is too old.
+
+WASM: 4.4 MB (`opt-level = "s"`, LTO; no `wasm-opt` here). Checked with a
+muted headless host on this desktop, the static build served from
+127.0.0.1, the public relay (`euc1-1`), figures by the page's own estimate:
+
+| Browser | Join (dial + `POST /jam`) | `/ws` open | Steady |
+|---|---|---|---|
+| Chromium (pane) | 315 ms | 47 ms | 2–12 ms ahead while `outputLatency` fell 83→68 ms, rate at the 0.5 % limit |
+| Chromium 158 headless | | | ±0.8 ms |
+| WebKitGTK 2.52 (Xvfb) | 466 ms | 57 ms | −0.02 ms (after a tap; it starts the context interrupted) |
+
+Covers came through the service worker in headless Chromium and WebKitGTK;
+the pane's embedded browser refuses to register service workers, so covers
+don't show there (nor anywhere service workers are off). A guest's add
+reached the host's queue; a page expecting protocol v10 against a v9 host
+said so.
+
+Not done here: publishing the page (the user's), a phone on mobile data, the
+listen test by ear, and the guest page on a host's LAN: the internet page
+goes through the relay even then (browsers can't probe plain-HTTP LAN
+addresses from HTTPS), so such guests count against the cap; the host's own
+page (`http://<lan>/jam`) still avoids it.
+
 ## Phase 1 plan: desktop player
 
 *Done 2026-10-26: all eight milestones below. CUE sheets and tracker, game

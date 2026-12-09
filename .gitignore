@@ -4,3 +4,4 @@ node_modules/
 /apps/desktop/gen/schemas
 .DS_Store
 *.log
+/apps/ui/dist-web

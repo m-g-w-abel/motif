@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gone, jamLink, jamMark, parseJamLink, votesNeeded } from './jam';
+import { gone, jamLink, jamMark, parseJamLink, versionProblem, votesNeeded } from './jam';
 import type { JamSession } from './protocol/JamSession';
 import type { JamTicket } from './protocol/JamTicket';
 
@@ -15,7 +15,16 @@ describe('jamLink', () => {
   });
 
   it('falls back to the given origin without a LAN address', () => {
-    expect(jamLink({ ...ticket, lan: [] }, 'https://x.test')).toMatch(/^https:\/\/x\.test\/jam#t=/);
+    expect(jamLink({ ...ticket, lan: [] }, null, 'https://x.test')).toMatch(/^https:\/\/x\.test\/jam#t=/);
+  });
+
+  it('opens the internet page when the host is on a relay, which reaches it from anywhere', () => {
+    const relayed = { ...ticket, relay: 'https://relay.test/' };
+    expect(jamLink(relayed)).toMatch(/^https:\/\/m-g-w-abel\.github\.io\/motif\/jam#t=/);
+    expect(jamLink(relayed, 'https://me.test/music')).toMatch(/^https:\/\/me\.test\/music\/jam#t=/);
+    expect(jamLink(relayed, 'https://me.test/')).toMatch(/^https:\/\/me\.test\/jam#t=/);
+    // Not a page this can link to: the host's own.
+    expect(jamLink(relayed, 'not a url')).toMatch(/^http:\/\/192\.168\.1\.5:7700\/jam#t=/);
   });
 });
 
@@ -23,6 +32,11 @@ describe('parseJamLink', () => {
   it('reads back what jamLink makes, unicode too', () => {
     const named = { ...ticket, relay: 'https://relay.test/', direct: ['1.2.3.4:5'], secret: 'ü' };
     expect(parseJamLink(jamLink(named))).toEqual(named);
+  });
+
+  it('reads the internet page link', () => {
+    const relayed = { ...ticket, relay: 'https://relay.test/' };
+    expect(parseJamLink(jamLink(relayed, 'https://me.test/music/'))).toEqual(relayed);
   });
 
   it('takes the app link, with the ticket in the query, and spaces around', () => {
@@ -35,6 +49,14 @@ describe('parseJamLink', () => {
     for (const text of ['', 'hello', good.replace('/jam', '/pair'), good.replace('#t=', '#x='), 'http://h/jam#t=!!!', `http://h/jam#t=${btoa('{"secret":"x"}')}`, `http://h/jam#t=${btoa('null')}`]) {
       expect(parseJamLink(text), text).toBeNull();
     }
+  });
+});
+
+describe('versionProblem', () => {
+  it('says which side is too old', () => {
+    expect(versionProblem(9, 9, 'Desk')).toBeNull();
+    expect(versionProblem(8, 9, 'Desk')).toMatch(/^Desk runs an older Motif .*update/);
+    expect(versionProblem(10, 9, 'Desk')).toMatch(/^This page is older than Desk's Motif.*reload/);
   });
 });
 

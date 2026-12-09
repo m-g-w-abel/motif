@@ -30,6 +30,7 @@
   import { canDiscover } from '../../discover';
   import { canShowRemoteMedia } from '../../remoteMedia';
   import { engines } from '../../engine.svelte';
+  import { JAM_PAGE } from '../../jam';
   import { canListenAlong, listenAlong } from '../../listenAlong.svelte';
   import { GROUP_INFO, phoneGroups, searchSettings } from '../../settingsSearch';
   import { SETTINGS_GROUPS } from '../../settingsView.svelte';
@@ -989,8 +990,13 @@
             </form>
             <p class="status">
               {#if p.net.own_relay}Using your relay at <span class="selectable">{p.net.own_relay}</span>.
-              {:else}Uses the public iroh relays, which are slow (about 4 Mbit/s). Your own relay makes syncing away from home faster.{/if}
+              {:else}Uses the public iroh relays, which are slow (about 4 Mbit/s). Your own relay makes syncing away from home faster, and lets more than 5 jam guests play along in a browser.{/if}
             </p>
+          </div>
+          <div class="row">
+            <span class="label">Jam page</span>
+            <input class="select" type="url" autocomplete="off" placeholder={JAM_PAGE} aria-label="Jam page" value={settings.current.jamPage} onchange={(e) => settings.set('jamPage', e.currentTarget.value.trim())} />
+            <p class="status">Jam links open this page, which lets guests join from a browser anywhere. Empty uses Motif's own; publish your own copy with <span class="selectable">scripts/build-web.sh</span>.</p>
           </div>
           <div class="row">
             <span class="label">Quality from linked devices</span>
