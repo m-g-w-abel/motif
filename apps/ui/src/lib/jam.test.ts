@@ -3,15 +3,17 @@ import { gone, jamLink, jamMark, parseJamLink, versionProblem, votesNeeded } fro
 import type { JamSession } from './protocol/JamSession';
 import type { JamTicket } from './protocol/JamTicket';
 
-const ticket: JamTicket = { engine_key: 'ab', secret: 'cd', direct: [], relay: null, lan: ['192.168.1.5:7700'] };
+const KEY = 'a16b35fa5ec50077754c8b12dab752c834fa4e05db189544885ab176b0cc3b23';
+const SECRET = '762e0612b2e85101adcc5fe281d8392e';
+const ticket: JamTicket = { engine_key: KEY, secret: SECRET, direct: [], relay: null, lan: ['192.168.1.5:7700'] };
+const PUBLIC = 'https://euc1-1.relay.n0.iroh.link/';
 
 describe('jamLink', () => {
   it('puts the ticket in the fragment of the host page', () => {
     const link = new URL(jamLink(ticket));
     expect(link.origin).toBe('http://192.168.1.5:7700');
     expect(link.search).toBe('');
-    const b64 = link.hash.slice('#t='.length).replaceAll('-', '+').replaceAll('_', '/');
-    expect(JSON.parse(atob(b64))).toEqual(ticket);
+    expect(parseJamLink(link.href)).toEqual(ticket);
   });
 
   it('falls back to the given origin without a LAN address', () => {
@@ -26,17 +28,29 @@ describe('jamLink', () => {
     // Not a page this can link to: the host's own.
     expect(jamLink(relayed, 'not a url')).toMatch(/^http:\/\/192\.168\.1\.5:7700\/jam#t=/);
   });
+
+  it('is short: packed bytes, a public relay by its region, no direct addresses, IPv4 LAN only', () => {
+    const full: JamTicket = {
+      ...ticket,
+      relay: PUBLIC,
+      direct: ['88.97.216.187:1649', '[2a0e:1d47:9208:b500:4633:7a68:b28d:3627]:41000'],
+      lan: ['192.168.1.119:7761', '[fd00::1]:7761'],
+    };
+    const link = jamLink(full);
+    expect(link.length).toBeLessThanOrEqual(125);
+    expect(parseJamLink(link)).toEqual({ ...full, direct: [], lan: ['192.168.1.119:7761'] });
+  });
 });
 
 describe('parseJamLink', () => {
-  it('reads back what jamLink makes, unicode too', () => {
-    const named = { ...ticket, relay: 'https://relay.test/', direct: ['1.2.3.4:5'], secret: 'ü' };
-    expect(parseJamLink(jamLink(named))).toEqual(named);
-  });
-
-  it('reads the internet page link', () => {
-    const relayed = { ...ticket, relay: 'https://relay.test/' };
-    expect(parseJamLink(jamLink(relayed, 'https://me.test/music/'))).toEqual(relayed);
+  it('reads back what jamLink makes: an own relay, several LAN addresses, none', () => {
+    for (const t of [
+      { ...ticket, relay: 'https://relay.example.com:8443/' },
+      { ...ticket, relay: PUBLIC, lan: ['10.0.0.2:1', '192.168.1.5:65535'] },
+      { ...ticket, lan: [] },
+    ]) {
+      expect(parseJamLink(jamLink(t, 'https://me.test/music/', 'https://x.test'))).toEqual(t);
+    }
   });
 
   it('takes the app link, with the ticket in the query, and spaces around', () => {
@@ -44,9 +58,11 @@ describe('parseJamLink', () => {
     expect(parseJamLink(` ${link}\n`)).toEqual(ticket);
   });
 
-  it('refuses anything else', () => {
+  it('refuses anything else, old JSON links too', () => {
     const good = jamLink(ticket);
-    for (const text of ['', 'hello', good.replace('/jam', '/pair'), good.replace('#t=', '#x='), 'http://h/jam#t=!!!', `http://h/jam#t=${btoa('{"secret":"x"}')}`, `http://h/jam#t=${btoa('null')}`]) {
+    const json = btoa(JSON.stringify(ticket));
+    const short = good.slice(0, good.length - 20);
+    for (const text of ['', 'hello', good.replace('/jam', '/pair'), good.replace('#t=', '#x='), 'http://h/jam#t=!!!', `http://h/jam#t=${json}`, short]) {
       expect(parseJamLink(text), text).toBeNull();
     }
   });

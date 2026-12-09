@@ -2300,7 +2300,7 @@ mod tests {
         let dial = || guest.connect(pairing.engine_key(), &at, net::Alpn::Jam);
         // A wrong secret closes the connection.
         let conn = dial().await.unwrap();
-        let _ = open(&conn, &"0".repeat(64)).await;
+        let _ = open(&conn, &"0".repeat(32)).await;
         assert!(closed_soon(&conn).await, "a wrong secret was let in");
 
         let secret = jam_secret(&pairing);

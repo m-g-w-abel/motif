@@ -1364,6 +1364,25 @@ don't show there (nor anywhere service workers are off). A guest's add
 reached the host's queue; a page expecting protocol v10 against a v9 host
 said so.
 
+**Short links.** The link was base64 JSON of the whole ticket, 664 characters
+on this desktop. Now it is packed bytes in base64url (`jam.ts`): a version
+byte, the 32-byte key, a 16-byte secret (shortened at the source), the relay
+as its region for iroh's public ones (`euc1-1`) or its URL, and each IPv4 LAN
+address as 4 + 2 bytes; direct UDP addresses are left out. 125 characters
+for the Pages link with one LAN address (133 here, which also lists Docker's
+bridge). Without direct addresses an app guest's first dial goes through the
+relay, which exposed a bug: an endpoint that had just started dialled before
+its own home relay was known, so iroh opened a second relay connection under
+the same id, the relay dropped the first (#334), and joining took 13.4 s
+(a 10 s request timeout and the 3 s retry). The dial now waits up to 3 s for
+the home relay first. Two muted engines on this desktop, fresh guest each
+run, "listen along" to playing along, 5 runs:
+
+| Ticket | Before the fix | After |
+|---|---|---|
+| With direct addresses | 227–230 ms | 379–448 ms |
+| Without (short link) | 13.4 s | 455–481 ms (once 1.3 s) |
+
 Not done here: publishing the page (the user's), a phone on mobile data, the
 listen test by ear, and the guest page on a host's LAN: the internet page
 goes through the relay even then (browsers can't probe plain-HTTP LAN

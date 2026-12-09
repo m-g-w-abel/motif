@@ -30,7 +30,7 @@ const JOIN_GRACE: Duration = Duration::from_secs(60);
 /// How long a stream may take to prove the secret.
 const PROOF_WAIT: Duration = Duration::from_secs(10);
 /// The secret, hex, as every jam stream starts.
-const PROOF_LEN: usize = 64;
+const PROOF_LEN: usize = 32;
 /// The close code of a jam connection that is no longer in the jam.
 const GONE: u32 = 4;
 
@@ -299,7 +299,7 @@ impl Session {
     pub(crate) fn new() -> Self {
         Self {
             rules: Rules::default(),
-            secret: crate::pairing::random_hex(),
+            secret: crate::pairing::jam_secret(),
             guests: Vec::new(),
             next_id: 0,
             conns: Vec::new(),
@@ -984,7 +984,7 @@ mod tests {
         assert!(pairing.lan_wanted().0, "a jam opens the LAN");
         let ticket = state.jam.session.unwrap().ticket;
         assert_eq!(ticket.engine_key, pairing.engine_key());
-        assert_eq!(ticket.secret.len(), PROOF_LEN);
+        assert_eq!(ticket.secret.len(), 32, "16 bytes as hex: links stay short");
         assert!(pairing.jam_admits("k") && pairing.jam_proves(ticket.secret.as_bytes()));
         // Starting again keeps the same session.
         pairing.command(PairingCommand::StartJam).unwrap();

@@ -1660,6 +1660,11 @@ pub(crate) fn random_hex() -> String {
     hex(&random::<32>())
 }
 
+/// A jam's secret: 16 random bytes are plenty, and keep links short (#336).
+pub(crate) fn jam_secret() -> String {
+    hex(&random::<16>())
+}
+
 fn hash(token: &str) -> String {
     blake3::hash(token.as_bytes()).to_hex().to_string()
 }
