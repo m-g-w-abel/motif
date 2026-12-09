@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FrameReader, encodeFrame, parseHead, requestHead } from './weblink';
+import { FrameReader, encodeFrame, limited, parseHead, requestHead } from './weblink';
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -58,5 +58,26 @@ describe('WebSocket frames', () => {
     expect(got[2]).toEqual({ kind: 'ping', data: bytes('p') });
     expect(got[3]).toEqual({ kind: 'close', code: 4002 });
     expect(got).toHaveLength(4);
+  });
+});
+
+describe('limited', () => {
+  it('runs at most n at once, in order, and passes results and failures through', async () => {
+    let running = 0;
+    let most = 0;
+    const started: string[] = [];
+    const slow = limited(async (path: string) => {
+      started.push(path);
+      most = Math.max(most, ++running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      if (path === 'bad') throw new Error('no');
+      return path.toUpperCase();
+    }, 2);
+    const paths = ['a', 'bad', 'c', 'd', 'e'];
+    const results = await Promise.allSettled(paths.map(slow));
+    expect(most).toBe(2);
+    expect(started).toEqual(paths);
+    expect(results.map((r) => (r.status === 'fulfilled' ? r.value : 'failed'))).toEqual(['A', 'failed', 'C', 'D', 'E']);
   });
 });

@@ -23,6 +23,7 @@ interface Module {
 }
 
 const encoder = new TextEncoder();
+
 const decoder = new TextDecoder();
 
 /** An HTTP/1.0 request's head: the host answers once, then closes the stream, which ends the body. */
@@ -285,24 +286,57 @@ export class WebLink {
   }
 }
 
+/** `f`, but at most `n` calls running at once; the rest wait their turn, in order. */
+export function limited<T>(f: (path: string) => Promise<T>, n: number): (path: string) => Promise<T> {
+  let running = 0;
+  const queue: (() => void)[] = [];
+  return async (path) => {
+    if (running >= n) await new Promise<void>((go) => queue.push(go));
+    running++;
+    try {
+      return await f(path);
+    } finally {
+      running--;
+      queue.shift()?.();
+    }
+  };
+}
+
+/**
+ * Covers (and fetches) over the link at once: a grid asks for dozens together, which through the relay
+ * (~1 Mbit/s for the host's whole upload) held up `/ws` and the audio, and got the host rate-limited.
+ */
+const IN_FLIGHT = 4;
+
+/** The page's one answerer of the service worker: a second would fetch everything twice. */
+let answering: ((e: MessageEvent) => void) | null = null;
+
 /**
  * Answers the service worker's requests for paths under {@link HTTP_BASE} (covers in `<img src>`, and
- * fetches) with `fetch` (over the link there is then), until the returned function stops it.
+ * fetches) with `fetch` (over the link there is then), a few at a time, until the returned function stops it.
  */
 export function serveWorker(fetch: (path: string) => Promise<Response>): () => void {
+  const take = limited(async (path) => {
+    const response = await fetch(path);
+    return { status: response.status, headers: [...response.headers], body: await response.arrayBuffer() };
+  }, IN_FLIGHT);
   const answer = async (e: MessageEvent) => {
     const { path, port } = (e.data ?? {}) as { path?: string; port?: MessagePort };
     if (typeof path !== 'string' || !port) return;
     try {
-      const response = await fetch(path);
-      const body = await response.arrayBuffer();
-      port.postMessage({ status: response.status, headers: [...response.headers], body }, [body]);
+      const got = await take(path);
+      port.postMessage(got, [got.body]);
     } catch (err) {
       port.postMessage({ error: String(err) });
     }
   };
+  if (answering) navigator.serviceWorker?.removeEventListener('message', answering);
+  answering = answer;
   navigator.serviceWorker?.addEventListener('message', answer);
-  return () => navigator.serviceWorker?.removeEventListener('message', answer);
+  return () => {
+    navigator.serviceWorker?.removeEventListener('message', answer);
+    if (answering === answer) answering = null;
+  };
 }
 
 /** Where the page asks for the host's HTTP (artwork): the service worker takes it over the link. */
