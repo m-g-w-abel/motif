@@ -13,7 +13,9 @@ cd "$(dirname "$0")/.."
 out=$(realpath -m "${1:-apps/ui/dist-web}")
 llvm="${NDK_HOME:?set NDK_HOME to the Android NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
+# The wasm is published: keep the builder's home folder out of its panic paths.
 CC_wasm32_unknown_unknown="$llvm/clang" AR_wasm32_unknown_unknown="$llvm/llvm-ar" \
+  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
   CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=true CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
   cargo build -p weblink --release --target wasm32-unknown-unknown
 
