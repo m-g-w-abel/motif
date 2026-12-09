@@ -509,10 +509,10 @@ impl EndpointHooks for Gate {
     }
 }
 
-/// The addresses to try: all of them, or with no internet the LAN ones.
 /// How long a dial through the relay waits for this endpoint's own home relay.
 const HOME_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The addresses to try: all of them, or with no internet the LAN ones.
 fn dialled(
     addr: &PeerAddr,
     internet: bool,

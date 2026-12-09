@@ -23,7 +23,6 @@ interface Module {
 }
 
 const encoder = new TextEncoder();
-
 const decoder = new TextDecoder();
 
 /** An HTTP/1.0 request's head: the host answers once, then closes the stream, which ends the body. */
