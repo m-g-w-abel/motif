@@ -10,6 +10,7 @@
   import { openAppSettings, scanQr } from '../../scan';
   import { surface } from '../../motion/surface';
   import type { JamOptions } from '../../protocol/JamOptions';
+  import { WebLink } from '../../weblink';
   import CopyButton from '../CopyButton.svelte';
 
   /**
@@ -57,6 +58,10 @@
 
   // A phone's browser that opened the host's QR: the app takes the ticket in the query, as fragments carry the intent.
   const inApp = $derived(views.jamTicket && !('__TAURI_INTERNALS__' in window) && /Android/.test(navigator.userAgent) ? openInAppLink(jamLink(views.jamTicket).replace('#t=', '?t=')) : null);
+
+  // The static internet page (#336) reaches the host over the relay: a guest on the host's Wi-Fi does better on its page.
+  let internetPage = $state(false);
+  if (!('__TAURI_INTERNALS__' in window)) void WebLink.available().then((yes) => (internetPage = yes));
 
   function backFromJoin() {
     joining = false;
@@ -162,6 +167,11 @@
           <!-- The internet page reaches the host over iroh, not at its LAN address. -->
           {@const onLan = t.lan[0] && ('__TAURI_INTERNALS__' in window || t.lan.includes(location.host))}
           <p class="hint">Join the jam at {onLan ? t.lan[0] : 'a host away from home'}.</p>
+          {#if internetPage && t.lan[0]}
+            <!-- A plain navigation: an HTTPS page can't probe the host's plain-HTTP address first. -->
+            <p class="hint">On the same Wi-Fi as the host? Its own page plays along at full quality.</p>
+            <a class="button open" href={jamLink(t, null)}>Open the host's page</a>
+          {/if}
           {#if inApp}
             <a class="button primary open" href={inApp}>Open in Motif</a>
             <p class="hint">Or join in this browser:</p>
@@ -414,6 +424,7 @@
     display: grid;
     place-items: center;
     text-decoration: none;
+    color: inherit;
   }
 
   .allowed {
