@@ -1383,6 +1383,28 @@ run, "listen along" to playing along, 5 runs:
 | With direct addresses | 227–230 ms | 379–448 ms |
 | Without (short link) | 13.4 s | 455–481 ms (once 1.3 s) |
 
+**Covers through the relay.** Right after joining, guests saw a spotty
+connection and the host logged the relay's "rate-limiting" warning. Measured
+on a relayed phone-sized guest (headless Chromium, 400×860 at DPR 2.5, muted,
+playing along, Albums view; 80 albums of 1000 px covers), counting what the
+page pulled in its first 30 s: the service worker answered every cover twice,
+cached nothing, and asked for covers at device pixels. Now one answer per
+request, covers kept in Cache Storage (keyed without the token) and fetched
+once while in flight, at most 4 link requests at a time, and through the
+relay covers are asked for at CSS pixels, at most 512 px:
+
+| First 30 s | Covers | Audio (Opus 128) | JSON |
+|---|---|---|---|
+| Before | 160 requests, 572 KB, none shown | 381–414 KB | 135–170 KB |
+| Answered once, cached, 4 in flight | 85 requests, 2.58 MB (5 at 1024 px: 2.29 MB) | 458 KB | 161 KB |
+| And CSS pixels, 512 px at most | 93 requests, 0.48–0.55 MB, all 94 shown | 620–840 KB | 160–215 KB |
+
+Audio grew because it is encoded and sent as fast as the guest reads it,
+which the covers had been crowding out. The warning came in 1 of 6 joins
+(once, 34 ms after the tunnel opened, on the fresh host's first guest), and
+in neither of a listen-only and a covers-only join; pacing the relayed audio
+would be the next step if it shows up again.
+
 Not done here: publishing the page (the user's), a phone on mobile data, the
 listen test by ear, and the guest page on a host's LAN: the internet page
 goes through the relay even then (browsers can't probe plain-HTTP LAN
