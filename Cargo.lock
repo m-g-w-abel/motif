@@ -7741,6 +7741,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "weblink"
+version = "0.1.0"
+dependencies = [
+ "iroh",
+ "js-sys",
+ "n0-future",
+ "net",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "webpki-root-certs"
 version = "1.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

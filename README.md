@@ -171,6 +171,18 @@ control isn't an add-on: it's the normal code path.
   own measure, in Chromium and WebKit). It decodes with WebCodecs into an AudioWorklet where
   the page is a secure context; on the host's plain-HTTP LAN page, which
   isn't, a WASM Opus decoder and the main thread stand in.
+- **Browser guests over the internet**: the jam link opens a static page (on
+  GitHub Pages, or your own: Settings → Devices → Jam page) that carries
+  iroh compiled to WASM. It dials the host through its relay (browsers have
+  no UDP), proves the jam's secret on each stream and speaks plain HTTP and
+  WebSocket over them, so the same UI, `/ws` and tokens work as on the LAN;
+  a service worker hands covers in `<img src>` to the page, which fetches
+  them over iroh. Joining took 0.3–0.5 s through the public relay, and
+  playing along held within ±1 ms by the page's measure in Chromium and
+  WebKit. The public relay carries about 1 Mbit/s per host, so relayed
+  listeners get Opus 128 and past 5 of them the next is refused, with a
+  hint to set an own relay, which takes 32. The page checks the host's
+  protocol version and says which side is too old.
 - An **MPD server**, so existing MPD clients can drive Motif.
 - Scrobbling to Last.fm, ListenBrainz and Libre.fm, with an offline queue.
 - Discord Rich Presence, plus OS media controls (MPRIS, SMTC, macOS Now
@@ -231,6 +243,7 @@ in [docs/PLAN.md](docs/PLAN.md).
 | `crates/integrations` | OS media controls, scrobbling, Discord, lyrics |
 | `crates/server` | WebSocket `/ws` endpoint, pairing, MPD, static web UI hosting |
 | `crates/net` | iroh transport between linked engines (one ALPN per purpose) |
+| `crates/weblink` | A browser page's iroh link to an engine (WASM), for the internet jam page |
 | `apps/ui` | Svelte 5 UI used by the desktop window, Android and browsers |
 | `apps/desktop` | Tauri 2 shell embedding the engine (desktop and Android) |
 | `apps/headless` | Engine daemon without a window, for a NAS or Raspberry Pi |
@@ -281,6 +294,31 @@ npm test
 ```
 
 `cargo test -p protocol` also regenerates the TypeScript protocol bindings.
+
+### The jam page
+
+Jam links open the static guest page at https://m-g-w-abel.github.io/motif/
+(`jam.ts`, `JAM_PAGE`). It is the UI built with relative paths plus the iroh
+client in WASM. Building it needs the `wasm32-unknown-unknown` Rust target,
+wasm-bindgen-cli 0.2.129 and a clang that targets wasm (ring's C; the Android
+NDK's is used, from `$NDK_HOME`):
+
+```bash
+cargo install wasm-bindgen-cli --version =0.2.129 --locked
+```
+
+```bash
+scripts/build-web.sh
+```
+
+Publish the contents of `apps/ui/dist-web` as a static site: for GitHub Pages,
+commit them to the root of a `gh-pages` branch and set Settings → Pages →
+Source to "Deploy from a branch", `gh-pages`, `/ (root)`. Branch deploys run
+GitHub's own `pages-build-deployment`, which needs Actions enabled for the
+repository but no workflow file (Motif's CI workflow is disabled, Actions
+itself isn't). Any static host works if it serves `jam.html` at `…/jam`; set
+its address in Settings → Devices → Jam page. Republish when the protocol
+version changes: the page tells guests which side is too old.
 
 ## Licence
 

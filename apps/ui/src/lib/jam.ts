@@ -5,17 +5,73 @@ import type { JamTicket } from './protocol/JamTicket';
 import type { PairingState } from './protocol/PairingState';
 import type { TrackRef } from './protocol/TrackRef';
 
+/** The static guest page for the internet (#336), published from this repo (README, "The jam page"). */
+export const JAM_PAGE = 'https://m-g-w-abel.github.io/motif/';
+
+/** The link format's version: its first byte. */
+const LINK_V1 = 1;
+const KEY_BYTES = 32;
+const SECRET_BYTES = 16;
+/** How the relay is written: none, an iroh public relay by its region (`euc1-1`), or the whole URL. */
+const NO_RELAY = 0;
+const PUBLIC_RELAY = 1;
+const RELAY_URL = 2;
+const PUBLIC = /^https:\/\/([a-z0-9-]+)\.relay\.n0\.iroh\.link\/$/;
+
+const hexBytes = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (h) => parseInt(h, 16));
+const bytesHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+
 /**
- * The link a guest opens: the guest page (the host's own on the LAN) with the
- * ticket in the fragment, which a page's host never sees. The page itself is
- * #332's; it reads `#t=<base64url JSON of the ticket>`.
- * shortcut: without a LAN address the link points at this page's own origin, until #332 sets the hosted page.
+ * The ticket packed small for a link (#336): version, key, secret, relay, then each IPv4 LAN address as 4 + 2
+ * bytes. Direct UDP addresses are left out (iroh finds a direct path through the relay), and IPv6 LAN ones.
  */
-export function jamLink(ticket: JamTicket, origin?: string): string {
+function packTicket(t: JamTicket): Uint8Array {
+  const out = [LINK_V1, ...hexBytes(t.engine_key), ...hexBytes(t.secret)];
+  const region = t.relay?.match(PUBLIC)?.[1];
+  const text = (s: string) => {
+    const b = new TextEncoder().encode(s);
+    return [b.length, ...b];
+  };
+  if (!t.relay) out.push(NO_RELAY);
+  else if (region) out.push(PUBLIC_RELAY, ...text(region));
+  else out.push(RELAY_URL, ...text(t.relay));
+  for (const lan of t.lan) {
+    const m = lan.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+):(\d+)$/);
+    if (m) out.push(...m.slice(1, 5).map(Number), Number(m[5]) >> 8, Number(m[5]) & 255);
+  }
+  return Uint8Array.from(out);
+}
+
+/** {@link packTicket} undone; null if `b` isn't one. */
+function unpackTicket(b: Uint8Array): JamTicket | null {
+  let at = 1 + KEY_BYTES + SECRET_BYTES;
+  if (b[0] !== LINK_V1 || b.length < at + 1) return null;
+  const engine_key = bytesHex(b.subarray(1, 1 + KEY_BYTES));
+  const secret = bytesHex(b.subarray(1 + KEY_BYTES, at));
+  const kind = b[at++];
+  let relay: string | null = null;
+  if (kind === PUBLIC_RELAY || kind === RELAY_URL) {
+    const n = b[at++];
+    if (n === undefined || b.length < at + n) return null;
+    const text = new TextDecoder().decode(b.subarray(at, at + n));
+    at += n;
+    relay = kind === PUBLIC_RELAY ? `https://${text}.relay.n0.iroh.link/` : text;
+  } else if (kind !== NO_RELAY) return null;
+  if ((b.length - at) % 6) return null;
+  const lan: string[] = [];
+  for (; at < b.length; at += 6) lan.push(`${[...b.subarray(at, at + 4)].join('.')}:${(b[at + 4] << 8) | b[at + 5]}`);
+  return { engine_key, secret, direct: [], relay, lan };
+}
+
+/**
+ * The link a guest opens, with the ticket in the fragment, which a page's host never sees: `#t=<base64url of
+ * the packed ticket>` ({@link packTicket}). A host on a relay links to the static guest `page` (its `jam`),
+ * which reaches it over iroh from anywhere; else the host's own page on the LAN, else `origin`.
+ */
+export function jamLink(ticket: JamTicket, page: string | null = JAM_PAGE, origin?: string): string {
+  const b64 = btoa(String.fromCharCode(...packTicket(ticket))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  if (ticket.relay && page && URL.canParse(page)) return `${new URL('jam', page.endsWith('/') ? page : `${page}/`)}#t=${b64}`;
   const lan = ticket.lan[0];
-  const json = JSON.stringify(ticket);
-  const bytes = new TextEncoder().encode(json);
-  const b64 = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   return `${lan ? `http://${lan}` : (origin ?? location.origin)}/jam#t=${b64}`;
 }
 
@@ -28,15 +84,19 @@ export function parseJamLink(text: string): JamTicket | null {
     // As http: so the path parses the same everywhere (older WebViews don't for other schemes).
     const url = new URL(text.trim().replace(/^motif:\/\//, 'http://'));
     const b64 = new URLSearchParams(url.hash.slice(1)).get('t') ?? url.searchParams.get('t');
-    if (url.pathname !== '/jam' || !b64) return null;
-    const bytes = Uint8Array.from(atob(b64.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
-    const t = JSON.parse(new TextDecoder().decode(bytes)) as JamTicket;
-    const strings = (a: unknown) => Array.isArray(a) && a.every((x) => typeof x === 'string');
-    const ok = typeof t?.engine_key === 'string' && typeof t.secret === 'string' && strings(t.direct) && strings(t.lan) && (t.relay === null || typeof t.relay === 'string');
-    return ok ? t : null;
+    if (!url.pathname.endsWith('/jam') || !b64) return null;
+    return unpackTicket(Uint8Array.from(atob(b64.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0)));
   } catch {
     return null;
   }
+}
+
+/** What to tell when `engine` (named `host`) speaks another protocol version than this page's `ours`, saying which side is too old; null if they match. */
+export function versionProblem(engine: number, ours: number, host: string): string | null {
+  if (engine === ours) return null;
+  return engine < ours
+    ? `${host} runs an older Motif (protocol v${engine}, this page needs v${ours}): it needs an update.`
+    : `This page is older than ${host}'s Motif (protocol v${ours}, it speaks v${engine}): reload it, or update the app.`;
 }
 
 /** Why the host closed a guest's connection: its close code (`GUEST_GONE` in crates/server), or null if it didn't say. */

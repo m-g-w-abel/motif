@@ -182,7 +182,14 @@ impl Net {
             refused: false,
             why: "bad engine key".into(),
         })?;
-        let home = self.endpoint.addr().relay_urls().next().cloned();
+        let mut home = self.endpoint.addr().relay_urls().next().cloned();
+        if home.is_none() && self.internet && addr.relay.is_some() {
+            // Just started: dialled through the relay before this endpoint is home there, iroh would
+            // connect to it again under another name, and the relay drops the first (#334). A jam
+            // link carries no direct addresses, so an app guest's first dial always goes this way.
+            let _ = tokio::time::timeout(HOME_WAIT, self.endpoint.online()).await;
+            home = self.endpoint.addr().relay_urls().next().cloned();
+        }
         let addr = EndpointAddr::from_parts(id, dialled(addr, self.internet, home));
         self.endpoint
             .connect(addr, alpn.bytes())
@@ -501,6 +508,9 @@ impl EndpointHooks for Gate {
         }
     }
 }
+
+/// How long a dial through the relay waits for this endpoint's own home relay.
+const HOME_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The addresses to try: all of them, or with no internet the LAN ones.
 fn dialled(

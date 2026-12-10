@@ -970,7 +970,8 @@ async fn session(
                     _ if !state.pairing.jam_plays(file) => Some("not a song that plays".to_owned()),
                     None => Some("no library".to_owned()),
                     Some(library) => {
-                        match listen::audio(library.clone(), id, file, from_ms).await {
+                        let relayed = key.as_ref().is_some_and(|k| state.pairing.jam_relayed(k));
+                        match listen::audio(library.clone(), id, file, from_ms, relayed).await {
                             Ok(mut messages) => {
                                 let out = audio_tx.clone();
                                 audio = Some(tokio::spawn(async move {
@@ -2299,7 +2300,7 @@ mod tests {
         let dial = || guest.connect(pairing.engine_key(), &at, net::Alpn::Jam);
         // A wrong secret closes the connection.
         let conn = dial().await.unwrap();
-        let _ = open(&conn, &"0".repeat(64)).await;
+        let _ = open(&conn, &"0".repeat(32)).await;
         assert!(closed_soon(&conn).await, "a wrong secret was let in");
 
         let secret = jam_secret(&pairing);

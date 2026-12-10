@@ -410,10 +410,13 @@ export class LibraryClient {
 
   /** URL of artwork `art` sharp at `size` pixels on this screen, or exactly `size` image pixels if `exact`. */
   artUrl(art: string, size: number, exact = false): string {
-    const wanted = size * (globalThis.devicePixelRatio ?? 1);
+    // Through a relay (~1 Mbit/s for the host's whole upload) covers come at CSS pixels, at most 512: a phone's
+    // grid at its pixel ratio asked for 1024-pixel covers of ~460 kB each, which held up the audio (#336).
+    const relayed = this.engine.via === 'relayed';
+    const wanted = size * (relayed ? 1 : (globalThis.devicePixelRatio ?? 1));
     // Whole steps keep the server's thumbnail cache small; past them the original, except on phones.
     const phone = globalThis.matchMedia?.('(max-width: 700px)').matches;
-    const step = ART_STEPS.find((s) => wanted <= s) ?? (phone ? 1024 : null);
+    const step = ART_STEPS.find((s) => wanted <= s) ?? (relayed ? 512 : phone ? 1024 : null);
     const pixels = exact ? size : step;
     return withToken(`${this.engine.httpBase}/art/${art}${pixels ? `?size=${pixels}` : ''}`);
   }
