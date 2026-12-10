@@ -14,7 +14,7 @@ import type { QueryResult } from './protocol/QueryResult';
 import type { PlayerState } from './protocol/PlayerState';
 import type { QueueItem } from './protocol/QueueItem';
 import type { ServerMessage } from './protocol/ServerMessage';
-import { addEngine, currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt, setName, setToken, toHandOver, withControlled, type EngineList, type Route, type SavedEngine } from './engines';
+import { addEngine, currentEngine, loadEngines, LOCAL_ID, parseAwayLink, removeEngine, routeAt, setName, setToken, switchTo, toHandOver, withControlled, type EngineList, type Route, type SavedEngine } from './engines';
 import { toasts } from './toast.svelte';
 import { gone, versionProblem } from './jam';
 import { listenAlong } from './listenAlong.svelte';
@@ -93,6 +93,8 @@ const TUNNEL_PROBE_MS = 20_000;
 
 /** The static guest page's iroh link to the jam's host (#336), while it has one. */
 let link: WebLink | null = null;
+/** The hosted page's iroh link to this browser's own engine away from home (#337), while it has one. */
+let remote: WebLink | null = null;
 
 /**
  * The way to a jam's host that answers first, all tried at once: each of its LAN addresses, and in the app
@@ -235,11 +237,23 @@ class Engines {
   }
 
   static #load(): EngineList {
+    let list: EngineList;
     try {
-      return loadEngines(localStorage.getItem(ENGINES_KEY), localStorage.getItem(LEGACY_TOKEN_KEY));
+      list = loadEngines(localStorage.getItem(ENGINES_KEY), localStorage.getItem(LEGACY_TOKEN_KEY));
     } catch {
-      return loadEngines(null, null);
+      list = loadEngines(null, null);
     }
+    // The hosted page opened from a paired browser's away link (#337): kept, and in control.
+    const away = typeof location === 'undefined' ? null : parseAwayLink(location.href);
+    if (!away) return list;
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
+    list = switchTo(addEngine(list, away), away.id);
+    try {
+      localStorage.setItem(ENGINES_KEY, JSON.stringify(list));
+    } catch {
+      // Lasts until reload.
+    }
+    return list;
   }
 
   update(change: (list: EngineList) => EngineList) {
@@ -635,6 +649,9 @@ export class EngineClient {
 
   close() {
     this.#closed = true;
+    // Its link is to this engine only.
+    remote?.close();
+    remote = null;
     this.#unserve?.();
     this.#unfollowNetwork();
     this.#socket?.close();
@@ -696,6 +713,18 @@ export class EngineClient {
         this.#unserve ??= serveWorker((path) => (link ? link.fetch(path) : Promise.reject(new Error('not in the jam'))));
         this.httpBase = (await startWorker()) ?? '';
         socket = link.socket(withToken('/ws'));
+      } else if (route.kind === 'tunnel' && !canTunnel()) {
+        // A paired browser away from home, on the hosted page: over its own iroh link.
+        const away = engines.current.away;
+        if (!away) throw new Error('no way to this engine from here');
+        if (!remote || remote.closed) {
+          remote?.close();
+          remote = null;
+          remote = await WebLink.remote(away);
+        }
+        this.#unserve ??= serveWorker((path) => (remote ? remote.fetch(path) : Promise.reject(new Error('not connected'))));
+        this.httpBase = (await startWorker()) ?? '';
+        socket = remote.socket(withToken('/ws'));
       } else {
         const url = await this.#url(route);
         this.httpBase = url.replace(/^ws/, 'http').replace(/\/ws$/, '');
@@ -722,7 +751,7 @@ export class EngineClient {
       this.status = 'open';
       if (route.kind === 'lan') this.via = 'lan';
       // Browsers have no UDP: the static page's link always goes through the relay.
-      if (route.kind === 'tunnel' && link) this.via = 'relayed';
+      if (route.kind === 'tunnel' && !canTunnel() && (link || remote)) this.via = 'relayed';
       // shortcut: a jam guest's tunnel always shows as the internet; ask the proxy how it goes if relayed guests need telling apart.
       else if (route.kind === 'tunnel' && this.guest) this.via = 'internet';
       else if (route.kind === 'tunnel') stopFollowing = this.#followTunnel();

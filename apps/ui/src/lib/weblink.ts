@@ -4,6 +4,7 @@
  * plain HTTP, as the tunnel does, so the same `/ws`, `/jam` and artwork work. This speaks HTTP/1.0 and
  * WebSocket over the streams; covers go through `public/link-worker.js`, as `<img src>` can't use a stream.
  */
+import type { Away } from './protocol/Away';
 import type { JamTicket } from './protocol/JamTicket';
 
 /** `crates/weblink`'s exports. */
@@ -19,7 +20,7 @@ interface Link {
 }
 interface Module {
   default(): Promise<unknown>;
-  Link: { dial(key: string, relay: string, secret: string): Promise<Link> };
+  Link: { dial(key: string, relay: string, secret: string): Promise<Link>; remote(key: string, relay: string, identity: string): Promise<Link> };
 }
 
 const encoder = new TextEncoder();
@@ -246,13 +247,24 @@ export class WebLink {
     }
   }
 
-  /** Dials the host in `ticket` through its relay. */
-  static async dial(ticket: JamTicket): Promise<WebLink> {
-    if (!ticket.relay) throw new Error('the host is not on a relay');
+  static async #module(): Promise<Module> {
     const url = new URL('weblink/weblink.js', document.baseURI).href;
     const module = (await import(/* @vite-ignore */ url)) as Module;
     await module.default();
+    return module;
+  }
+
+  /** Dials the host in `ticket` through its relay. */
+  static async dial(ticket: JamTicket): Promise<WebLink> {
+    if (!ticket.relay) throw new Error('the host is not on a relay');
+    const module = await WebLink.#module();
     return new WebLink(await module.Link.dial(ticket.engine_key, ticket.relay, ticket.secret));
+  }
+
+  /** Dials this browser's own engine from away (#337), as the paired browser it is, through its relay. */
+  static async remote(away: Away): Promise<WebLink> {
+    const module = await WebLink.#module();
+    return new WebLink(await module.Link.remote(away.engine_key, away.relay, away.secret));
   }
 
   get closed(): boolean {

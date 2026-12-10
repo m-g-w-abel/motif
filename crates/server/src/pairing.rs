@@ -144,6 +144,10 @@ struct Stored {
     /// Where this app reached that engine's server on the LAN (`ip:port`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     addresses: Vec<String>,
+    /// A paired browser's iroh key, once it asked to control this engine
+    /// from away ([`Pairing::away`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    away: Option<String>,
 }
 
 /// An engine this machine's app can control, as its switcher lists it.
@@ -409,12 +413,16 @@ impl Pairing {
     }
 
     /// The relays the endpoint should use, or `None` when it has nobody to
-    /// talk to: no links, no forgotten engine to tell and no jam.
+    /// talk to: no links, no browser let in from away, no forgotten engine
+    /// to tell and no jam.
     pub(crate) fn wanted_relays(&self) -> Option<net::Relays> {
         let inner = self.lock();
         let saved = &inner.saved;
         let now = engine::wall_clock_ms();
-        let needed = saved.devices.iter().any(|d| linked_key(d).is_some())
+        let needed = saved
+            .devices
+            .iter()
+            .any(|d| linked_key(d).is_some() || d.away.is_some())
             || saved
                 .to_tell
                 .values()
@@ -914,11 +922,48 @@ impl Pairing {
         Some(stored.device.id.clone())
     }
 
-    /// The key of the engine in the app of paired `device`, if it has one.
+    /// The key that paired `device` tunnels from: its app's engine's, or a
+    /// browser's let in from away.
     pub(crate) fn key_of(&self, device: &str) -> Option<String> {
         let inner = self.lock();
         let stored = inner.saved.devices.iter().find(|d| d.device.id == device)?;
-        stored.device.public_key.clone()
+        stored.device.public_key.clone().or(stored.away.clone())
+    }
+
+    /// Lets paired browser `device` control this engine from away (#337):
+    /// the iroh secret it dials with, derived here (a page on the LAN has
+    /// no ed25519 to make its own), and the endpoint runs for it from now
+    /// on. Apps tunnel through their own engine instead. Safe to repeat.
+    pub(crate) fn away(&self, device: &str) -> Result<[u8; 32], &'static str> {
+        let mut inner = self.lock();
+        let stored = inner
+            .saved
+            .devices
+            .iter_mut()
+            .find(|d| d.device.id == device)
+            .ok_or("not paired")?;
+        if stored.device.public_key.is_some() {
+            return Err("apps reach their engines through their own");
+        }
+        let seed = format!("away:{device}:{}", stored.device.paired_at_ms);
+        let secret = *blake3::keyed_hash(&self.0.secret, seed.as_bytes()).as_bytes();
+        let key = net::public_key(&secret);
+        if stored.away.as_ref() != Some(&key) {
+            stored.away = Some(key);
+            self.save(&inner);
+            self.publish(&inner);
+        }
+        Ok(secret)
+    }
+
+    /// Whether `key` is a paired browser's let in from away.
+    pub(crate) fn away_admits(&self, key: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .saved
+            .devices
+            .iter()
+            .any(|d| d.away.as_deref() == Some(key))
     }
 
     /// Whether `who` may do what needs `scope`, now: a revoked device may
@@ -1099,6 +1144,7 @@ impl Pairing {
                     }),
                     token: None,
                     addresses: Vec::new(),
+                    away: None,
                 });
                 name
             }
@@ -1381,6 +1427,7 @@ impl Pairing {
             address: None,
             token: None,
             addresses: Vec::new(),
+            away: None,
         });
         log(inner, now, action, name);
         self.save(inner);
@@ -1669,7 +1716,7 @@ fn hash(token: &str) -> String {
     blake3::hash(token.as_bytes()).to_hex().to_string()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -2429,5 +2476,58 @@ mod tests {
         assert_eq!(pairing.controlled()[0].token, "its token");
         assert_eq!(pairing.grant(&key(6)), None, "not linked");
         assert!(pairing.keep("Bad", "abcd", &[], "t").is_err());
+    }
+
+    /// A paired browser asks to be let in from away (#337): its iroh key is
+    /// derived here, the same each time, admitted at the handshake only as
+    /// a remote, never as a linked engine, and dropped with the pairing.
+    #[tokio::test]
+    async fn a_browser_away_from_home_is_let_in_by_its_key_until_revoked() {
+        let pairing = Pairing::in_memory();
+        pairing
+            .command(PairingCommand::SetAutoApprove {
+                preset: Some(Preset::Full),
+            })
+            .unwrap();
+        let browser = pairing
+            .redeem(request(&pairing.start().code), peer())
+            .await
+            .unwrap();
+        assert!(pairing.wanted_relays().is_none(), "nobody to talk to yet");
+
+        let secret = pairing.away(&browser.device).unwrap();
+        assert_eq!(
+            pairing.away(&browser.device).unwrap(),
+            secret,
+            "safe to repeat"
+        );
+        let key = net::public_key(&secret);
+        assert!(pairing.away_admits(&key));
+        assert!(!pairing.is_linked(&key), "not a linked engine: no sync");
+        assert_eq!(pairing.key_of(&browser.device), Some(key.clone()));
+        assert!(
+            pairing.wanted_relays().is_some(),
+            "the endpoint runs for it"
+        );
+        assert!(!pairing.away_admits(&net::public_key(&[7; 32])));
+
+        let app = pairing
+            .redeem(
+                PairRequest {
+                    public_key: Some(net::public_key(&[9; 32])),
+                    ..request(&pairing.start().code)
+                },
+                peer(),
+            )
+            .await
+            .unwrap();
+        assert!(pairing.away(&app.device).is_err(), "apps tunnel as engines");
+
+        pairing
+            .command(PairingCommand::Revoke {
+                device: browser.device,
+            })
+            .unwrap();
+        assert!(!pairing.away_admits(&key));
     }
 }

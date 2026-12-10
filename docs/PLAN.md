@@ -283,7 +283,7 @@ Tickets #233–#248 (milestone "Phase 6").
   relays by default, own relay settable. **No lookup service:** devices
   remember each other's addresses and home relay. Remote control over the
   internet goes through it (LAN direct first); browser clients and MPD stay
-  LAN-only until phase 7.
+  LAN-only until phase 7 (browsers reach it since #337).
 - **Synced:** playlists, play history, favourites + 5-star ratings (new).
   Not engine settings. Changes spread transitively, as a hand-rolled op log
   in SQLite (#239): plays a grow-only set, fields last-writer-wins, playlist
@@ -1410,6 +1410,31 @@ listen test by ear, and the guest page on a host's LAN: the internet page
 goes through the relay even then (browsers can't probe plain-HTTP LAN
 addresses from HTTPS), so such guests count against the cap; the host's own
 page (`http://<lan>/jam`) still avoids it.
+
+### Browser remote over the internet (#337, 2026-12-10)
+
+A paired browser controls its engine from away through the hosted page
+(#336). The LAN page can't hand it anything directly: the hosted page is
+another origin (no shared storage), HTTPS (no plain-HTTP LAN fetches) and
+the LAN page has no secure context (no WebCrypto ed25519). So Settings →
+Devices → Away from home asks `GET /away` (LAN only, with the browser's
+token) and builds a link to the hosted page with, in the fragment, the
+engine's key and home relay, the token, and an iroh secret the engine
+derives for that pairing (keyed BLAKE3 of the device id and pairing time,
+so asking again gives the same). Opened once in the same browser, the page
+saves the engine and drops the fragment. From then on it dials
+`motif/remote/1` as that key through the relay and speaks HTTP/WebSocket
+over the streams as the jam page does, with no stream secret.
+
+On the engine the pairing entry keeps that key (`away`): the handshake gate
+admits it for `Remote` only, so it never syncs or fetches files; the
+endpoint runs while any browser has one; tunnelled requests need the token
+paired with the dialling key, as for apps. Revoking the browser drops the
+key, so the handshake is refused and open connections close.
+
+shortcut: the link holds the relay the engine had when it was made; if the
+engine's home relay changes (public relays are picked by latency), make the
+link again. Not done here: a check from mobile data (the user's).
 
 ## Phase 1 plan: desktop player
 

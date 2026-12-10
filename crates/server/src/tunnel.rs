@@ -164,6 +164,21 @@ impl crate::Pairing {
         }
     }
 
+    /// This engine's home relay, once its endpoint runs and found one.
+    pub(crate) async fn home_relay(&self) -> Result<String, &'static str> {
+        let found = async {
+            loop {
+                if let Some(relay) = self.net().and_then(|net| net.addr().relay) {
+                    return crate::jam::reachable_relay(&relay);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        };
+        tokio::time::timeout(START_WAIT, found)
+            .await
+            .map_err(|_| "no relay: is the internet switch on in Settings?")
+    }
+
     /// This app left the jam it was a guest in: its endpoint may stop.
     pub fn jam_left(&self) {
         self.set_guesting(None);

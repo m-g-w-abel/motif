@@ -10,7 +10,8 @@
 //! swaps catalogs ([`net::Alpn::Catalog`], catalog.rs) when they meet and
 //! after each change here; unlinking drops that engine's catalog. It serves
 //! this engine's tracks to them ([`net::Alpn::Files`], files.rs), and their
-//! apps control it from away ([`net::Alpn::Remote`], tunnel.rs). It also
+//! apps, and paired browsers, control it from away ([`net::Alpn::Remote`],
+//! tunnel.rs). It also
 //! runs while a jam session is open, for guests ([`net::Alpn::Jam`], jam.rs).
 //! Connections for other purposes are refused until the features that use
 //! them exist.
@@ -74,6 +75,10 @@ pub(crate) async fn run(
             }
             // Jam guests playing along fetch the songs and covers (listen.rs).
             if matches!(alpn, Alpn::Files | Alpn::Art) && gate.jam_listening(key) {
+                return true;
+            }
+            // A paired browser controlling this engine from away (#337).
+            if alpn == Alpn::Remote && gate.away_admits(key) {
                 return true;
             }
             let linked = gate.is_linked(key);
@@ -370,7 +375,9 @@ fn forget_unlinked(pairing: &Pairing, links: &Arc<Mutex<Links>>, tasks: &mut Joi
     });
     shared.accepted.retain(|(alpn, conn)| {
         let key = net::key(conn);
-        if !pairing.is_linked(&key) {
+        if *alpn == Alpn::Remote && pairing.away_admits(&key) {
+            // A browser from away, still paired.
+        } else if !pairing.is_linked(&key) {
             net::unlinked(conn);
         } else if *alpn != Alpn::Remote && !pairing.syncs_here(&key) {
             net::sync_off(conn);

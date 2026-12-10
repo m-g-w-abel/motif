@@ -1,3 +1,5 @@
+import type { Away } from './protocol/Away';
+
 /**
  * The engines this device can control, one at a time. In the app, its own
  * engine keeps them (pairing is mutual) and this list mirrors it; a browser
@@ -11,6 +13,8 @@ export interface SavedEngine {
   addresses: string[];
   /** This device's token for that engine; `null` where it needs none (loopback). */
   token: string | null;
+  /** On the hosted page, a paired browser's way to its engine from away (#337), from its {@link awayLink}. */
+  away?: Away;
 }
 
 export interface EngineList {
@@ -87,11 +91,38 @@ export const toHandOver = (list: EngineList, controlled: SavedEngine[]): SavedEn
 /** Where a connection goes: this device's own engine, an address on the LAN, or the tunnel over iroh (through this app's engine). */
 export type Route = { kind: 'own' } | { kind: 'lan'; address: string } | { kind: 'tunnel' };
 
-/** Where to connect on the `attempt`th try: each LAN address in turn, then the tunnel where this app has an engine to `tunnel` through. */
+/** Where to connect on the `attempt`th try: each LAN address in turn, then the tunnel where this app has an engine to `tunnel` through, or the page its own iroh link ({@link SavedEngine.away}). */
 export function routeAt(engine: SavedEngine, attempt: number, tunnel: boolean): Route {
   const { addresses } = engine;
+  tunnel ||= !!engine.away;
   const routes = addresses.length + (tunnel ? 1 : 0);
   if (engine.id === LOCAL_ID || !routes) return { kind: 'own' };
   const at = attempt % routes;
   return at < addresses.length ? { kind: 'lan', address: addresses[at] } : { kind: 'tunnel' };
+}
+
+const AWAY = 'away';
+
+/**
+ * The link that takes a browser paired at home to the hosted `page` (#337), with what it needs to reach its
+ * engine from anywhere in the fragment, which the page's host never sees. Another origin can't read this
+ * page's storage, so the browser opens it once at home; the page keeps it and drops it from its address.
+ */
+export function awayLink(away: Away, token: string, name: string, page: string): string {
+  const packed = btoa(JSON.stringify({ away, token, name })).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return `${page.endsWith('/') ? page : `${page}/`}#${AWAY}=${packed}`;
+}
+
+/** The engine an {@link awayLink} carries; null for anything else. */
+export function parseAwayLink(href: string): SavedEngine | null {
+  try {
+    const packed = new URLSearchParams(new URL(href).hash.slice(1)).get(AWAY);
+    if (!packed) return null;
+    const { away, token, name } = JSON.parse(atob(packed.replaceAll('-', '+').replaceAll('_', '/')));
+    const fields = [away?.engine_key, away?.relay, away?.secret, token, name];
+    if (!fields.every((f) => typeof f === 'string')) return null;
+    return { id: away.engine_key, name, addresses: [], token, away: { engine_key: away.engine_key, relay: away.relay, secret: away.secret } };
+  } catch {
+    return null;
+  }
 }

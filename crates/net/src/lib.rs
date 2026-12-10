@@ -295,6 +295,11 @@ pub fn is_sync_off(conn: &Connection) -> bool {
     })
 }
 
+/// The key (hex) of the endpoint with `secret`.
+pub fn public_key(secret: &[u8; 32]) -> String {
+    SecretKey::from_bytes(secret).public().to_string()
+}
+
 /// The key (hex) of the engine at the other end.
 pub fn key(conn: &Connection) -> String {
     conn.remote_id().to_string()
