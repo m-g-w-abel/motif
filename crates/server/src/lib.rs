@@ -170,6 +170,7 @@ fn app(live: live::Live, config: Config) -> Router {
         .route("/art/{key}", get(art))
         .route("/images", get(images))
         .route("/pair", page(post(pair)))
+        .route("/away", get(away))
         .route("/jam", jam_route)
         .with_state(AppState {
             engine: live.engine().clone(),
@@ -285,6 +286,37 @@ async fn pair(
     match state.pairing.redeem(request, peer).await {
         Ok(paired) => Json(paired).into_response(),
         Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// A paired browser at home asks for what it needs to control this engine
+/// from away (#337); the endpoint runs for it from then on.
+async fn away(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(params): Query<TokenParam>,
+) -> Response {
+    if tunnel::tunnelled(peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(Who::Device(device)) =
+        authorise(&state, peer, None, &headers, params.token.as_deref())
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let secret = match state.pairing.away(&device) {
+        Ok(secret) => secret,
+        Err(why) => return (StatusCode::FORBIDDEN, why).into_response(),
+    };
+    match state.pairing.home_relay().await {
+        Ok(relay) => Json(protocol::Away {
+            engine_key: state.pairing.engine_key().to_owned(),
+            relay,
+            secret: pairing::hex(&secret),
+        })
+        .into_response(),
+        Err(why) => (StatusCode::SERVICE_UNAVAILABLE, why).into_response(),
     }
 }
 
@@ -1744,6 +1776,48 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
         response.lines().next().unwrap_or_default().to_owned()
+    }
+
+    /// A paired browser away from home (#337) asks on the LAN for its key,
+    /// then tunnels with it and its token; not with another key, and not
+    /// once revoked. Apps and guests get no key, and nobody over the tunnel.
+    #[tokio::test]
+    async fn a_browser_away_from_home_tunnels_with_its_own_key() {
+        let pairing = Pairing::in_memory();
+        let token = token(&pairing, protocol::Preset::Full).await;
+        let device = pairing.authenticate(&token).unwrap();
+        let lan = lan_server(pairing.clone()).await;
+        let open = tunnel_server(pairing.clone());
+        assert_eq!(http_status(lan, "/away").await, 401);
+        let away = format!("/away?token={token}");
+        assert_eq!(
+            tunnel_status(open(pairing.engine_key()), "GET", &away).await,
+            "HTTP/1.1 403 Forbidden",
+            "asked at home only"
+        );
+        let app = token_for(
+            &pairing,
+            protocol::Preset::Full,
+            Some(&net::public_key(&[9; 32])),
+        )
+        .await;
+        assert_eq!(http_status(lan, &format!("/away?token={app}")).await, 403);
+
+        let key = net::public_key(&pairing.away(&device).unwrap());
+        let ws = |from: &str, path: String| {
+            tokio_tungstenite::client_async(format!("ws://motif{path}"), open(from))
+        };
+        let with_token = format!("/ws?token={token}");
+        assert!(
+            ws(&net::public_key(&[7; 32]), with_token.clone())
+                .await
+                .is_err()
+        );
+        assert!(ws(&key, with_token.clone()).await.is_ok());
+        pairing
+            .command(protocol::PairingCommand::Revoke { device })
+            .unwrap();
+        assert!(ws(&key, with_token).await.is_err());
     }
 
     /// The same token and scope checks as on the LAN, and the token must be

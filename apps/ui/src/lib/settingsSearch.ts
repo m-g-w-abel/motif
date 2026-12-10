@@ -36,6 +36,7 @@ const SETTINGS: { group: SettingsGroup; label: string }[] = [
   { group: 'integrations', label: 'Libre.fm' },
   { group: 'integrations', label: 'Discord status' },
   { group: 'devices', label: 'Engine in control' },
+  { group: 'devices', label: 'Away from home' },
   { group: 'devices', label: 'Other engines' },
   { group: 'devices', label: 'Remote playback controls' },
   { group: 'devices', label: 'Other devices' },

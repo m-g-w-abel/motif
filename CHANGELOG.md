@@ -23,6 +23,10 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   songs and play along in their browser too. Up to 5 can play along through
   the public relay (at a lower quality); set your own relay for more. Settings
   → Devices → Jam page can point links at your own copy of the page.
+- **Your browser, away from home**: a browser paired at home can control
+  your Motif from anywhere. Make its link under Settings → Devices → Away
+  from home, open it once, and bookmark the page it opens. Removing the
+  browser from your devices cuts it off.
 
 ## Phase 6: Sync
 

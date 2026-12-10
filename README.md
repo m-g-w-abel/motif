@@ -183,6 +183,12 @@ control isn't an add-on: it's the normal code path.
   listeners get Opus 128 and past 5 of them the next is refused, with a
   hint to set an own relay, which takes 32. The page checks the host's
   protocol version and says which side is too old.
+- **Browser remote over the internet**: a browser paired on the LAN gets a
+  link (Settings → Devices → Away from home) to the same static page, with
+  an iroh identity the engine derives for that pairing. The page dials the
+  engine's remote-control protocol through its relay as that key, which the
+  handshake admits only for remote control (no sync), and sends its token as
+  on the LAN. Revoking the browser refuses the key.
 - An **MPD server**, so existing MPD clients can drive Motif.
 - Scrobbling to Last.fm, ListenBrainz and Libre.fm, with an offline queue.
 - Discord Rich Presence, plus OS media controls (MPRIS, SMTC, macOS Now

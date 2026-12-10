@@ -29,12 +29,12 @@
   import { canDecorate } from '../../windowChrome';
   import { canDiscover } from '../../discover';
   import { canShowRemoteMedia } from '../../remoteMedia';
-  import { engines } from '../../engine.svelte';
+  import { engines, withToken } from '../../engine.svelte';
   import { JAM_PAGE } from '../../jam';
   import { canListenAlong, listenAlong } from '../../listenAlong.svelte';
   import { GROUP_INFO, phoneGroups, searchSettings } from '../../settingsSearch';
   import { SETTINGS_GROUPS } from '../../settingsView.svelte';
-  import { LOCAL_ID, switchTo } from '../../engines';
+  import { awayLink, LOCAL_ID, switchTo } from '../../engines';
   import { deviceRows, REACH_LABELS } from '../../devices';
   import WindowButtons from './WindowButtons.svelte';
 
@@ -202,6 +202,22 @@
   let listenBrainzToken = $state('');
   let mpdPassword = $state('');
   let relayUrl = $state('');
+
+  /** A browser paired at home may get a link to control its engine from away (#337); the hosted page and the app have their own ways. */
+  const canGoAway = $derived(!('__TAURI_INTERNALS__' in window) && !!engines.current.token && !engines.current.away && !engines.guest);
+  let awayHref = $state('');
+  let awayError = $state('');
+  async function makeAwayLink() {
+    awayError = '';
+    try {
+      const response = await fetch(withToken(`${engine.httpBase}/away`));
+      if (!response.ok) throw new Error((await response.text()) || response.statusText);
+      const token = engines.current.token!;
+      awayHref = awayLink(await response.json(), token, engine.pairing?.name ?? 'Motif', settings.current.jamPage || JAM_PAGE);
+    } catch (e) {
+      awayError = `Can't make the link: ${e instanceof Error ? e.message : e}`;
+    }
+  }
   /** Every other device, not the engine in control (it heads the list). */
   const rows = $derived(
     deviceRows(
@@ -389,6 +405,17 @@
             <p class="status">No other devices yet.</p>
           {/each}
           <p class="status">Controls one engine at a time. Music playing on this device keeps playing while you control another.</p>
+        </div>
+      {/if}
+      {#if group === 'devices' && canGoAway}
+        <div class="row">
+          <span class="label">Away from home</span>
+          <p class="status">Control this engine from this browser anywhere, through the relay: open the link once here, then bookmark the page it opens. Whoever has the link can control the engine as this browser; removing this browser above stops it.</p>
+          <div class="actions">
+            {#if awayHref}<a class="button primary" href={awayHref} target="_blank" rel="noopener">Open the away page</a>
+            {:else}<button class="button" onclick={makeAwayLink}>Make the link</button>{/if}
+          </div>
+          {#if awayError}<p class="status">{awayError}</p>{/if}
         </div>
       {/if}
       {#if group === 'devices' && canDiscover()}

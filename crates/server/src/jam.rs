@@ -656,7 +656,7 @@ pub(crate) fn ended(conn: &Connection) {
 
 /// `url` without the trailing dot of its host name, which iroh's default
 /// relays have and WebKit can't reach (#328).
-fn reachable_relay(url: &str) -> String {
+pub(crate) fn reachable_relay(url: &str) -> String {
     match url.strip_suffix("./") {
         Some(rest) => format!("{rest}/"),
         None => url.trim_end_matches('.').to_owned(),

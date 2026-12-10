@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addEngine, currentEngine, loadEngines, LOCAL_ID, removeEngine, routeAt, setName, setToken, switchTo, toHandOver, withControlled, type SavedEngine } from './engines';
+import { addEngine, awayLink, currentEngine, loadEngines, LOCAL_ID, parseAwayLink, removeEngine, routeAt, setName, setToken, switchTo, toHandOver, withControlled, type SavedEngine } from './engines';
 
 const desk: SavedEngine = { id: 'abc', name: 'Desk', addresses: ['192.168.1.5:7700', '[fe80::1]:7700'], token: 'desk-token' };
 
@@ -138,5 +138,28 @@ describe('engines kept by this app\'s engine', () => {
     const dev = { ...desk, id: '127.0.0.1:7711' };
     const list = addEngine(addEngine(loadEngines(null, null), dev), { ...desk, id: key });
     expect(toHandOver(list, []).map((e) => e.id)).toEqual([key]);
+  });
+});
+
+describe('away links (#337)', () => {
+  const away = { engine_key: 'ab'.repeat(32), relay: 'https://euc1-1.relay.n0.iroh.link/', secret: 'cd'.repeat(32) };
+
+  it('carry the engine, the token and the identity in the fragment, to the hosted page', () => {
+    const link = awayLink(away, 'tok', 'Den', 'https://example.org/motif/');
+    expect(link.startsWith('https://example.org/motif/#away=')).toBe(true);
+    expect(parseAwayLink(link)).toEqual({ id: away.engine_key, name: 'Den', addresses: [], token: 'tok', away });
+    expect(awayLink(away, 'tok', 'Den', 'https://example.org/motif').startsWith('https://example.org/motif/#away=')).toBe(true);
+  });
+
+  it('read nothing from other links', () => {
+    expect(parseAwayLink('https://example.org/motif/')).toBeNull();
+    expect(parseAwayLink('https://example.org/motif/#away=bm9wZQ')).toBeNull();
+    expect(parseAwayLink('https://example.org/jam#t=AQ')).toBeNull();
+  });
+
+  it('save an engine that goes through the tunnel, the only way from the hosted page', () => {
+    const engine = parseAwayLink(awayLink(away, 'tok', 'Den', 'https://example.org/'))!;
+    expect(routeAt(engine, 0, false)).toEqual({ kind: 'tunnel' });
+    expect(currentEngine(loadEngines(JSON.stringify({ engines: [engine], current: engine.id }), null))).toEqual(engine);
   });
 });

@@ -1925,6 +1925,19 @@ pub struct Paired {
     pub engine_name: String,
 }
 
+/// What a paired browser needs to control its engine from away (#337), as
+/// `GET /away` answers it on the LAN: the hosted page dials `engine_key`
+/// through `relay` with `secret` as its iroh identity, then sends its token.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Away {
+    pub engine_key: String,
+    /// Its home relay, without the trailing dot WebKit can't reach.
+    pub relay: String,
+    /// The browser's iroh secret key (hex), derived by the engine.
+    pub secret: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
