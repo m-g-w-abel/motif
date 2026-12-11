@@ -150,7 +150,8 @@ control isn't an add-on: it's the normal code path.
   first view (one more ALPN) and cached like local ones.
 - **Jam as a guest**: open a host's jam link (or scan its QR on a phone), pick a
   name, and the app shows the host's now playing, its queue with who added
-  what, and its library to search and browse read-only, with Add. Joining
+  what, and its library to search and browse read-only, with Add. Songs held on a
+  host's other device that it can't reach now show dimmed and can't be added. Joining
   pairs and links nothing: on the LAN it posts the ticket's secret for a
   session token, away from home the app's engine dials the host over iroh
   and proves the secret on every stream. Approvals, vote to skip, kicks and
@@ -243,8 +244,7 @@ Some of the measured results (details in [docs/PLAN.md](docs/PLAN.md)):
 
 ## Roadmap
 
-Next: shared jam sessions and synchronised listen-along, more sources (internet radio, Subsonic/Jellyfin),
-and audiophile output (bit-perfect/exclusive, EQ, crossfade). The full plan is
+Next: more sources (internet radio, self-hosted music servers), and audiophile output (bit-perfect/exclusive, EQ, crossfade). The full plan is
 in [docs/PLAN.md](docs/PLAN.md).
 
 ## Repository layout
