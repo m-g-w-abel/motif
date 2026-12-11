@@ -303,6 +303,8 @@ Tickets #233–#248 (milestone "Phase 6").
 
 ## Phase 7 decisions (2026-12-01)
 
+*Done 2026-12-11: every ticket in the milestone is closed.*
+
 Milestone "Phase 7"; a spike comes first and blocks the rest.
 - **Scope:** jam (shared queue), listen-along, browser guests (LAN and
   internet), and browser remote control of your own engine over the internet.
