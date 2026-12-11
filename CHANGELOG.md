@@ -27,6 +27,9 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   your Motif from anywhere. Make its link under Settings → Devices → Away
   from home, open it once, and bookmark the page it opens. Removing the
   browser from your devices cuts it off.
+- **Host a jam from your phone**: start a jam from the phone menu and share
+  its link or QR code. Friends join from the app or a browser, anywhere, and
+  add songs while your phone plays; Play here too needs a computer as host.
 
 ## Phase 6: Sync
 

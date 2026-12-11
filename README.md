@@ -183,6 +183,10 @@ control isn't an add-on: it's the normal code path.
   listeners get Opus 128 and past 5 of them the next is refused, with a
   hint to set an own relay, which takes 32. The page checks the host's
   protocol version and says which side is too old.
+- **A phone hosts a jam**: the Android app starts one from its menu and hosts
+  the queue only, not listen-along. It opens no LAN listener: app guests reach
+  it over iroh and browsers through the hosted page, so its link always points
+  there.
 - **Browser remote over the internet**: a browser paired on the LAN gets a
   link (Settings → Devices → Away from home) to the same static page, with
   an iroh identity the engine derives for that pairing. The page dials the

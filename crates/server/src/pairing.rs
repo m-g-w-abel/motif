@@ -847,8 +847,9 @@ impl Pairing {
             .filter(|&at| at > engine::wall_clock_ms());
         let wanted = inner.saved.lan
             && (expires.is_some() || !inner.pending.is_empty() || !inner.saved.devices.is_empty())
-            // A jam opens it for the session, whatever the switch says.
-            || inner.jam.is_some();
+            // A jam opens it for the session, whatever the switch says; not
+            // on a phone, whose guests come through iroh and the hosted page.
+            || (inner.jam.is_some() && !cfg!(target_os = "android"));
         (wanted, expires)
     }
 
