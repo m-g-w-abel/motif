@@ -28,6 +28,7 @@ protocol.workspace = true
 reqwest = { version = "=0.13.5", default-features = false, features = ["json"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
+serde_json.workspace = true
 server.workspace = true
 tauri = { workspace = true, features = [] }
 tauri-plugin-dialog = "=2.8.2"
@@ -39,7 +40,6 @@ tracing-subscriber.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 # Only its store interface, which `secrets` fills with the Android Keystore.
 keyring = { version = "=3.6.3", default-features = false }
-serde_json.workspace = true
 tauri-plugin-barcode-scanner = "=2.5.3"
 android-jni.workspace = true
 

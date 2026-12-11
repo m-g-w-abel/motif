@@ -309,8 +309,8 @@ Milestone "Phase 7"; a spike comes first and blocks the rest.
   Jam search covers the host's combined library; streaming sources wait for
   phase 8.
 - **Hosts:** desktop and headless host jam and listen-along; the phone hosts
-  jam only (no listen-along hosting, no LAN listener: its guests come through
-  iroh, browsers through the hosted page).
+  jam only (no listen-along hosting; its guests come through iroh, browsers
+  through the hosted page, and on a trusted Wi-Fi over the LAN too, #354).
 - **One session:** every guest is in the jam; "Play here too" makes a guest
   listen along. Lasts until the host ends it or quits; the ticket dies with
   it. At most 32 guests.
@@ -1461,6 +1461,35 @@ frozen by Android, and guests can't reach it until it is opened again
 Found while testing: #351 (guests can't tell which songs can play), #352
 (connection errors on slow loads over the relay; the guest page redials
 an ended jam).
+
+### Phone jams on trusted Wi-Fi (#354, 2026-12-11)
+
+A phone opens the LAN listener at all (jam, the Other devices switch, a
+pairing code) only on a trusted Wi-Fi, and lists and accepts only that
+Wi-Fi interface's addresses, so mobile data never reaches a ticket (the
+first build gated only jams; the phone test found tickets carrying its
+mobile-data address, since Other devices was on with paired devices). On a
+trusted Wi-Fi, browsers there reach a jam at full speed through "Open the
+host's page" instead of the relay. Networks are told apart by SSID, which Android gives only with
+precise Location (asked at the first trust prompt) and Location on; without
+a name, or on mobile data, the LAN stays shut. The trust list lives in the
+shell (`apps/desktop/src/wifi.rs`, `trusted-wifi.json`), not the engine: the
+native network callback (`Metered` in `MediaPlugin.kt`, the same one that
+reports metered networks) reports the network with the window paused, and
+the shell sets one unsaved value, `Pairing::set_lan_network` (`Any` on a
+computer, `Trusted { interface }` or `Untrusted` on a phone), which gates
+all of `lan_wanted` and replaced #338's `cfg!(target_os = "android")`. Leaving the network
+closes the listener (and LAN connections) at once; a LAN browser guest's
+reconnect notice links to the hosted page built from its ticket. The phone
+test then found connections outliving a closed LAN (forgetting the network
+while on it): closing the listener closes no accepted connection, and
+`set_lan(None)` closed only `inner.connections`, which holds devices, not
+jam guests' sockets nor HTTP keep-alive. Now a `/ws` session from a LAN peer
+ends itself when `lan.open` goes false (a guest hears close code 4003: a
+browser is offered the jam link, an app rejoins over iroh), and a layer
+answers 503 with `Connection: close` to any LAN request while it is closed.
+MPD stays on loopback off a trusted network too. Android 9
+and older report no Wi-Fi names to the callback, so they stay off the LAN.
 
 ## Phase 1 plan: desktop player
 

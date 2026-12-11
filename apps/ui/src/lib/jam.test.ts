@@ -82,6 +82,11 @@ describe('gone', () => {
     expect(gone(4002)).toBe('ended');
     expect(gone(1006)).toBeNull();
   });
+
+  it('sends a browser on the host\'s LAN page to the jam link when the LAN closes, and lets the app rejoin', () => {
+    expect(gone(4003)).toBe('lan_closed');
+    expect(gone(4003, true)).toBeNull();
+  });
 });
 
 describe('votesNeeded', () => {

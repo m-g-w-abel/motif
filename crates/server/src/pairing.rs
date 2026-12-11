@@ -59,6 +59,17 @@ struct Shared {
     store: crate::files::Store,
 }
 
+/// Where the engine may listen on the LAN (#354).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LanNetwork {
+    /// Any network: a computer, whose owner chose with the LAN switch.
+    Any,
+    /// Only on this interface: a phone on a Wi-Fi its user trusts.
+    Trusted { interface: String },
+    /// Nowhere: a phone on mobile data or an untrusted Wi-Fi.
+    Untrusted,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Saved {
     /// The engine's name, once renamed; else [`Inner::default_name`].
@@ -181,6 +192,8 @@ struct Inner {
     net: Option<net::Net>,
     /// [`NetState::metered`].
     metered: bool,
+    /// Which network the LAN may open on ([`Pairing::set_lan_network`]); not saved.
+    network: LanNetwork,
     /// Linked engines that said on meeting that they don't sync with this
     /// one ([`Pairing::syncs_with`]); till then they are taken to.
     sync_off_there: HashSet<String>,
@@ -262,6 +275,12 @@ impl Pairing {
                 iroh_port: None,
                 net: None,
                 metered: false,
+                // A phone stays off the LAN until its shell finds a trusted Wi-Fi.
+                network: if cfg!(target_os = "android") {
+                    LanNetwork::Untrusted
+                } else {
+                    LanNetwork::Any
+                },
                 sync_off_there: HashSet::new(),
                 jam: None,
                 guesting: None,
@@ -794,6 +813,22 @@ impl Pairing {
         }
     }
 
+    /// Says which network the LAN may open on (a phone's trusted Wi-Fi,
+    /// #354): access control, like the LAN switch, but set by the shell for
+    /// the network it is on now, so not saved. Safe to repeat.
+    pub fn set_lan_network(&self, network: LanNetwork) {
+        let mut inner = self.lock();
+        if inner.network != network {
+            inner.network = network;
+            // The LAN listener follows the state (lan.rs).
+            self.publish(&inner);
+        }
+    }
+
+    pub(crate) fn lan_network(&self) -> LanNetwork {
+        self.lock().network.clone()
+    }
+
     pub(crate) fn store(&self) -> crate::files::Store {
         self.0.store.clone()
     }
@@ -845,11 +880,13 @@ impl Pairing {
             .as_ref()
             .map(|c| c.expires_at_ms)
             .filter(|&at| at > engine::wall_clock_ms());
-        let wanted = inner.saved.lan
-            && (expires.is_some() || !inner.pending.is_empty() || !inner.saved.devices.is_empty())
-            // A jam opens it for the session, whatever the switch says; not
-            // on a phone, whose guests come through iroh and the hosted page.
-            || (inner.jam.is_some() && !cfg!(target_os = "android"));
+        let wanted = inner.network != LanNetwork::Untrusted
+            && (inner.saved.lan
+                && (expires.is_some()
+                    || !inner.pending.is_empty()
+                    || !inner.saved.devices.is_empty())
+                // A jam opens it for the session, whatever the switch says.
+                || inner.jam.is_some());
         (wanted, expires)
     }
 
@@ -871,7 +908,8 @@ impl Pairing {
     pub(crate) fn mpd_wanted(&self) -> Option<(SocketAddr, Option<String>)> {
         let inner = self.lock();
         let mpd = &inner.saved.mpd;
-        let ip: std::net::IpAddr = if inner.saved.lan {
+        // shortcut: on a trusted Wi-Fi MPD still listens on every interface (mobile data too); bind the Wi-Fi's address if phones run MPD.
+        let ip: std::net::IpAddr = if inner.saved.lan && inner.network != LanNetwork::Untrusted {
             std::net::Ipv4Addr::UNSPECIFIED.into()
         } else {
             std::net::Ipv4Addr::LOCALHOST.into()
@@ -1862,6 +1900,39 @@ mod tests {
         let saved = std::fs::read_to_string(dir.join("pairing.json")).unwrap();
         assert!(!saved.contains(&paired.token), "only the hash is kept");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// On a phone the trusted Wi-Fi gates every LAN opening, not only jams (#354).
+    #[test]
+    fn an_untrusted_network_keeps_the_lan_shut_whatever_the_switch_says() {
+        let pairing = Pairing::in_memory();
+        pairing.set_lan_network(LanNetwork::Untrusted);
+        pairing.allow_lan(true);
+        pairing.start();
+        assert!(
+            !pairing.lan_wanted().0,
+            "a pairing code on an untrusted network"
+        );
+        pairing.set_lan_network(LanNetwork::Trusted {
+            interface: "wlan0".into(),
+        });
+        assert!(pairing.lan_wanted().0);
+        pairing.set_lan_network(LanNetwork::Any);
+        assert!(pairing.lan_wanted().0, "a computer: any network");
+    }
+
+    #[test]
+    fn mpd_stays_on_loopback_off_a_trusted_network() {
+        let pairing = Pairing::in_memory();
+        pairing.allow_lan(true);
+        pairing.enable_mpd(true);
+        pairing.set_lan_network(LanNetwork::Untrusted);
+        let ip = |p: &Pairing| p.mpd_wanted().unwrap().0.ip();
+        assert!(ip(&pairing).is_loopback());
+        pairing.set_lan_network(LanNetwork::Trusted {
+            interface: "wlan0".into(),
+        });
+        assert!(ip(&pairing).is_unspecified());
     }
 
     #[test]

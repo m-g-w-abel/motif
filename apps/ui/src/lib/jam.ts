@@ -99,8 +99,15 @@ export function versionProblem(engine: number, ours: number, host: string): stri
     : `This page is older than ${host}'s Motif (protocol v${ours}, it speaks v${engine}): reload it, or update the app.`;
 }
 
-/** Why the host closed a guest's connection: its close code (`GUEST_GONE` in crates/server), or null if it didn't say. */
-export function gone(code: number): 'kicked' | 'ended' | null {
+/** Why the host let a guest go: its close code (`GUEST_KICKED` and the rest in crates/server), or null if it didn't say. */
+export type Gone = 'kicked' | 'ended' | 'lan_closed';
+
+/**
+ * Why the host closed a guest's connection, or null to rejoin. `lan_closed`: the host closed its LAN (a phone off its
+ * trusted Wi-Fi, #354); the `app` rejoins over iroh, a browser on the host's page needs the jam link.
+ */
+export function gone(code: number, app = false): Gone | null {
+  if (code === 4003) return app ? null : 'lan_closed';
   return code === 4001 ? 'kicked' : code === 4002 ? 'ended' : null;
 }
 

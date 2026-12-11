@@ -691,6 +691,7 @@ pub(crate) async fn accept(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LanNetwork;
     use Member::{Guest as G, Host as H};
     use protocol::{JamState, PairingCommand};
 
@@ -1086,6 +1087,24 @@ mod tests {
         let notified = close.notified();
         tokio::pin!(notified);
         assert!(notified.enable(), "the connection wasn't told to close");
+    }
+
+    /// A phone opens the LAN for a jam only on a trusted Wi-Fi (#354), told by its shell; leaving it closes it.
+    #[test]
+    fn a_jam_opens_the_lan_only_on_a_trusted_network() {
+        let pairing = Pairing::in_memory();
+        pairing.set_lan_network(LanNetwork::Untrusted);
+        pairing.command(PairingCommand::StartJam).unwrap();
+        assert!(!pairing.lan_wanted().0, "an untrusted network");
+        pairing.set_lan_network(LanNetwork::Trusted {
+            interface: "wlan0".into(),
+        });
+        assert!(pairing.lan_wanted().0, "a trusted one");
+        let mut states = pairing.subscribe();
+        states.mark_unchanged();
+        pairing.set_lan_network(LanNetwork::Untrusted);
+        assert!(!pairing.lan_wanted().0, "left it");
+        assert!(states.has_changed().unwrap(), "the listener hears of it");
     }
 
     /// The LAN is open for the session only: the saved switch stays.

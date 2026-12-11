@@ -37,6 +37,25 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+/// What `MediaPlugin.wifiName` answers.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiName {
+    pub ssid: Option<String>,
+    pub allowed: bool,
+    pub location_on: bool,
+}
+
+/// The Wi-Fi's name, asking for precise Location first if it isn't allowed.
+pub async fn wifi_name<R: Runtime>(kotlin: &Kotlin<R>) -> Result<WifiName, String> {
+    let kotlin = kotlin.0.clone();
+    // Plugin calls block until Kotlin answers (here, until the permission dialog closes).
+    tauri::async_runtime::spawn_blocking(move || kotlin.run_mobile_plugin("wifiName", ()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 /// Names the engine after the phone's model until it is renamed.
 pub fn name_engine<R: Runtime>(kotlin: &Kotlin<R>, pairing: server::Pairing) {
     let kotlin = kotlin.0.clone();
@@ -53,21 +72,31 @@ pub fn name_engine<R: Runtime>(kotlin: &Kotlin<R>, pairing: server::Pairing) {
 }
 
 /// Mirrors `engine` in the media session and sends its buttons to `engine`.
-/// Tells `pairing` whether the network is metered.
+/// Tells `pairing` whether the network is metered, and where the LAN may
+/// open (only on a trusted Wi-Fi, [`crate::wifi`]).
 pub fn start<R: Runtime>(
     kotlin: &Kotlin<R>,
     app: tauri::AppHandle<R>,
     engine: Engine,
     library: Option<Library>,
     pairing: server::Pairing,
+    wifi: std::sync::Arc<crate::wifi::Wifi>,
 ) {
     let kotlin = kotlin.0.clone();
     let net = pairing.clone();
     let metered = Channel::<serde_json::Value>::new(move |body| {
         if let InvokeResponseBody::Json(json) = body {
-            match serde_json::from_str::<serde_json::Value>(&json).map(|v| v["metered"].as_bool()) {
-                Ok(Some(metered)) => net.set_metered(metered),
-                _ => tracing::warn!(json, "unknown network change"),
+            match serde_json::from_str::<serde_json::Value>(&json) {
+                Ok(v) => {
+                    if let Some(metered) = v["metered"].as_bool() {
+                        net.set_metered(metered);
+                    }
+                    if let Some(on) = v["wifi"].as_bool() {
+                        let text = |key: &str| v[key].as_str().map(str::to_owned);
+                        net.set_lan_network(wifi.seen(on, text("ssid"), text("interface")));
+                    }
+                }
+                Err(err) => tracing::warn!(%err, json, "unknown network change"),
             }
         }
         Ok(())

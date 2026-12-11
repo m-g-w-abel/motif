@@ -28,6 +28,9 @@ pub(crate) struct LanListener {
     advert: Option<Advert>,
     /// Taken from an old listener's backlog as it closed; handed out first.
     drained: Vec<(TcpStream, SocketAddr)>,
+    /// The only local addresses connections may come in on besides loopback;
+    /// `None`: any.
+    only: Option<Vec<IpAddr>>,
 }
 
 impl LanListener {
@@ -44,6 +47,7 @@ impl LanListener {
             pairing,
             advert: None,
             drained: Vec::new(),
+            only: None,
         };
         me.update().await;
         Ok(me)
@@ -89,7 +93,13 @@ impl LanListener {
             }
         }
         let open = self.listener.is_some() && self.bound.ip().is_unspecified();
-        let addresses = open.then(|| lan_addresses(self.local.port()));
+        let only = match self.pairing.lan_network() {
+            crate::LanNetwork::Trusted { interface } => Some(interface),
+            _ => None,
+        };
+        let addresses = open.then(|| lan_addresses(self.local.port(), only.as_deref()));
+        // On a trusted Wi-Fi, connections that came in another way (mobile data) are refused.
+        self.only = only.map(|_| addresses.iter().flatten().map(SocketAddr::ip).collect());
         let iroh = self.pairing.iroh_port();
         let name = self.pairing.engine_name();
         let changed = |a: &Advert| a.iroh != iroh || a.shown != name;
@@ -131,6 +141,16 @@ fn drain(listener: TcpListener) -> Vec<(TcpStream, SocketAddr)> {
         .collect()
 }
 
+impl LanListener {
+    fn admits(&self, stream: &TcpStream) -> bool {
+        let Some(only) = &self.only else { return true };
+        stream.local_addr().is_ok_and(|local| {
+            let ip = local.ip().to_canonical();
+            ip.is_loopback() || only.contains(&ip)
+        })
+    }
+}
+
 fn addresses_text(addresses: Option<&[SocketAddr]>) -> Vec<String> {
     addresses
         .unwrap_or_default()
@@ -154,7 +174,8 @@ impl axum::serve::Listener for LanListener {
             tokio::select! {
                 Some(accepted) = async { Some(listener.as_ref()?.accept().await) } => {
                     match accepted {
-                        Ok(accepted) => return accepted,
+                        Ok(accepted) if self.admits(&accepted.0) => return accepted,
+                        Ok(_) => tracing::debug!("refused a connection off the trusted network"),
                         Err(err) => {
                             // As axum's own listener does: connection errors are
                             // the peer's, others (out of files) need a moment.
@@ -235,8 +256,9 @@ impl Drop for Advert {
 
 /// This machine's IPv4 LAN addresses with `port`, the likeliest first.
 // shortcut: IPv4 only, so an IPv6-only LAN gets no address (mDNS still works); add IPv6 if someone has one.
-fn lan_addresses(port: u16) -> Vec<SocketAddr> {
-    let mut found: Vec<(String, Ipv4Addr)> = if_addrs::get_if_addrs()
+/// Only those on interface `only`, if given.
+fn lan_addresses(port: u16, only: Option<&str>) -> Vec<SocketAddr> {
+    let found: Vec<(String, Ipv4Addr)> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
         .filter_map(|i| match i.ip() {
@@ -245,12 +267,18 @@ fn lan_addresses(port: u16) -> Vec<SocketAddr> {
         })
         .filter(|(_, ip)| !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified())
         .collect();
+    pick(found, only)
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip.into(), port))
+        .collect()
+}
+
+/// `found`'s addresses on interface `only` (all if `None`), the likeliest first.
+fn pick(mut found: Vec<(String, Ipv4Addr)>, only: Option<&str>) -> Vec<Ipv4Addr> {
+    found.retain(|(name, _)| only.is_none_or(|only| name == only));
     found.sort_by_key(|(name, ip)| likeliness(name, *ip));
     found.dedup_by_key(|(_, ip)| *ip);
-    found
-        .into_iter()
-        .map(|(_, ip)| SocketAddr::new(ip.into(), port))
-        .collect()
+    found.into_iter().map(|(_, ip)| ip).collect()
 }
 
 /// Sort key, smallest likeliest: real interfaces before virtual ones
@@ -289,6 +317,51 @@ fn likeliness(name: &str, ip: Ipv4Addr) -> (bool, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Forgetting the phone's current Wi-Fi mid-jam (#354): the listener goes back to loopback and the
+    /// jam's ticket loses its LAN addresses.
+    #[tokio::test]
+    async fn an_untrusted_network_shuts_the_listener_and_empties_the_ticket() {
+        use axum::serve::Listener;
+        let pairing = Pairing::in_memory();
+        pairing.set_lan_network(crate::LanNetwork::Any);
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let mut listener = LanListener::bind("127.0.0.1:0".parse().unwrap(), pairing.clone())
+            .await
+            .unwrap();
+        assert!(pairing.subscribe().borrow().lan.open, "a jam opens it");
+        // The listener follows the state while accepting, as under axum.
+        let accepting = tokio::spawn(async move {
+            loop {
+                listener.accept().await;
+            }
+        });
+        pairing.set_lan_network(crate::LanNetwork::Untrusted);
+        let mut states = pairing.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), states.wait_for(|s| !s.lan.open))
+            .await
+            .expect("the LAN stayed open")
+            .unwrap();
+        assert!(!pairing.lan_wanted().0);
+        let session = pairing.subscribe().borrow().jam.session.clone().unwrap();
+        assert!(session.ticket.lan.is_empty(), "{:?}", session.ticket.lan);
+        accepting.abort();
+    }
+
+    /// A phone on its trusted Wi-Fi lists only that, not its mobile data (#354).
+    #[test]
+    fn only_the_trusted_interface_is_listed() {
+        let found = || {
+            vec![
+                ("rmnet_data1".to_string(), Ipv4Addr::new(10, 91, 33, 41)),
+                ("wlan0".to_string(), Ipv4Addr::new(192, 168, 1, 117)),
+            ]
+        };
+        let wifi = Ipv4Addr::new(192, 168, 1, 117);
+        assert_eq!(pick(found(), Some("wlan0")), [wifi]);
+        assert_eq!(pick(found(), None).len(), 2, "a computer lists all");
+        assert_eq!(pick(found(), None)[0], wifi, "likeliest first");
+    }
 
     #[test]
     fn home_networks_come_before_containers_and_vpns() {
