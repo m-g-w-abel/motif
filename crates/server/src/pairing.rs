@@ -181,6 +181,8 @@ struct Inner {
     net: Option<net::Net>,
     /// [`NetState::metered`].
     metered: bool,
+    /// Whether a jam may open the LAN here ([`Pairing::set_jam_lan`]); not saved.
+    jam_lan: bool,
     /// Linked engines that said on meeting that they don't sync with this
     /// one ([`Pairing::syncs_with`]); till then they are taken to.
     sync_off_there: HashSet<String>,
@@ -262,6 +264,8 @@ impl Pairing {
                 iroh_port: None,
                 net: None,
                 metered: false,
+                // A phone's guests come through iroh and the hosted page until its shell finds a trusted Wi-Fi.
+                jam_lan: !cfg!(target_os = "android"),
                 sync_off_there: HashSet::new(),
                 jam: None,
                 guesting: None,
@@ -794,6 +798,18 @@ impl Pairing {
         }
     }
 
+    /// Lets a jam open the LAN, or closes it to jams (a phone off its trusted
+    /// Wi-Fi, #354): access control, like the LAN switch, but set by the
+    /// shell for the network it is on now, so not saved. Safe to repeat.
+    pub fn set_jam_lan(&self, allowed: bool) {
+        let mut inner = self.lock();
+        if inner.jam_lan != allowed {
+            inner.jam_lan = allowed;
+            // The LAN listener follows the state (lan.rs).
+            self.publish(&inner);
+        }
+    }
+
     pub(crate) fn store(&self) -> crate::files::Store {
         self.0.store.clone()
     }
@@ -847,9 +863,8 @@ impl Pairing {
             .filter(|&at| at > engine::wall_clock_ms());
         let wanted = inner.saved.lan
             && (expires.is_some() || !inner.pending.is_empty() || !inner.saved.devices.is_empty())
-            // A jam opens it for the session, whatever the switch says; not
-            // on a phone, whose guests come through iroh and the hosted page.
-            || (inner.jam.is_some() && !cfg!(target_os = "android"));
+            // A jam opens it for the session, whatever the switch says, where the shell allows.
+            || (inner.jam.is_some() && inner.jam_lan);
         (wanted, expires)
     }
 

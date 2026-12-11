@@ -1,12 +1,15 @@
 package io.github.mgwabel.motif
 
+import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.BitmapFactory
+import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -14,14 +17,19 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
@@ -39,7 +47,9 @@ class VolumeArgs {
 }
 
 /** The Rust side is `apps/desktop/src/media.rs`; updates are `integrations::media_controls::Update`. */
-@TauriPlugin
+@TauriPlugin(
+  permissions = [Permission(strings = [Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION], alias = "location")],
+)
 class MediaPlugin(private val activity: Activity) : Plugin(activity) {
   private val main = Handler(Looper.getMainLooper())
 
@@ -94,11 +104,33 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
-  /** Where whether the network is metered goes, as `{ metered }` (now, then on each change). */
+  /** Where the network goes, as `{ metered, wifi, ssid }` (now, then on each change). */
   @Command
   fun listenNetwork(invoke: Invoke) {
     Metered.listen(activity.applicationContext, invoke.parseArgs(ListenArgs::class.java).channel)
     invoke.resolve()
+  }
+
+  /**
+   * The Wi-Fi's name for trusting it (#354), asking for precise Location first (Android names Wi-Fi networks
+   * only with it): `{ ssid, allowed, locationOn }`, `ssid` null when it can't tell. The network listener
+   * reports names from then on.
+   */
+  @Command
+  fun wifiName(invoke: Invoke) {
+    if (precise()) located(invoke) else requestPermissionForAlias("location", invoke, "located")
+  }
+
+  private fun precise() =
+    ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+  @PermissionCallback
+  private fun located(invoke: Invoke) {
+    val context = activity.applicationContext
+    val on = LocationManagerCompat.isLocationEnabled(context.getSystemService(LocationManager::class.java))
+    Metered.relisten(context) { ssid ->
+      invoke.resolve(JSObject().put("ssid", ssid).put("allowed", precise()).put("locationOn", on))
+    }
   }
 }
 
@@ -141,22 +173,74 @@ object Media {
     if (isNull(key)) null else getString(key)
 }
 
-/** Whether the default network costs by the byte, for streams from linked engines (`NetState::metered`). */
+/**
+ * The default network: whether it costs by the byte, for streams from linked engines (`NetState::metered`), and
+ * whether it is Wi-Fi and its name, for opening the LAN to jams on trusted ones (`apps/desktop/src/wifi.rs`).
+ * Native, so it is heard with the window paused.
+ */
 object Metered {
   private var callback: ConnectivityManager.NetworkCallback? = null
+  private var channel: Channel? = null
+  /** Waits for the name the next report carries ([relisten]). */
+  private var named: ((String?) -> Unit)? = null
+  private val main = Handler(Looper.getMainLooper())
+
+  /** The Wi-Fi's name, or null: not Wi-Fi, or Android won't say (Location not allowed or off). */
+  private fun ssid(capabilities: NetworkCapabilities): String? {
+    if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+    // shortcut: Android 9 and older have no transport info, so their Wi-Fi stays unnamed (jams there stay off the LAN).
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+    val name = (capabilities.transportInfo as? WifiInfo)?.ssid ?: return null
+    return name.takeIf { it != WifiManager.UNKNOWN_SSID }?.removeSurrounding("\"")
+  }
+
+  @Synchronized private fun send(capabilities: NetworkCapabilities?) {
+    val ssid = capabilities?.let(::ssid)
+    val report = JSObject()
+      .put("wifi", capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
+      .put("ssid", ssid)
+    if (capabilities != null) report.put("metered", !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+    channel?.send(report)
+    named?.invoke(ssid)
+    named = null
+  }
 
   @Synchronized fun listen(context: Context, channel: Channel) {
     val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     callback?.let(connectivity::unregisterNetworkCallback)
+    this.channel = channel
     channel.send(JSObject().put("metered", connectivity.isActiveNetworkMetered))
-    val now = object : ConnectivityManager.NetworkCallback() {
-      override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-        val metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        channel.send(JSObject().put("metered", metered))
+    // Names come only to a callback that asks for them (Android 12 on).
+    val now = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      object : ConnectivityManager.NetworkCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = send(capabilities)
+        override fun onLost(network: Network) = send(null)
+      }
+    } else {
+      object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = send(capabilities)
+        override fun onLost(network: Network) = send(null)
       }
     }
     connectivity.registerDefaultNetworkCallback(now)
     callback = now
+  }
+
+  /** Listens again, which reports the network at once, now with its name if Location allows; `then` gets it. */
+  fun relisten(context: Context, then: (String?) -> Unit) {
+    val channel = synchronized(this) {
+      named?.invoke(null)
+      named = then
+      channel
+    }
+    if (channel != null) listen(context, channel)
+    // No network: nothing reports, so no name.
+    main.postDelayed({
+      synchronized(this) {
+        if (named === then) named = null else return@postDelayed
+      }
+      then(null)
+    }, 2000)
   }
 }
 

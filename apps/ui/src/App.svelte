@@ -54,7 +54,7 @@
   import PendingRequest from './lib/components/pairing/PendingRequest.svelte';
   import JamDialog from './lib/components/jam/JamDialog.svelte';
   import { listenAlong } from './lib/listenAlong.svelte';
-  import { devJam, parseJamLink } from './lib/jam';
+  import { devJam, jamLink, parseJamLink } from './lib/jam';
 
   const engine = new EngineClient();
   const position = new PlaybackPosition(engine);
@@ -503,8 +503,12 @@
     {#if engine.guest}
       <!-- From a second without the host on: no connection, or one that stopped answering (a dead network). -->
       {#if (lost || !engine.answering) && !engine.gone && !engine.unpaired}
+        {@const g = engines.guest}
+        <!-- A browser on the host's own page: a phone host that left its trusted Wi-Fi is still in reach over the relay (#354). -->
+        {@const hosted = g && !g.tunnel && !('__TAURI_INTERNALS__' in window) && g.ticket.relay ? jamLink(g.ticket) : null}
         <div class="error notice" role="status">
-          <span>Reconnecting to {engines.current.name}…</span>
+          <span>Reconnecting to {engines.current.name}…{hosted ? ' It may have left this Wi-Fi: the jam link reaches it over the internet.' : ''}</span>
+          {#if hosted}<a class="button primary" href={hosted}>Open the jam link</a>{/if}
           <button class="button" onclick={() => engines.leave()}>Leave jam</button>
         </div>
       {/if}

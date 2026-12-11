@@ -30,6 +30,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 - **Host a jam from your phone**: start a jam from the phone menu and share
   its link or QR code. Friends join from the app or a browser, anywhere, and
   add songs while your phone plays; Play here too needs a computer as host.
+- **Trusted Wi-Fi for phone jams**: the first jam on a Wi-Fi asks whether you
+  trust it. On a trusted one, friends on the same Wi-Fi join your phone
+  directly, at full quality, instead of through the internet; leave it and
+  the jam carries on over the internet. Settings → Devices lists the trusted
+  networks, each removable.
 
 ## Phase 6: Sync
 

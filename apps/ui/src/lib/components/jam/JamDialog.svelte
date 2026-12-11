@@ -4,6 +4,7 @@
   import { guessName } from '../../deviceName';
   import { openInAppLink, ownEngineName } from '../../discover';
   import { engines } from '../../engine.svelte';
+  import { LOCAL_ID } from '../../engines';
   import { JAM_PAGE, jamLink, parseJamLink, votesNeeded } from '../../jam';
   import { canListenAlong, listenAlong, listenLabel } from '../../listenAlong.svelte';
   import { isAndroid } from '../../platform';
@@ -11,6 +12,7 @@
   import { surface } from '../../motion/surface';
   import type { JamOptions } from '../../protocol/JamOptions';
   import { WebLink } from '../../weblink';
+  import { jamWifi, trustWifi } from '../../wifi';
   import CopyButton from '../CopyButton.svelte';
 
   /**
@@ -92,6 +94,24 @@
       else await listenAlong.stop();
     } catch (err) {
       alongError = String(err);
+    }
+  }
+
+  // A phone's own jam on a Wi-Fi it doesn't trust yet asks once (#354): trusted, guests on it skip the relay.
+  let askTrust = $state<{ ssid: string | null } | null>(null);
+  let trustNote = $state<string | null>(null);
+  async function startJam() {
+    await engine.pair({ type: 'start_jam' });
+    if (!isAndroid || engines.current.id !== LOCAL_ID) return;
+    const now = await jamWifi().catch(() => null);
+    if (now?.wifi && !now.trusted) askTrust = { ssid: now.ssid };
+  }
+  async function trust() {
+    askTrust = null;
+    try {
+      trustNote = `Guests on ${await trustWifi()} join directly.`;
+    } catch (err) {
+      trustNote = `${String(err)} This jam goes over the internet.`;
     }
   }
 
@@ -203,9 +223,22 @@
       <div class="actions">
         <button class="button" onclick={onClose}>Close</button>
         <button class="button" onclick={() => (joining = true)}>Join a jam</button>
-        <button class="button primary" onclick={() => engine.pair({ type: 'start_jam' })}>Start a jam</button>
+        <button class="button primary" onclick={startJam}>Start a jam</button>
       </div>
     {:else}
+      {#if askTrust}
+        <div class="trust" role="alertdialog" aria-label="Trust this network">
+          <p><strong>Do you trust {askTrust.ssid ?? 'this Wi-Fi network'}?</strong></p>
+          <p class="hint">
+            Guests on a trusted Wi-Fi join directly, at full quality; elsewhere they come over the internet. Only trust networks you know, like home.
+            {#if !askTrust.ssid}Android asks for Location to tell Wi-Fi networks apart.{/if}
+          </p>
+          <div class="actions">
+            <button class="button" onclick={() => (askTrust = null)}>Not now</button>
+            <button class="button primary" onclick={trust}>Trust</button>
+          </div>
+        </div>
+      {:else if trustNote}<p class="hint" role="status">{trustNote}</p>{/if}
       <p class="hint">Scan this with a guest's camera, or send them the link.</p>
       <!-- Dark on light whatever the theme: scanners expect it. -->
       <div class="qr">{@html qr}</div>
@@ -425,6 +458,15 @@
     place-items: center;
     text-decoration: none;
     color: inherit;
+  }
+
+  .trust {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
   }
 
   .allowed {

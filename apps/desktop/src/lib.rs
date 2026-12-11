@@ -22,6 +22,7 @@ use tauri::Manager;
 use tracing_subscriber::EnvFilter;
 
 mod remote;
+mod wifi;
 
 // glibc's allocator keeps freed artwork buffers as fragmented heap (#53).
 #[global_allocator]
@@ -81,12 +82,22 @@ pub fn run() {
         .plugin(tauri_plugin_barcode_scanner::init());
     builder
         .setup(|app| {
+            // Android has no user data directory; the library lives with the app.
+            let data_dir = if cfg!(target_os = "android") {
+                app.path().app_data_dir().ok()
+            } else {
+                library::data_dir()
+            };
+            let wifi = Arc::new(wifi::Wifi::open(
+                data_dir.as_ref().map(|dir| dir.join("trusted-wifi.json")),
+            ));
+            app.manage(wifi.clone());
             #[cfg(target_os = "android")]
             let media_controls = {
                 let kotlin = app.state::<media::Kotlin<tauri::Wry>>();
                 let handle = app.handle().clone();
                 move |engine, library, pairing| {
-                    media::start(&kotlin, handle, engine, library, pairing)
+                    media::start(&kotlin, handle, engine, library, pairing, wifi)
                 }
             };
             #[cfg(not(target_os = "android"))]
@@ -99,13 +110,8 @@ pub fn run() {
                     .map(|hwnd| hwnd.0);
                 #[cfg(not(windows))]
                 let hwnd = None;
+                drop(wifi);
                 move |engine, library, _| integrations::media_controls::start(engine, library, hwnd)
-            };
-            // Android has no user data directory; the library lives with the app.
-            let data_dir = if cfg!(target_os = "android") {
-                app.path().app_data_dir().ok()
-            } else {
-                library::data_dir()
             };
             let (url, own) = tauri::async_runtime::block_on(start_engine(
                 media_controls,
@@ -144,7 +150,11 @@ pub fn run() {
             remote::network_changed,
             remote::listen_along,
             remote::listening,
-            remote::pause_here
+            remote::pause_here,
+            wifi::jam_wifi,
+            wifi::trusted_wifi,
+            wifi::trust_wifi,
+            wifi::forget_wifi
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app")

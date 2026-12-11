@@ -309,8 +309,8 @@ Milestone "Phase 7"; a spike comes first and blocks the rest.
   Jam search covers the host's combined library; streaming sources wait for
   phase 8.
 - **Hosts:** desktop and headless host jam and listen-along; the phone hosts
-  jam only (no listen-along hosting, no LAN listener: its guests come through
-  iroh, browsers through the hosted page).
+  jam only (no listen-along hosting; its guests come through iroh, browsers
+  through the hosted page, and on a trusted Wi-Fi over the LAN too, #354).
 - **One session:** every guest is in the jam; "Play here too" makes a guest
   listen along. Lasts until the host ends it or quits; the ticket dies with
   it. At most 32 guests.
@@ -1461,6 +1461,22 @@ frozen by Android, and guests can't reach it until it is opened again
 Found while testing: #351 (guests can't tell which songs can play), #352
 (connection errors on slow loads over the relay; the guest page redials
 an ended jam).
+
+### Phone jams on trusted Wi-Fi (#354, 2026-12-11)
+
+On a trusted Wi-Fi a phone's jam opens the LAN listener, so browsers on the
+same Wi-Fi reach it at full speed through "Open the host's page" instead of
+the relay. Networks are told apart by SSID, which Android gives only with
+precise Location (asked at the first trust prompt) and Location on; without
+a name, or on mobile data, the LAN stays shut. The trust list lives in the
+shell (`apps/desktop/src/wifi.rs`, `trusted-wifi.json`), not the engine: the
+native network callback (`Metered` in `MediaPlugin.kt`, the same one that
+reports metered networks) reports the network with the window paused, and
+the shell sets one unsaved switch, `Pairing::set_jam_lan`, which replaced
+#338's `cfg!(target_os = "android")` in `lan_wanted`. Leaving the network
+closes the listener (and LAN connections) at once; a LAN browser guest's
+reconnect notice links to the hosted page built from its ticket. Android 9
+and older report no Wi-Fi names to the callback, so they stay off the LAN.
 
 ## Phase 1 plan: desktop player
 

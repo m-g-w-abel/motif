@@ -1088,6 +1088,22 @@ mod tests {
         assert!(notified.enable(), "the connection wasn't told to close");
     }
 
+    /// A phone opens the LAN for a jam only on a trusted Wi-Fi (#354), told by its shell; leaving it closes it.
+    #[test]
+    fn a_jam_opens_the_lan_only_where_the_shell_allows() {
+        let pairing = Pairing::in_memory();
+        pairing.set_jam_lan(false);
+        pairing.command(PairingCommand::StartJam).unwrap();
+        assert!(!pairing.lan_wanted().0, "an untrusted network");
+        pairing.set_jam_lan(true);
+        assert!(pairing.lan_wanted().0, "a trusted one");
+        let mut states = pairing.subscribe();
+        states.mark_unchanged();
+        pairing.set_jam_lan(false);
+        assert!(!pairing.lan_wanted().0, "left it");
+        assert!(states.has_changed().unwrap(), "the listener hears of it");
+    }
+
     /// The LAN is open for the session only: the saved switch stays.
     #[test]
     fn a_jam_opens_the_lan_while_it_lasts() {

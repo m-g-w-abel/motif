@@ -35,6 +35,7 @@
   import { GROUP_INFO, phoneGroups, searchSettings } from '../../settingsSearch';
   import { SETTINGS_GROUPS } from '../../settingsView.svelte';
   import { awayLink, LOCAL_ID, switchTo } from '../../engines';
+  import { forgetWifi, trustedWifi } from '../../wifi';
   import { deviceRows, REACH_LABELS } from '../../devices';
   import WindowButtons from './WindowButtons.svelte';
 
@@ -202,6 +203,16 @@
   let listenBrainzToken = $state('');
   let mpdPassword = $state('');
   let relayUrl = $state('');
+
+  /** Wi-Fi networks where this phone's jams open the LAN (#354). */
+  let trustedNetworks = $state<string[]>([]);
+  $effect(() => {
+    if (isAndroid && group === 'devices') void trustedWifi().then((list) => (trustedNetworks = list), () => {});
+  });
+  async function forgetNetwork(ssid: string) {
+    await forgetWifi(ssid);
+    trustedNetworks = trustedNetworks.filter((s) => s !== ssid);
+  }
 
   /** A browser paired at home may get a link to control its engine from away (#337); the hosted page and the app have their own ways. */
   const canGoAway = $derived(!('__TAURI_INTERNALS__' in window) && !!engines.current.token && !engines.current.away && !engines.guest);
@@ -425,6 +436,21 @@
           <div class="actions">
             <button class="button" onclick={() => (settingsView.addingEngine = true)}>Add an engine…</button>
           </div>
+        </div>
+      {/if}
+      {#if group === 'devices' && isAndroid}
+        <div class="row">
+          <span class="label">Trusted networks</span>
+          {#each trustedNetworks as ssid (ssid)}
+            <div class="device">
+              <span class="name selectable">{ssid}</span>
+              <button class="button" onclick={() => forgetNetwork(ssid)}>Remove</button>
+            </div>
+          {/each}
+          <p class="status">
+            {#if trustedNetworks.length}On these Wi-Fi networks, guests of this phone's jams join directly.{:else}None yet.{/if}
+            Starting a jam on a new Wi-Fi asks whether to trust it.
+          </p>
         </div>
       {/if}
       {#if group === 'devices' && canShowRemoteMedia}
