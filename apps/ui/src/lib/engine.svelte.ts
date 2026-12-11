@@ -24,7 +24,7 @@ import type { JamJoined } from './protocol/JamJoined';
 import type { JamRules } from './protocol/JamRules';
 import type { JamTicket } from './protocol/JamTicket';
 import type { TrackRef } from './protocol/TrackRef';
-import { serveWorker, startWorker, WebLink, type Socket } from './weblink';
+import { leftOut, serveWorker, startWorker, WebLink, type Socket } from './weblink';
 
 export type ConnectionStatus = 'connecting' | 'open' | 'closed';
 /** How an open connection to another device's engine goes: the LAN, or the tunnel over the internet, directly or through a relay. */
@@ -169,8 +169,9 @@ class Engines {
     const since = Date.now();
     try {
       way = await reach(ticket);
-    } catch {
-      return "can't reach the host";
+    } catch (e) {
+      // The static page's host refused the dial: no jam to let it into. Else it redials for ever (#352).
+      return leftOut(String(e)) ? 'the jam ended' : "can't reach the host";
     }
     trace(`found the way in ${Date.now() - since} ms: ${way.tunnel ? 'iroh' : way.address}`);
     try {
@@ -196,6 +197,7 @@ class Engines {
       if (along?.host === ticket.engine_key) void listenAlong.start(guest, along.offset_ms).catch(() => {});
       return null;
     } catch (e) {
+      if (leftOut(String(e)) || leftOut(link?.closed ?? '')) return 'the jam ended';
       return String(e).startsWith("can't reach") ? String(e) : `can't reach the host: ${e}`;
     }
   }
@@ -769,6 +771,7 @@ export class EngineClient {
         });
       }
     };
+    socket.onprogress = () => this.#progress();
     socket.binaryType = 'arraybuffer';
     socket.onmessage = (e) => (typeof e.data === 'string' ? this.#handle(JSON.parse(e.data) as ServerMessage) : browserListen.audio(e.data));
     socket.onclose = (e) => {
@@ -854,14 +857,24 @@ export class EngineClient {
   /** Pending while a guest waits for an answer: marks it not answering if nothing comes in {@link QUIET_MS}. */
   #quiet: ReturnType<typeof setTimeout> | undefined;
 
-  #handle(message: ServerMessage) {
-    // Anything arriving shows the connection works; the watch starts over for what is still waiting.
+  /** Anything arriving shows the connection works; the watch starts over for what is still waiting. */
+  #heard() {
     clearTimeout(this.#quiet);
     this.#quiet = undefined;
     clearTimeout(this.#stall);
     this.#stall = undefined;
     if (!this.answering) trace('answering again');
     this.answering = true;
+  }
+
+  /** Part of a message came: a big answer through a slow relay takes longer than the watch allows (#352). */
+  #progress() {
+    this.#heard();
+    if (this.#pending.size || this.#queries.size) this.#awaiting();
+  }
+
+  #handle(message: ServerMessage) {
+    this.#heard();
     this.#dispatch(message);
     // After the message is handled: an answer leaves its request's place, which mustn't count as waiting
     // (it did, so every answer re-armed the watch, which then dropped a working connection).

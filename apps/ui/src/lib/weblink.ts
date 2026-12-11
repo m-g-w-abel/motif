@@ -146,6 +146,8 @@ export interface Socket {
   onopen: ((e: Event) => void) | null;
   onmessage: ((e: MessageEvent) => void) | null;
   onclose: ((e: CloseEvent) => void) | null;
+  /** Called as bytes come, before a message is whole; a browser's own WebSocket never calls it. */
+  onprogress?: (() => void) | null;
   send(data: string): void;
   close(): void;
 }
@@ -157,6 +159,7 @@ class LinkSocket implements Socket {
   onopen: ((e: Event) => void) | null = null;
   onmessage: ((e: MessageEvent) => void) | null = null;
   onclose: ((e: CloseEvent) => void) | null = null;
+  onprogress: (() => void) | null = null;
   #stream: Stream | null = null;
   /** Writes go one at a time, in order. */
   #writing = Promise.resolve();
@@ -220,12 +223,22 @@ class LinkSocket implements Socket {
           else this.onmessage?.(new MessageEvent('message', { data: message.data }));
         }
         chunk = await stream.read();
+        if (chunk && this.readyState === WebSocket.OPEN) this.onprogress?.();
       }
       this.#end(1006);
     } catch {
       this.#end(1006);
     }
   }
+}
+
+/**
+ * Whether `error` (a dial's, or why the link closed) is the jam's host shutting this page out: its gate refusing
+ * a key with no jam to let it into (`net`'s "not linked"), or the host closing it as no longer in the jam
+ * (`jam.rs`, `ended` and a wrong secret). Anything else is the way there failing, which is worth another try.
+ */
+export function leftOut(error: string): boolean {
+  return /closed by peer: (not linked \(code 1\)|(not in the jam|wrong secret) \(code 4\))/.test(error);
 }
 
 /** The page's connection to the jam's host, once {@link dial}led. */
@@ -267,8 +280,9 @@ export class WebLink {
     return new WebLink(await module.Link.remote(away.engine_key, away.relay, away.secret));
   }
 
-  get closed(): boolean {
-    return this.#link.closed() !== undefined;
+  /** Why the connection closed, or undefined while open. */
+  get closed(): string | undefined {
+    return this.#link.closed();
   }
 
   close() {

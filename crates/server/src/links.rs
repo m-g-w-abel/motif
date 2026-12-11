@@ -111,6 +111,10 @@ pub(crate) async fn run(
             () = changed => {}
             () = net.follow_addr(|| pairing.addr_changed()) => {}
         }
+        if pairing.wanted_relays().is_none() {
+            // A jam just ended: its guests hear so before the endpoint goes (`jam::LINGER`).
+            tokio::time::sleep(crate::jam::LINGER).await;
+        }
         net.close().await;
         pairing.set_net(None);
         for (key, _) in pairing.linked() {

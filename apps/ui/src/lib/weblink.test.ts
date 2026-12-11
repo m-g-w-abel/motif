@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FrameReader, encodeFrame, limited, parseHead, requestHead } from './weblink';
+import { FrameReader, encodeFrame, leftOut, limited, parseHead, requestHead } from './weblink';
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -79,5 +79,17 @@ describe('limited', () => {
     expect(most).toBe(2);
     expect(started).toEqual(paths);
     expect(results.map((r) => (r.status === 'fulfilled' ? r.value : 'failed'))).toEqual(['A', 'failed', 'C', 'D', 'E']);
+  });
+});
+
+describe('leftOut', () => {
+  it('tells the host shutting this page out of its jam from a link that only failed', () => {
+    // The gate refusing a dial (no jam any more), the session ending, a new session's secret.
+    expect(leftOut('Error: closed by peer: not linked (code 1)')).toBe(true);
+    expect(leftOut('closed by peer: not in the jam (code 4)')).toBe(true);
+    expect(leftOut('closed by peer: wrong secret (code 4)')).toBe(true);
+    for (const failed of ['timed out', 'Error: connection lost', 'closed', 'reset by peer', 'closed by peer: left (code 0)', 'not linked']) {
+      expect(leftOut(failed)).toBe(false);
+    }
   });
 });

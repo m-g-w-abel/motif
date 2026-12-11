@@ -12,6 +12,7 @@ class FakeSocket {
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: string }) => void) | null = null;
   onclose: ((e: { code: number }) => void) | null = null;
+  onprogress: (() => void) | null = null;
   constructor(readonly url: string) {
     FakeSocket.all.push(this);
   }
@@ -85,5 +86,21 @@ describe('a jam guest watching its connection', () => {
     expect(socket.readyState).toBe(FakeSocket.OPEN);
     await vi.advanceTimersByTimeAsync(9_000);
     expect(socket.readyState).toBe(FakeSocket.CLOSED);
+  });
+
+  it('keeps a socket whose answer is still coming in, however slowly (#352)', async () => {
+    // A page of songs is one big message: through a slow relay it takes longer than the watch allows.
+    const { client, socket } = await connected();
+    const asked = client.query({ type: 'status' });
+    const { id } = socket.sent.at(-1)!;
+    for (let i = 0; i < 40; i++) {
+      await vi.advanceTimersByTimeAsync(500);
+      socket.onprogress?.();
+    }
+    expect(client.answering).toBe(true);
+    expect(socket.readyState).toBe(FakeSocket.OPEN);
+    socket.push({ type: 'query_result', id, error: null, result: { type: 'done' } });
+    await expect(asked).resolves.toEqual({ type: 'done' });
+    expect(FakeSocket.all).toHaveLength(1);
   });
 });

@@ -1944,17 +1944,6 @@ mod tests {
         }
     }
 
-    async fn closes(
-        ws: &mut (
-                 impl StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin
-             ),
-    ) {
-        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while let Some(Ok(_)) = ws.next().await {}
-        });
-        assert!(closed.await.is_ok(), "the socket stayed open");
-    }
-
     /// A LAN guest joins with the secret, hears the jam, may add but do
     /// nothing else, and is cut off when kicked.
     #[tokio::test]
@@ -2416,9 +2405,9 @@ mod tests {
         let add = r#"{"id":1,"jam":{"type":"add","client_id":1,"tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
         assert_eq!(reply_error(&mut ws, add).await, None);
 
-        // Ending drops the guest and refuses new connections.
+        // Ending drops the guest, saying why before its connection goes (#352), and refuses new connections.
         pairing.command(protocol::PairingCommand::EndJam).unwrap();
-        closes(&mut ws).await;
+        assert_eq!(close_code(&mut ws).await, Some(GUEST_ENDED));
         assert!(closed_soon(&conn).await);
         // Else refused, or gone: the endpoint stops with no session.
         if let Ok(Ok(conn)) = tokio::time::timeout(std::time::Duration::from_secs(5), dial()).await
