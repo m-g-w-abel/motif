@@ -226,15 +226,10 @@ async fn download(
         true => "opus".into(),
         false => wanted.extension(),
     };
-    let to = free(&library.download_folder().join(&wanted.name), &ext);
+    let name = library.download_folder().join(&wanted.name);
     let (library, wanted, store) = (library.clone(), wanted.clone(), pairing.store());
     tokio::task::spawn_blocking(move || {
-        let saved = match encoded {
-            true => place(&fetched, &to),
-            // The original's file may be open for playing too: it stays for that.
-            false => share(&fetched, &to),
-        };
-        saved.map_err(|err| match err.kind() {
+        let to = save(&fetched, &name, &ext, encoded).map_err(|(to, err)| match err.kind() {
             std::io::ErrorKind::StorageFull => "the disk is full".to_string(),
             _ => format!("can't save {}: {err}", to.display()),
         })?;
@@ -294,6 +289,27 @@ async fn cover(
         image = small.await.ok()?.ok().map(|(bytes, _)| bytes);
     }
     image
+}
+
+/// Saves `fetched` as `name.ext`, or under the next [`free`] name: where it
+/// went, or where it failed to.
+fn save(
+    fetched: &Path,
+    name: &Path,
+    ext: &str,
+    encoded: bool,
+) -> Result<PathBuf, (PathBuf, std::io::Error)> {
+    // Songs downloading together may share a name (#361): one picks it and
+    // writes it at a time, so none takes the path another just picked.
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let to = free(name, ext);
+    let saved = match encoded {
+        true => place(fetched, &to),
+        // The original's file may be open for playing too: it stays for that.
+        false => share(fetched, &to),
+    };
+    saved.map(|()| to.clone()).map_err(|err| (to, err))
 }
 
 /// `name.ext`, or `name (2).ext` and so on if that is taken.
@@ -646,6 +662,94 @@ mod tests {
         for dir in dirs {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn songs_of_the_same_name_downloading_together_keep_a_file_each() {
+        // Untagged and the same length, in three folders: one album, one
+        // name, three audio hashes, fetched at once.
+        let files: Vec<_> = (0..3u8)
+            .map(|n| {
+                let mut file = wav(3);
+                *file.last_mut().unwrap() ^= n + 1;
+                (format!("{n}/a.wav"), file)
+            })
+            .collect();
+        let files: Vec<_> = files.iter().map(|(n, f)| (n.as_str(), f.clone())).collect();
+        let (library, pairing, dirs) = linked("same-name", &files).await;
+        let mut status = library.subscribe();
+        library
+            .query(LibraryQuery::SetDownloaded {
+                member: Downloadable::Album {
+                    album: "\u{1f}".into(),
+                },
+                downloaded: true,
+                quality: None,
+            })
+            .unwrap();
+        let mut seen = false;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let waiting = status.borrow_and_update().downloads.waiting;
+                seen |= waiting > 0;
+                if seen && waiting == 0 {
+                    break;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("downloaded");
+        let mut names: Vec<_> = downloaded(&library)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["Unknown (2).opus", "Unknown (3).opus", "Unknown.opus"]
+        );
+        // Each has its own downloads row: nothing is left to fetch.
+        let plan = library.download_plan(pairing.download_quality()).unwrap();
+        assert!(plan.fetch.is_empty());
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn songs_saved_at_once_under_one_name_keep_a_file_each() {
+        let dir = std::env::temp_dir().join(format!("motif-dl-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = dir.join("Album/01 Song");
+        const THREADS: usize = 8;
+        for round in 0..20 {
+            let start = std::sync::Barrier::new(THREADS);
+            std::thread::scope(|s| {
+                for n in 0..THREADS {
+                    let (start, name, dir) = (&start, &name, &dir);
+                    s.spawn(move || {
+                        let fetched = dir.join(format!("{round}-{n}"));
+                        std::fs::write(&fetched, [n as u8]).unwrap();
+                        start.wait();
+                        save(&fetched, name, "opus", n % 2 == 0).unwrap();
+                    });
+                }
+            });
+            let mut kept: Vec<_> = walk(&dir.join("Album"))
+                .iter()
+                .map(|p| std::fs::read(p).unwrap()[0])
+                .collect();
+            kept.sort();
+            assert_eq!(
+                kept,
+                (0..THREADS as u8).collect::<Vec<_>>(),
+                "round {round}"
+            );
+            std::fs::remove_dir_all(dir.join("Album")).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
