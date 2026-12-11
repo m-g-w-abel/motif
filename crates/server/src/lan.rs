@@ -318,6 +318,36 @@ fn likeliness(name: &str, ip: Ipv4Addr) -> (bool, u8) {
 mod tests {
     use super::*;
 
+    /// Forgetting the phone's current Wi-Fi mid-jam (#354): the listener goes back to loopback and the
+    /// jam's ticket loses its LAN addresses.
+    #[tokio::test]
+    async fn an_untrusted_network_shuts_the_listener_and_empties_the_ticket() {
+        use axum::serve::Listener;
+        let pairing = Pairing::in_memory();
+        pairing.set_lan_network(crate::LanNetwork::Any);
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let mut listener = LanListener::bind("127.0.0.1:0".parse().unwrap(), pairing.clone())
+            .await
+            .unwrap();
+        assert!(pairing.subscribe().borrow().lan.open, "a jam opens it");
+        // The listener follows the state while accepting, as under axum.
+        let accepting = tokio::spawn(async move {
+            loop {
+                listener.accept().await;
+            }
+        });
+        pairing.set_lan_network(crate::LanNetwork::Untrusted);
+        let mut states = pairing.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), states.wait_for(|s| !s.lan.open))
+            .await
+            .expect("the LAN stayed open")
+            .unwrap();
+        assert!(!pairing.lan_wanted().0);
+        let session = pairing.subscribe().borrow().jam.session.clone().unwrap();
+        assert!(session.ticket.lan.is_empty(), "{:?}", session.ticket.lan);
+        accepting.abort();
+    }
+
     /// A phone on its trusted Wi-Fi lists only that, not its mobile data (#354).
     #[test]
     fn only_the_trusted_interface_is_listed() {
