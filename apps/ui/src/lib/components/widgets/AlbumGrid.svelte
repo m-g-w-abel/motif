@@ -592,7 +592,8 @@
                   <Artwork track={album.track} art={album.art} title={album.title} size={grid ? undefined : 40} />
                 </span>
               {/if}
-              {#if downloads.has(memberOf(album.key))}
+              <!-- Albums show only the cloud mark; playlists have none, so they keep the download mark. -->
+              {#if items === 'playlists' && downloads.has(memberOf(album.key))}
                 <span class="downloaded" title="Downloaded" aria-label="Downloaded"><DownloadMark member={memberOf(album.key)} size={14} /></span>
               {:else if cloud}
                 <span class="cloud" title={cloud.title} aria-label={cloud.title}><Icon name="cloud" size={14} /></span>
