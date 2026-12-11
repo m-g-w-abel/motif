@@ -1480,7 +1480,15 @@ the shell sets one unsaved value, `Pairing::set_lan_network` (`Any` on a
 computer, `Trusted { interface }` or `Untrusted` on a phone), which gates
 all of `lan_wanted` and replaced #338's `cfg!(target_os = "android")`. Leaving the network
 closes the listener (and LAN connections) at once; a LAN browser guest's
-reconnect notice links to the hosted page built from its ticket. Android 9
+reconnect notice links to the hosted page built from its ticket. The phone
+test then found connections outliving a closed LAN (forgetting the network
+while on it): closing the listener closes no accepted connection, and
+`set_lan(None)` closed only `inner.connections`, which holds devices, not
+jam guests' sockets nor HTTP keep-alive. Now a `/ws` session from a LAN peer
+ends itself when `lan.open` goes false (a guest hears close code 4003: a
+browser is offered the jam link, an app rejoins over iroh), and a layer
+answers 503 with `Connection: close` to any LAN request while it is closed.
+MPD stays on loopback off a trusted network too. Android 9
 and older report no Wi-Fi names to the callback, so they stay off the LAN.
 
 ## Phase 1 plan: desktop player

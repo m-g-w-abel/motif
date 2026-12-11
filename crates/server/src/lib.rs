@@ -165,6 +165,7 @@ fn app(live: live::Live, config: Config) -> Router {
         Some(_) => page(post(join_jam)),
         None => post(join_jam).get(|| async { JAM_LINK_TEXT }),
     };
+    let gate = axum::middleware::from_fn_with_state(config.pairing.clone(), lan_gate);
     let router = Router::new()
         .route("/ws", get(upgrade))
         .route("/art/{key}", get(art))
@@ -182,7 +183,7 @@ fn app(live: live::Live, config: Config) -> Router {
             remote: Arc::new(art::Remote::new()),
             jam_turn: Arc::default(),
         });
-    match config.ui {
+    let router = match config.ui {
         Some(Ui::Dir(dir)) => {
             // Unknown paths fall back to index.html so client-side routes work.
             let index = ServeFile::new(dir.join("index.html"));
@@ -190,7 +191,8 @@ fn app(live: live::Live, config: Config) -> Router {
         }
         Some(Ui::Assets(lookup)) => router.fallback(move |uri: Uri| asset(lookup, uri)),
         None => router,
-    }
+    };
+    router.layer(gate)
 }
 
 /// What `GET /jam` answers where this engine serves no UI.
@@ -841,6 +843,10 @@ async fn session(
     let mut bands: Option<tokio::task::JoinHandle<()>> = None;
     // Told to close: a guest hears why.
     let mut told = false;
+    // A connection from the LAN ends when the LAN closes, whoever it is (#354).
+    let mut lan = state.pairing.subscribe();
+    let from_lan = on_lan(peer);
+    let mut lan_closed = false;
     // Tells a guest listening along what plays (listen.rs).
     let mut listening: Option<tokio::task::JoinHandle<()>> = None;
     // Sends a browser guest listening along the song's audio.
@@ -850,6 +856,10 @@ async fn session(
             msg = stream.next() => msg,
             () = close.notified() => {
                 told = true;
+                break;
+            }
+            Ok(_) = lan.wait_for(|s| !s.lan.open), if from_lan => {
+                (told, lan_closed) = (true, true);
                 break;
             }
         };
@@ -1056,7 +1066,9 @@ async fn session(
     drop(out_tx);
     if let (Ok(mut sink), Who::Guest(_), true) = (writer.await, &who, told) {
         // Kicks and ends both close it; only an end takes the session.
-        let code = if state.pairing.jam_on() {
+        let code = if lan_closed {
+            GUEST_LAN_CLOSED
+        } else if state.pairing.jam_on() {
             GUEST_KICKED
         } else {
             GUEST_ENDED
@@ -1069,9 +1081,31 @@ async fn session(
     }
 }
 
+/// Whether `peer` came over the LAN (not this machine, not a tunnel).
+fn on_lan(peer: SocketAddr) -> bool {
+    !tunnel::tunnelled(peer) && !peer.ip().to_canonical().is_loopback()
+}
+
+/// A connection from the LAN can outlive the LAN closing (HTTP keep-alive):
+/// it gets nothing more, and closes (#354).
+async fn lan_gate(
+    State(pairing): State<Pairing>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if on_lan(peer) && !pairing.lan_open() {
+        let close = [(header::CONNECTION, "close")];
+        return (StatusCode::SERVICE_UNAVAILABLE, close, "the LAN is closed").into_response();
+    }
+    next.run(request).await
+}
+
 /// Close codes that tell a jam guest why its connection ended (`gone` in the UI's jam.ts).
 const GUEST_KICKED: u16 = 4001;
 const GUEST_ENDED: u16 = 4002;
+/// The host closed its LAN (a phone off its trusted Wi-Fi, #354): the jam goes on, reached another way.
+const GUEST_LAN_CLOSED: u16 = 4003;
 
 #[cfg(test)]
 mod tests {
@@ -1508,7 +1542,8 @@ mod tests {
         pairing.set_lan(None);
         assert_eq!(
             http_status(addr, &format!("/images?track=a&token={token}")).await,
-            401
+            503,
+            "refused whatever the token"
         );
     }
 
@@ -1996,6 +2031,31 @@ mod tests {
         next_message(&mut ws).await;
         pairing.command(protocol::PairingCommand::EndJam).unwrap();
         assert_eq!(close_code(&mut ws).await, Some(GUEST_ENDED));
+    }
+
+    /// A phone leaving its trusted Wi-Fi (or forgetting it) closes the LAN (#354): every connection from
+    /// the LAN goes with it, a guest's saying why, and keep-alive requests get nothing more.
+    #[tokio::test]
+    async fn closing_the_lan_cuts_off_lan_guests_and_requests() {
+        let pairing = Pairing::in_memory();
+        let addr = lan_server(pairing.clone()).await;
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let body = format!(r#"{{"secret":"{}","name":"Ann"}}"#, jam_secret(&pairing));
+        let response = http(addr, "POST", "/jam", &body).await;
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        let joined: protocol::JamJoined = serde_json::from_str(body).unwrap();
+        let (mut ws, _) = connect_async(format!("ws://{addr}/ws?token={}", joined.token))
+            .await
+            .unwrap();
+        next_message(&mut ws).await;
+
+        pairing.set_lan(None);
+        assert_eq!(close_code(&mut ws).await, Some(GUEST_LAN_CLOSED));
+        assert_eq!(
+            http_status(addr, "/jam").await,
+            503,
+            "nothing more over the LAN"
+        );
     }
 
     /// The code of the close frame the socket ends with, if any.

@@ -16,7 +16,7 @@ import type { QueueItem } from './protocol/QueueItem';
 import type { ServerMessage } from './protocol/ServerMessage';
 import { addEngine, currentEngine, loadEngines, LOCAL_ID, parseAwayLink, removeEngine, routeAt, setName, setToken, switchTo, toHandOver, withControlled, type EngineList, type Route, type SavedEngine } from './engines';
 import { toasts } from './toast.svelte';
-import { gone, versionProblem } from './jam';
+import { gone, versionProblem, type Gone } from './jam';
 import { listenAlong } from './listenAlong.svelte';
 import { browserListen } from './listen/player';
 import type { JamJoined } from './protocol/JamJoined';
@@ -378,7 +378,7 @@ export class EngineClient {
   /** In a jam as a guest: the host's name, who else is in, and the rules (`pending` holds only this guest's adds). */
   jamView = $state.raw<{ host: string; guests: string[]; rules: JamRules; listen_along: boolean } | null>(null);
   /** Why the host let this guest go; it doesn't try again. */
-  gone = $state<'kicked' | 'ended' | null>(null);
+  gone = $state<Gone | null>(null);
   /** This connection is a guest in a jam, not a device in control. */
   readonly guest = !!engines.guest;
   /**
@@ -784,7 +784,7 @@ export class EngineClient {
       }
       this.#pending.clear();
       this.#queries.clear();
-      const why = this.guest ? gone(e.code) : null;
+      const why = this.guest ? gone(e.code, canTunnel()) : null;
       if (why) {
         this.gone = why;
         engines.letGo();

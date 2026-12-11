@@ -148,10 +148,15 @@
     <h2>Jam</h2>
     {#if engine.guest}
       {#if engine.gone || engine.unpaired}
+        <!-- The host's Wi-Fi closed to the jam (#354): its link reaches it over the internet. -->
+        {@const moved = engine.gone === 'lan_closed' && engines.guest?.ticket.relay ? jamLink(engines.guest.ticket) : null}
         <p role="alert">
-          {engine.gone === 'kicked' ? `${host} took you out of the jam.` : engine.gone === 'ended' ? `${host} ended the jam.` : `You're no longer in ${host}'s jam.`}
+          {engine.gone === 'kicked' ? `${host} took you out of the jam.` : engine.gone === 'ended' ? `${host} ended the jam.` : moved ? `${host} left this Wi-Fi or stopped trusting it. The jam goes on over the internet: open the jam link to join again.` : `You're no longer in ${host}'s jam.`}
         </p>
-        <div class="actions"><button class="button primary" onclick={leave}>Back to my music</button></div>
+        <div class="actions">
+          {#if moved}<a class="button primary open" href={moved}>Open the jam link</a>{/if}
+          <button class="button" class:primary={!moved} onclick={leave}>Back to my music</button>
+        </div>
       {:else}
         <p>You're a guest in <strong>{host}</strong>'s jam. Add songs from Search and the library; they play in turn with everyone else's.</p>
         {#if view}

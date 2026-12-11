@@ -908,7 +908,8 @@ impl Pairing {
     pub(crate) fn mpd_wanted(&self) -> Option<(SocketAddr, Option<String>)> {
         let inner = self.lock();
         let mpd = &inner.saved.mpd;
-        let ip: std::net::IpAddr = if inner.saved.lan {
+        // shortcut: on a trusted Wi-Fi MPD still listens on every interface (mobile data too); bind the Wi-Fi's address if phones run MPD.
+        let ip: std::net::IpAddr = if inner.saved.lan && inner.network != LanNetwork::Untrusted {
             std::net::Ipv4Addr::UNSPECIFIED.into()
         } else {
             std::net::Ipv4Addr::LOCALHOST.into()
@@ -1918,6 +1919,20 @@ mod tests {
         assert!(pairing.lan_wanted().0);
         pairing.set_lan_network(LanNetwork::Any);
         assert!(pairing.lan_wanted().0, "a computer: any network");
+    }
+
+    #[test]
+    fn mpd_stays_on_loopback_off_a_trusted_network() {
+        let pairing = Pairing::in_memory();
+        pairing.allow_lan(true);
+        pairing.enable_mpd(true);
+        pairing.set_lan_network(LanNetwork::Untrusted);
+        let ip = |p: &Pairing| p.mpd_wanted().unwrap().0.ip();
+        assert!(ip(&pairing).is_loopback());
+        pairing.set_lan_network(LanNetwork::Trusted {
+            interface: "wlan0".into(),
+        });
+        assert!(ip(&pairing).is_unspecified());
     }
 
     #[test]
