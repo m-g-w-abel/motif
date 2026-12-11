@@ -649,9 +649,25 @@ async fn place(
     Ok(())
 }
 
-/// Closes a jam connection that is no longer in the jam.
+/// How long a guest's iroh connection outlives its leaving the jam: its
+/// WebSocket's close (kicked, ended) goes out on it first. Closed at once,
+/// the guest saw only a dropped connection and redialled for ever (#352).
+pub(crate) const LINGER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Closes a jam connection that is no longer in the jam, after [`LINGER`].
 pub(crate) fn ended(conn: &Connection) {
-    conn.close(GONE.into(), b"not in the jam");
+    let close = |conn: &Connection| conn.close(GONE.into(), b"not in the jam");
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            let conn = conn.clone();
+            runtime.spawn(async move {
+                tokio::time::sleep(LINGER).await;
+                close(&conn);
+            });
+        }
+        // Only the unit tests change sessions outside the runtime.
+        Err(_) => close(conn),
+    }
 }
 
 /// `url` without the trailing dot of its host name, which iroh's default
