@@ -1436,6 +1436,32 @@ shortcut: the link holds the relay the engine had when it was made; if the
 engine's home relay changes (public relays are picked by latency), make the
 link again. Not done here: a check from mobile data (the user's).
 
+### Phone hosts a jam (#338, 2026-12-11)
+
+The phone hosts jams only (no listen-along): the session runs on its iroh
+endpoint and a jam doesn't open the LAN listener (`Pairing::lan_wanted`), so
+its link always goes to the hosted page. Checked by the user: a desktop app
+guest, a desktop browser and another phone's browser on mobile data joined
+and added songs, the host phone locked.
+
+**Wakeups** (as #234: context switches over a minute from `/proc`, debug
+APK, Sony XQ-DC54, Android 15, locked, on USB so no deep Doze, playing, one
+browser guest through the relay): 15,100/min in all, of which the audio
+threads `audio-decode` 6,600 and `AudioTrack` 5,100 (they run whenever it
+plays, jam or not). The rest came to ~3,400/min (tokio workers 1,070,
+JNI-renamed `Thread-N` ~1,800, mDNS 90), against ~1,600/min for iroh idle
+in #234, so hosting with a guest costs roughly 1,800/min (~30/s) on top of
+playing, a quarter of what the audio threads take. Battery not measured
+directly.
+
+Keeping it awake: the playback foreground service runs while something
+plays or is paused. A jam with nothing queued and the phone locked may be
+frozen by Android, and guests can't reach it until it is opened again
+(not seen in testing; a jam always had songs).
+Found while testing: #351 (guests can't tell which songs can play), #352
+(connection errors on slow loads over the relay; the guest page redials
+an ended jam).
+
 ## Phase 1 plan: desktop player
 
 *Done 2026-10-26: all eight milestones below. CUE sheets and tracker, game
