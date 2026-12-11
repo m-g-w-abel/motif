@@ -72,8 +72,8 @@ pub fn name_engine<R: Runtime>(kotlin: &Kotlin<R>, pairing: server::Pairing) {
 }
 
 /// Mirrors `engine` in the media session and sends its buttons to `engine`.
-/// Tells `pairing` whether the network is metered, and whether a jam may
-/// open the LAN on it (a trusted Wi-Fi, [`crate::wifi`]).
+/// Tells `pairing` whether the network is metered, and where the LAN may
+/// open (only on a trusted Wi-Fi, [`crate::wifi`]).
 pub fn start<R: Runtime>(
     kotlin: &Kotlin<R>,
     app: tauri::AppHandle<R>,
@@ -92,8 +92,8 @@ pub fn start<R: Runtime>(
                         net.set_metered(metered);
                     }
                     if let Some(on) = v["wifi"].as_bool() {
-                        let ssid = v["ssid"].as_str().map(str::to_owned);
-                        net.set_jam_lan(wifi.seen(on, ssid));
+                        let text = |key: &str| v[key].as_str().map(str::to_owned);
+                        net.set_lan_network(wifi.seen(on, text("ssid"), text("interface")));
                     }
                 }
                 Err(err) => tracing::warn!(%err, json, "unknown network change"),

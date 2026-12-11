@@ -50,7 +50,7 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use tower_http::services::{ServeDir, ServeFile};
 
 use pairing::Who;
-pub use pairing::{Controlled, Pairing, pair_url};
+pub use pairing::{Controlled, LanNetwork, Pairing, pair_url};
 pub use resolver::LibraryResolver;
 pub use tunnel::Tunnel;
 

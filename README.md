@@ -185,10 +185,12 @@ control isn't an add-on: it's the normal code path.
   protocol version and says which side is too old.
 - **A phone hosts a jam**: the Android app starts one from its menu and hosts
   the queue only, not listen-along. Its link always points to the hosted
-  page; app guests reach it over iroh. On a Wi-Fi the user trusted (by name,
-  asked at the first jam there) it also opens the LAN, so guests on the same
-  Wi-Fi skip the relay; the native network callback closes it the moment the
-  phone leaves, even locked, and LAN browser guests are offered the hosted link.
+  page; app guests reach it over iroh. The phone opens the LAN at all (jams,
+  paired devices) only on a Wi-Fi the user trusted (by name, asked at the
+  first jam there), and only on that interface, so guests on the same Wi-Fi
+  skip the relay and mobile-data addresses never reach a ticket; the native
+  network callback closes it the moment the phone leaves, even locked, and
+  LAN browser guests are offered the hosted link.
 - **Browser remote over the internet**: a browser paired on the LAN gets a
   link (Settings → Devices → Away from home) to the same static page, with
   an iroh identity the engine derives for that pairing. The page dials the

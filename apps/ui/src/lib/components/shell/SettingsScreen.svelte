@@ -35,7 +35,7 @@
   import { GROUP_INFO, phoneGroups, searchSettings } from '../../settingsSearch';
   import { SETTINGS_GROUPS } from '../../settingsView.svelte';
   import { awayLink, LOCAL_ID, switchTo } from '../../engines';
-  import { forgetWifi, trustedWifi } from '../../wifi';
+  import { forgetWifi, trustedWifi, trustWifi, wifiNow, type Wifi } from '../../wifi';
   import { deviceRows, REACH_LABELS } from '../../devices';
   import WindowButtons from './WindowButtons.svelte';
 
@@ -206,12 +206,30 @@
 
   /** Wi-Fi networks where this phone's jams open the LAN (#354). */
   let trustedNetworks = $state<string[]>([]);
+  /** The phone's network now: the LAN stays closed unless it is a trusted Wi-Fi. */
+  let wifi = $state<Wifi | null>(null);
+  let trustError = $state('');
+  const ownPhone = $derived(isAndroid && engines.current.id === LOCAL_ID);
+  async function loadNetworks() {
+    [trustedNetworks, wifi] = await Promise.all([trustedWifi(), wifiNow()]).catch(() => [[], null]);
+  }
   $effect(() => {
-    if (isAndroid && group === 'devices') void trustedWifi().then((list) => (trustedNetworks = list), () => {});
+    // Again when the LAN opens or closes: the network may have changed.
+    void engine.pairing?.lan.open;
+    if (ownPhone && group === 'devices') void loadNetworks();
   });
   async function forgetNetwork(ssid: string) {
     await forgetWifi(ssid);
-    trustedNetworks = trustedNetworks.filter((s) => s !== ssid);
+    await loadNetworks();
+  }
+  async function trustNetwork() {
+    trustError = '';
+    try {
+      await trustWifi();
+    } catch (err) {
+      trustError = String(err);
+    }
+    await loadNetworks();
   }
 
   /** A browser paired at home may get a link to control its engine from away (#337); the hosted page and the app have their own ways. */
@@ -438,7 +456,7 @@
           </div>
         </div>
       {/if}
-      {#if group === 'devices' && isAndroid}
+      {#if group === 'devices' && ownPhone}
         <div class="row">
           <span class="label">Trusted networks</span>
           {#each trustedNetworks as ssid (ssid)}
@@ -448,7 +466,7 @@
             </div>
           {/each}
           <p class="status">
-            {#if trustedNetworks.length}On these Wi-Fi networks, guests of this phone's jams join directly.{:else}None yet.{/if}
+            {#if trustedNetworks.length}Only on these Wi-Fi networks does this phone open to the network: jam guests and paired devices on them connect directly.{:else}None yet.{/if}
             Starting a jam on a new Wi-Fi asks whether to trust it.
           </p>
         </div>
@@ -1009,10 +1027,13 @@
             </div>
             <p class="status">
               {#if p.lan.open}Reachable on the network at <span class="selectable">{p.lan.addresses.join(', ')}</span>.
+              {:else if ownPhone && wifi && !wifi.trusted}Closed on {wifi.wifi ? (wifi.ssid ?? 'this Wi-Fi') : 'mobile data'}: this phone opens to the network only on Wi-Fi you trust. Linked devices still reach it over the internet.
               {:else if p.lan.allowed}Opens to the network while a device is paired or pairing.
               {:else}Only this computer can use the engine; paired devices stay paired.{/if}
             </p>
+            {#if trustError}<p class="status">{trustError}</p>{/if}
             <div class="actions">
+              {#if ownPhone && wifi?.wifi && !wifi.trusted}<button class="button" onclick={trustNetwork}>Trust this Wi-Fi</button>{/if}
               <button class="button primary" onclick={() => (settingsView.pairing = true)}>Pair a device…</button>
             </div>
           </div>

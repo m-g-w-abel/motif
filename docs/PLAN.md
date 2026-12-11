@@ -1464,16 +1464,21 @@ an ended jam).
 
 ### Phone jams on trusted Wi-Fi (#354, 2026-12-11)
 
-On a trusted Wi-Fi a phone's jam opens the LAN listener, so browsers on the
-same Wi-Fi reach it at full speed through "Open the host's page" instead of
-the relay. Networks are told apart by SSID, which Android gives only with
+A phone opens the LAN listener at all (jam, the Other devices switch, a
+pairing code) only on a trusted Wi-Fi, and lists and accepts only that
+Wi-Fi interface's addresses, so mobile data never reaches a ticket (the
+first build gated only jams; the phone test found tickets carrying its
+mobile-data address, since Other devices was on with paired devices). On a
+trusted Wi-Fi, browsers there reach a jam at full speed through "Open the
+host's page" instead of the relay. Networks are told apart by SSID, which Android gives only with
 precise Location (asked at the first trust prompt) and Location on; without
 a name, or on mobile data, the LAN stays shut. The trust list lives in the
 shell (`apps/desktop/src/wifi.rs`, `trusted-wifi.json`), not the engine: the
 native network callback (`Metered` in `MediaPlugin.kt`, the same one that
 reports metered networks) reports the network with the window paused, and
-the shell sets one unsaved switch, `Pairing::set_jam_lan`, which replaced
-#338's `cfg!(target_os = "android")` in `lan_wanted`. Leaving the network
+the shell sets one unsaved value, `Pairing::set_lan_network` (`Any` on a
+computer, `Trusted { interface }` or `Untrusted` on a phone), which gates
+all of `lan_wanted` and replaced #338's `cfg!(target_os = "android")`. Leaving the network
 closes the listener (and LAN connections) at once; a LAN browser guest's
 reconnect notice links to the hosted page built from its ticket. Android 9
 and older report no Wi-Fi names to the callback, so they stay off the LAN.

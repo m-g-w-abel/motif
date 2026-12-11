@@ -59,6 +59,17 @@ struct Shared {
     store: crate::files::Store,
 }
 
+/// Where the engine may listen on the LAN (#354).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LanNetwork {
+    /// Any network: a computer, whose owner chose with the LAN switch.
+    Any,
+    /// Only on this interface: a phone on a Wi-Fi its user trusts.
+    Trusted { interface: String },
+    /// Nowhere: a phone on mobile data or an untrusted Wi-Fi.
+    Untrusted,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Saved {
     /// The engine's name, once renamed; else [`Inner::default_name`].
@@ -181,8 +192,8 @@ struct Inner {
     net: Option<net::Net>,
     /// [`NetState::metered`].
     metered: bool,
-    /// Whether a jam may open the LAN here ([`Pairing::set_jam_lan`]); not saved.
-    jam_lan: bool,
+    /// Which network the LAN may open on ([`Pairing::set_lan_network`]); not saved.
+    network: LanNetwork,
     /// Linked engines that said on meeting that they don't sync with this
     /// one ([`Pairing::syncs_with`]); till then they are taken to.
     sync_off_there: HashSet<String>,
@@ -264,8 +275,12 @@ impl Pairing {
                 iroh_port: None,
                 net: None,
                 metered: false,
-                // A phone's guests come through iroh and the hosted page until its shell finds a trusted Wi-Fi.
-                jam_lan: !cfg!(target_os = "android"),
+                // A phone stays off the LAN until its shell finds a trusted Wi-Fi.
+                network: if cfg!(target_os = "android") {
+                    LanNetwork::Untrusted
+                } else {
+                    LanNetwork::Any
+                },
                 sync_off_there: HashSet::new(),
                 jam: None,
                 guesting: None,
@@ -798,16 +813,20 @@ impl Pairing {
         }
     }
 
-    /// Lets a jam open the LAN, or closes it to jams (a phone off its trusted
-    /// Wi-Fi, #354): access control, like the LAN switch, but set by the
-    /// shell for the network it is on now, so not saved. Safe to repeat.
-    pub fn set_jam_lan(&self, allowed: bool) {
+    /// Says which network the LAN may open on (a phone's trusted Wi-Fi,
+    /// #354): access control, like the LAN switch, but set by the shell for
+    /// the network it is on now, so not saved. Safe to repeat.
+    pub fn set_lan_network(&self, network: LanNetwork) {
         let mut inner = self.lock();
-        if inner.jam_lan != allowed {
-            inner.jam_lan = allowed;
+        if inner.network != network {
+            inner.network = network;
             // The LAN listener follows the state (lan.rs).
             self.publish(&inner);
         }
+    }
+
+    pub(crate) fn lan_network(&self) -> LanNetwork {
+        self.lock().network.clone()
     }
 
     pub(crate) fn store(&self) -> crate::files::Store {
@@ -861,10 +880,13 @@ impl Pairing {
             .as_ref()
             .map(|c| c.expires_at_ms)
             .filter(|&at| at > engine::wall_clock_ms());
-        let wanted = inner.saved.lan
-            && (expires.is_some() || !inner.pending.is_empty() || !inner.saved.devices.is_empty())
-            // A jam opens it for the session, whatever the switch says, where the shell allows.
-            || (inner.jam.is_some() && inner.jam_lan);
+        let wanted = inner.network != LanNetwork::Untrusted
+            && (inner.saved.lan
+                && (expires.is_some()
+                    || !inner.pending.is_empty()
+                    || !inner.saved.devices.is_empty())
+                // A jam opens it for the session, whatever the switch says.
+                || inner.jam.is_some());
         (wanted, expires)
     }
 
@@ -1877,6 +1899,25 @@ mod tests {
         let saved = std::fs::read_to_string(dir.join("pairing.json")).unwrap();
         assert!(!saved.contains(&paired.token), "only the hash is kept");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// On a phone the trusted Wi-Fi gates every LAN opening, not only jams (#354).
+    #[test]
+    fn an_untrusted_network_keeps_the_lan_shut_whatever_the_switch_says() {
+        let pairing = Pairing::in_memory();
+        pairing.set_lan_network(LanNetwork::Untrusted);
+        pairing.allow_lan(true);
+        pairing.start();
+        assert!(
+            !pairing.lan_wanted().0,
+            "a pairing code on an untrusted network"
+        );
+        pairing.set_lan_network(LanNetwork::Trusted {
+            interface: "wlan0".into(),
+        });
+        assert!(pairing.lan_wanted().0);
+        pairing.set_lan_network(LanNetwork::Any);
+        assert!(pairing.lan_wanted().0, "a computer: any network");
     }
 
     #[test]

@@ -151,7 +151,7 @@ pub fn run() {
             remote::listen_along,
             remote::listening,
             remote::pause_here,
-            wifi::jam_wifi,
+            wifi::wifi_now,
             wifi::trusted_wifi,
             wifi::trust_wifi,
             wifi::forget_wifi

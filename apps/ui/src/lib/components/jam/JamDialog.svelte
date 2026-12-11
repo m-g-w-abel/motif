@@ -12,7 +12,7 @@
   import { surface } from '../../motion/surface';
   import type { JamOptions } from '../../protocol/JamOptions';
   import { WebLink } from '../../weblink';
-  import { jamWifi, trustWifi } from '../../wifi';
+  import { trustWifi, wifiNow } from '../../wifi';
   import CopyButton from '../CopyButton.svelte';
 
   /**
@@ -103,7 +103,7 @@
   async function startJam() {
     await engine.pair({ type: 'start_jam' });
     if (!isAndroid || engines.current.id !== LOCAL_ID) return;
-    const now = await jamWifi().catch(() => null);
+    const now = await wifiNow().catch(() => null);
     if (now?.wifi && !now.trusted) askTrust = { ssid: now.ssid };
   }
   async function trust() {

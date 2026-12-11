@@ -194,11 +194,16 @@ object Metered {
     return name.takeIf { it != WifiManager.UNKNOWN_SSID }?.removeSurrounding("\"")
   }
 
-  @Synchronized private fun send(capabilities: NetworkCapabilities?) {
+  private var connectivity: ConnectivityManager? = null
+
+  /** `capabilities` of `network`, the default one now; null: none. */
+  @Synchronized private fun send(network: Network?, capabilities: NetworkCapabilities?) {
     val ssid = capabilities?.let(::ssid)
     val report = JSObject()
       .put("wifi", capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
       .put("ssid", ssid)
+      // The LAN opens only on this interface, so mobile data's addresses never reach a ticket.
+      .put("interface", network?.let { connectivity?.getLinkProperties(it)?.interfaceName })
     if (capabilities != null) report.put("metered", !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
     channel?.send(report)
     named?.invoke(ssid)
@@ -208,18 +213,19 @@ object Metered {
   @Synchronized fun listen(context: Context, channel: Channel) {
     val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     callback?.let(connectivity::unregisterNetworkCallback)
+    this.connectivity = connectivity
     this.channel = channel
     channel.send(JSObject().put("metered", connectivity.isActiveNetworkMetered))
     // Names come only to a callback that asks for them (Android 12 on).
     val now = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       object : ConnectivityManager.NetworkCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = send(capabilities)
-        override fun onLost(network: Network) = send(null)
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = send(network, capabilities)
+        override fun onLost(network: Network) = send(null, null)
       }
     } else {
       object : ConnectivityManager.NetworkCallback() {
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = send(capabilities)
-        override fun onLost(network: Network) = send(null)
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = send(network, capabilities)
+        override fun onLost(network: Network) = send(null, null)
       }
     }
     connectivity.registerDefaultNetworkCallback(now)
