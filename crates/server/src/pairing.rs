@@ -1583,6 +1583,7 @@ impl Pairing {
                     })
                     .collect(),
             },
+            linked: inner.linked_engines(),
             jam: JamState {
                 session: inner.jam.as_ref().map(|session| {
                     let net = inner.net.as_ref().map(net::Net::addr);
@@ -2350,8 +2351,8 @@ mod tests {
         pairing.set_reach(&key(5), Reach::Relayed);
         assert_eq!(pairing.cant_reach(&both), None);
         assert_eq!(pairing.cant_reach(&[key(4)]).as_deref(), Some("Desk"));
-        // Guests see the same, without the host's pairing state.
-        let linked = pairing.linked_engines();
+        // Clients see the same, and guests in their jam view.
+        let linked = pairing.subscribe().borrow().linked.clone();
         let seen: Vec<_> = linked
             .iter()
             .map(|l| (l.name.as_str(), l.reachable))

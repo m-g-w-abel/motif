@@ -3,20 +3,12 @@ import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { LinkedEngine } from './protocol/LinkedEngine';
 import type { LinkState } from './protocol/LinkState';
 import type { PairedDevice } from './protocol/PairedDevice';
-import type { PairingState } from './protocol/PairingState';
 import type { Reach } from './protocol/Reach';
 import type { TrackRef } from './protocol/TrackRef';
 
 /** Whether a track's audio is on linked engines, not this one: a row of their catalog (`remote:<key>:<id>`). */
 export function elsewhere({ track }: { track: TrackRef }): boolean {
   return track.id.startsWith('remote:');
-}
-
-/** The linked engines and whether they can be reached now, from the engine's pairing state (Full clients). */
-export function linkedEngines(pairing: PairingState): LinkedEngine[] {
-  return pairing.devices.flatMap((d) =>
-    d.public_key ? [{ key: d.public_key, name: d.name, reachable: (pairing.net.links.find((l) => l.device === d.id)?.reach ?? 'unreachable') !== 'unreachable' }] : [],
-  );
 }
 
 /**
@@ -49,12 +41,15 @@ export function deviceMark(track: LibraryTrack | undefined, linked: LinkedEngine
   return away ? { title: `On ${away}, which can’t be reached now`, away: true } : { title: `On ${heldOn(track.devices, linked)}`, away: false };
 }
 
-/** An album tile's mark when some of its songs are on the linked engines `devices`; it dims while none of those can be reached. */
-export function albumMark(devices: string[] | undefined, linked: LinkedEngine[] | null): { title: string; away: boolean } | null {
+/**
+ * An album tile's mark when some of its songs are on the linked engines `devices`; it dims while none of those
+ * can be reached and none of its songs are `here`, so nothing on it can play.
+ */
+export function albumMark({ devices, here }: { devices?: string[]; here?: boolean }, linked: LinkedEngine[] | null): { title: string; away: boolean } | null {
   if (!devices?.length) return null;
   const away = awayOn(devices, linked);
   return away
-    ? { title: `Some songs are on ${away}, which can’t be reached now`, away: true }
+    ? { title: `Some songs are on ${away}, which can’t be reached now`, away: !here }
     : { title: `Some songs are on ${heldOn(devices, linked)}`, away: false };
 }
 

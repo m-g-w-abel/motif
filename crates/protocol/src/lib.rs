@@ -1209,6 +1209,8 @@ pub struct LibraryAlbum {
     pub art: Option<String>,
     /// The linked engines holding its songs that aren't here, by key.
     pub devices: Vec<String>,
+    /// Some of its songs are here.
+    pub here: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1439,6 +1441,9 @@ pub struct PairingState {
     pub lan: LanState,
     pub mpd: MpdState,
     pub net: NetState,
+    /// The linked engines by key and name, and whether they can be reached
+    /// now: which songs that are elsewhere can play.
+    pub linked: Vec<LinkedEngine>,
     pub jam: JamState,
 }
 

@@ -10,7 +10,6 @@ import type { JamCommand } from './protocol/JamCommand';
 import type { PairingCommand } from './protocol/PairingCommand';
 import type { PairingState } from './protocol/PairingState';
 import type { LinkedEngine } from './protocol/LinkedEngine';
-import { linkedEngines } from './devices';
 import type { Scope } from './protocol/Scope';
 import type { QueryResult } from './protocol/QueryResult';
 import type { PlayerState } from './protocol/PlayerState';
@@ -380,7 +379,7 @@ export class EngineClient {
   /** In a jam as a guest: the host's name, who else is in, and the rules (`pending` holds only this guest's adds). */
   jamView = $state.raw<{ host: string; guests: string[]; rules: JamRules; listen_along: boolean; linked: LinkedEngine[] } | null>(null);
   /** The engine's linked engines, which hold its songs that are elsewhere, and whether they can be reached; null if unknown. */
-  linked = $derived(this.pairing ? linkedEngines(this.pairing) : (this.jamView?.linked ?? null));
+  linked = $derived(this.pairing?.linked ?? this.jamView?.linked ?? null);
   /** Why the host let this guest go; it doesn't try again. */
   gone = $state<Gone | null>(null);
   /** This connection is a guest in a jam, not a device in control. */

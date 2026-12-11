@@ -8,4 +8,8 @@ key: string, title: string, artist: string, year: number | null, tracks: number,
 /**
  * The linked engines holding its songs that aren't here, by key.
  */
-devices: Array<string>, };
+devices: Array<string>, 
+/**
+ * Some of its songs are here.
+ */
+here: boolean, };

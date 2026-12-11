@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { albumMark, cantReach, deviceMark, deviceRows, elsewhere, linkedEngines, pageMark } from './devices';
+import { albumMark, cantReach, deviceMark, deviceRows, elsewhere, pageMark } from './devices';
 import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { PairedDevice } from './protocol/PairedDevice';
-import type { PairingState } from './protocol/PairingState';
 import type { Reach } from './protocol/Reach';
 
 const track = (path: string, devices: string[]) =>
@@ -11,17 +10,12 @@ const here = track('/music/a.flac', ['k-here']);
 const away = track('remote:k-laptop:7', ['k-laptop']);
 const both = track('remote:k-laptop:8', ['k-desk', 'k-laptop']);
 
-// What a Full client derives from the engine's pairing state; a jam guest gets the same list from the host.
+// The linked engines as the engine lists them (`PairingState.linked`, or a jam guest's `linked`), by link id.
 const pairing = (reach: Record<string, Reach>) =>
-  linkedEngines({
-    engine_key: 'k-here',
-    devices: [
-      { id: 'd1', name: 'Laptop', public_key: 'k-laptop' },
-      { id: 'd2', name: 'Desk', public_key: 'k-desk' },
-      { id: 'd3', name: 'Phone', public_key: null },
-    ],
-    net: { links: Object.entries(reach).map(([device, reach]) => ({ device, reach })) },
-  } as unknown as PairingState);
+  [
+    { key: 'k-laptop', name: 'Laptop', reachable: (reach.d1 ?? 'unreachable') !== 'unreachable' },
+    { key: 'k-desk', name: 'Desk', reachable: (reach.d2 ?? 'unreachable') !== 'unreachable' },
+  ];
 
 describe('tracks on other devices', () => {
   it('are those from a linked engine’s catalog', () => {
@@ -68,11 +62,15 @@ describe('tracks on other devices', () => {
 
 describe('album tiles', () => {
   it('are marked when some songs are elsewhere, dimmed while none of those devices can be reached', () => {
-    expect(albumMark([], pairing({}))).toBeNull();
-    expect(albumMark(undefined, pairing({}))).toBeNull();
-    expect(albumMark(['k-desk', 'k-laptop'], pairing({ d1: 'relayed' }))).toEqual({ title: 'Some songs are on Desk or Laptop', away: false });
-    expect(albumMark(['k-laptop'], pairing({}))).toEqual({ title: 'Some songs are on Laptop, which can’t be reached now', away: true });
-    expect(albumMark(['k-laptop'], null)).toEqual({ title: 'Some songs are on another device', away: false });
+    expect(albumMark({ devices: [], here: true }, pairing({}))).toBeNull();
+    expect(albumMark({}, pairing({}))).toBeNull();
+    expect(albumMark({ devices: ['k-desk', 'k-laptop'], here: false }, pairing({ d1: 'relayed' }))).toEqual({ title: 'Some songs are on Desk or Laptop', away: false });
+    expect(albumMark({ devices: ['k-laptop'], here: false }, pairing({}))).toEqual({ title: 'Some songs are on Laptop, which can’t be reached now', away: true });
+    expect(albumMark({ devices: ['k-laptop'], here: false }, null)).toEqual({ title: 'Some songs are on another device', away: false });
+  });
+
+  it('stay lit while some of their songs are here', () => {
+    expect(albumMark({ devices: ['k-laptop'], here: true }, pairing({}))).toEqual({ title: 'Some songs are on Laptop, which can’t be reached now', away: false });
   });
 });
 

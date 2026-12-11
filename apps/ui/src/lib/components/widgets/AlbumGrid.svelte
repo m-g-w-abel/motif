@@ -81,6 +81,7 @@
     duration_ms: number;
     year?: number | null;
     devices?: string[];
+    here?: boolean;
     art?: string | null;
     /** For the placeholder artwork when there is no real artwork. */
     track?: TrackRef;
@@ -564,7 +565,7 @@
     >
       {#each visible as i (card(i)?.key ?? `#${i}`)}
         {@const album = card(i)}
-        {@const cloud = album && albumMark(album.devices, engine.linked)}
+        {@const cloud = album && albumMark(album, engine.linked)}
         <li>
           {#if album}
             <button
