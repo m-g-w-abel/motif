@@ -2,6 +2,7 @@
 import type { Connection } from "./Connection";
 import type { JamState } from "./JamState";
 import type { LanState } from "./LanState";
+import type { LinkedEngine } from "./LinkedEngine";
 import type { MpdState } from "./MpdState";
 import type { NetState } from "./NetState";
 import type { PairedDevice } from "./PairedDevice";
@@ -27,4 +28,9 @@ pending: Array<PendingDevice>, devices: Array<PairedDevice>, connected: Array<Co
 /**
  * Newest last, capped.
  */
-log: Array<PairingLogEntry>, lan: LanState, mpd: MpdState, net: NetState, jam: JamState, };
+log: Array<PairingLogEntry>, lan: LanState, mpd: MpdState, net: NetState, 
+/**
+ * The linked engines by key and name, and whether they can be reached
+ * now: which songs that are elsewhere can play.
+ */
+linked: Array<LinkedEngine>, jam: JamState, };

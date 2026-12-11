@@ -184,7 +184,7 @@
       : undefined,
   );
   const first = $derived(rows[0]);
-  const pageCloud = $derived(page ? pageMark(rows.map((r) => r.details), engine.pairing) : null);
+  const pageCloud = $derived(page ? pageMark(rows.map((r) => r.details), engine.linked) : null);
   /** The page's album or playlist as a member of the Downloaded group, and, with songs elsewhere or in the group, its Download or Remove download. */
   const member: Downloadable | null = view.kind === 'album' ? { kind: 'album', album: view.key } : view.kind === 'playlist' ? { kind: 'playlist', id: view.id } : null;
   const download = $derived(member && (pageCloud || downloads.has(member)) ? downloads.items([member])[0] : undefined);

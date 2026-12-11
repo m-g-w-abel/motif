@@ -787,21 +787,29 @@ mod tests {
             "paths stay home: {}",
             remote.track.id
         );
-        let QueryResult::Albums { albums, .. } = a
-            .library
-            .query(LibraryQuery::Albums {
+        let albums = |e: &Engine| {
+            let query = LibraryQuery::Albums {
                 search: None,
                 artist: None,
                 sort: vec![],
                 offset: 0,
                 limit: 10,
                 filter: TrackFilter::default(),
-            })
-            .unwrap()
-        else {
-            panic!()
+            };
+            let QueryResult::Albums { albums, .. } = e.library.query(query).unwrap() else {
+                panic!()
+            };
+            albums
         };
+        let shown_albums = albums;
+        let albums = shown_albums(&a);
         assert_eq!(albums[0].tracks, 4);
+        assert_eq!(
+            albums[0].devices,
+            keys(&["b"]),
+            "where its songs that aren't here are"
+        );
+        assert!(albums[0].here, "some of its songs are here");
         let QueryResult::Tracks { total, .. } = a
             .library
             .query(LibraryQuery::Tracks {
@@ -841,6 +849,9 @@ mod tests {
             "{:?}",
             a.shown()
         );
+        // None of its songs here any more.
+        a.sql("DELETE FROM tracks WHERE device = ''");
+        assert!(!shown_albums(&a)[0].here);
     }
 
     #[test]

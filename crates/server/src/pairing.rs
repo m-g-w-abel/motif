@@ -16,9 +16,10 @@ use std::{
 use axum::http::StatusCode;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use protocol::{
-    Connection, JamJoin, JamJoined, JamState, LanState, LinkState, Listening, MpdState, NetState,
-    PairRequest, Paired, PairedDevice, PairingAction, PairingCode, PairingCommand, PairingLogEntry,
-    PairingState, PendingDevice, Preset, Qualities, Quality, QualityFor, Reach, Scope,
+    Connection, JamJoin, JamJoined, JamState, LanState, LinkState, LinkedEngine, Listening,
+    MpdState, NetState, PairRequest, Paired, PairedDevice, PairingAction, PairingCode,
+    PairingCommand, PairingLogEntry, PairingState, PendingDevice, Preset, Qualities, Quality,
+    QualityFor, Reach, Scope,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, oneshot, watch};
@@ -747,12 +748,42 @@ impl Pairing {
         }
     }
 
-    /// What `guest` sees of its jam: the host's name, the guests' and the
-    /// rules.
-    pub(crate) fn jam_view(&self, guest: u32) -> Option<(String, Vec<String>, protocol::JamRules)> {
+    /// What `guest` sees of its jam: the host's name, the guests', the
+    /// rules and the linked engines.
+    pub(crate) fn jam_view(
+        &self,
+        guest: u32,
+    ) -> Option<(String, Vec<String>, protocol::JamRules, Vec<LinkedEngine>)> {
         let inner = self.lock();
         let (guests, rules) = inner.jam.as_ref()?.names(guest)?;
-        Some((inner.name(), guests, rules))
+        Some((inner.name(), guests, rules, inner.linked_engines()))
+    }
+
+    /// The linked engines, by key and name, and whether they can be reached now.
+    pub(crate) fn linked_engines(&self) -> Vec<LinkedEngine> {
+        self.lock().linked_engines()
+    }
+
+    /// Where a song held only on the engines `keys` is (“Desk or Laptop”)
+    /// while none of them can be reached; `None` if one can, or none hold it.
+    pub(crate) fn cant_reach(&self, keys: &[String]) -> Option<String> {
+        if keys.is_empty() {
+            return None;
+        }
+        let linked = self.linked_engines();
+        let holders: Vec<_> = keys
+            .iter()
+            .map(|k| linked.iter().find(|l| &l.key == k))
+            .collect();
+        if holders.iter().flatten().any(|l| l.reachable) {
+            return None;
+        }
+        let names: Vec<_> = holders.iter().flatten().map(|l| l.name.as_str()).collect();
+        Some(if names.is_empty() {
+            "another device".into()
+        } else {
+            names.join(" or ")
+        })
     }
 
     pub(crate) fn set_guesting(&self, guesting: Option<&str>) {
@@ -1552,6 +1583,7 @@ impl Pairing {
                     })
                     .collect(),
             },
+            linked: inner.linked_engines(),
             jam: JamState {
                 session: inner.jam.as_ref().map(|session| {
                     let net = inner.net.as_ref().map(net::Net::addr);
@@ -1635,6 +1667,22 @@ fn new_code(inner: &mut Inner) -> PairingCode {
 }
 
 impl Inner {
+    fn linked_engines(&self) -> Vec<LinkedEngine> {
+        let reach = |key: &str| self.reach.get(key).copied().unwrap_or(Reach::Unreachable);
+        self.saved
+            .devices
+            .iter()
+            .filter_map(|d| {
+                let key = linked_key(d)?;
+                Some(LinkedEngine {
+                    key: key.to_owned(),
+                    name: d.device.name.clone(),
+                    reachable: reach(key) != Reach::Unreachable,
+                })
+            })
+            .collect()
+    }
+
     fn name(&self) -> String {
         self.saved
             .name
@@ -2284,6 +2332,32 @@ mod tests {
             links(&pairing).iter().all(|l| l.device != paired.device),
             "a device without an engine isn't linked"
         );
+    }
+
+    #[test]
+    fn songs_only_on_unreachable_engines_say_where_they_are() {
+        let pairing = Pairing::in_memory();
+        pairing.link("192.168.1.5:7700", &key(4), &[]).unwrap();
+        pairing.met(&key(4), net::PeerAddr::default(), Some("Desk"));
+        pairing.link("192.168.1.6:7700", &key(5), &[]).unwrap();
+        pairing.met(&key(5), net::PeerAddr::default(), Some("Laptop"));
+        let both = [key(4), key(5)];
+        assert_eq!(pairing.cant_reach(&both).as_deref(), Some("Desk or Laptop"));
+        assert_eq!(
+            pairing.cant_reach(&[key(9)]).as_deref(),
+            Some("another device")
+        );
+        assert_eq!(pairing.cant_reach(&[]), None, "nothing elsewhere");
+        pairing.set_reach(&key(5), Reach::Relayed);
+        assert_eq!(pairing.cant_reach(&both), None);
+        assert_eq!(pairing.cant_reach(&[key(4)]).as_deref(), Some("Desk"));
+        // Clients see the same, and guests in their jam view.
+        let linked = pairing.subscribe().borrow().linked.clone();
+        let seen: Vec<_> = linked
+            .iter()
+            .map(|l| (l.name.as_str(), l.reachable))
+            .collect();
+        assert_eq!(seen, [("Desk", false), ("Laptop", true)]);
     }
 
     #[test]

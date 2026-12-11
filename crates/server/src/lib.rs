@@ -817,9 +817,9 @@ async fn session(
                         }
                     }
                     if let Who::Guest(guest) = publisher_who {
-                        let Some((host, guests, rules)) = pairing_handle.jam_view(guest) else { continue };
+                        let Some((host, guests, rules, linked)) = pairing_handle.jam_view(guest) else { continue };
                         let listen_along = !cfg!(target_os = "android");
-                        let event = Event::Jam { host, guests, rules, listen_along };
+                        let event = Event::Jam { host, guests, rules, listen_along, linked };
                         if jam.as_ref() == Some(&event) {
                             continue;
                         }
@@ -1992,6 +1992,12 @@ mod tests {
         }
         let add = r#"{"id":1,"jam":{"type":"add","client_id":1,"tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
         assert_eq!(reply_error(&mut ws, add).await, None);
+        // A song only on a linked engine the host can't reach is refused (#351).
+        let away = r#"{"id":1,"jam":{"type":"add","client_id":2,"tracks":[{"source":"local","id":"remote:k:1","title":"Song"}]}}"#;
+        assert_eq!(
+            reply_error(&mut ws, away).await.as_deref(),
+            Some("“Song” is on another device, which can’t be reached now")
+        );
         for json in [
             // Adds go through the jam's rules, not the queue.
             r#"{"id":1,"command":{"type":"enqueue","tracks":[]}}"#,

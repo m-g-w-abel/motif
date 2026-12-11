@@ -258,7 +258,7 @@
         {@const details = data.details?.(i)}
         {@const key = data.key(i)}
         {@const error = data.error?.(i)}
-        {@const mark = deviceMark(details, engine.pairing)}
+        {@const mark = deviceMark(details, engine.linked)}
         {@const song = track ? downloads.song(track) : null}
         <li>
           {#if track}
