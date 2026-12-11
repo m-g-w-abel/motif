@@ -9,6 +9,8 @@ import type { LibraryStatus } from './protocol/LibraryStatus';
 import type { JamCommand } from './protocol/JamCommand';
 import type { PairingCommand } from './protocol/PairingCommand';
 import type { PairingState } from './protocol/PairingState';
+import type { LinkedEngine } from './protocol/LinkedEngine';
+import { linkedEngines } from './devices';
 import type { Scope } from './protocol/Scope';
 import type { QueryResult } from './protocol/QueryResult';
 import type { PlayerState } from './protocol/PlayerState';
@@ -376,7 +378,9 @@ export class EngineClient {
   /** The engine refused this device: never paired, or its token was revoked. */
   unpaired = $state(false);
   /** In a jam as a guest: the host's name, who else is in, and the rules (`pending` holds only this guest's adds). */
-  jamView = $state.raw<{ host: string; guests: string[]; rules: JamRules; listen_along: boolean } | null>(null);
+  jamView = $state.raw<{ host: string; guests: string[]; rules: JamRules; listen_along: boolean; linked: LinkedEngine[] } | null>(null);
+  /** The engine's linked engines, which hold its songs that are elsewhere, and whether they can be reached; null if unknown. */
+  linked = $derived(this.pairing ? linkedEngines(this.pairing) : (this.jamView?.linked ?? null));
   /** Why the host let this guest go; it doesn't try again. */
   gone = $state<Gone | null>(null);
   /** This connection is a guest in a jam, not a device in control. */
@@ -912,8 +916,8 @@ export class EngineClient {
         } else if (message.event.type === 'pairing') {
           this.pairing = message.event.state;
         } else if (message.event.type === 'jam') {
-          const { host, guests, rules, listen_along } = message.event;
-          this.jamView = { host, guests, rules, listen_along };
+          const { host, guests, rules, listen_along, linked } = message.event;
+          this.jamView = { host, guests, rules, listen_along, linked };
         } else if (message.event.type === 'listen') {
           browserListen.heard(message);
         } else if (message.event.type === 'bands') {

@@ -802,6 +802,11 @@ mod tests {
             panic!()
         };
         assert_eq!(albums[0].tracks, 4);
+        assert_eq!(
+            albums[0].devices,
+            keys(&["b"]),
+            "where its songs that aren't here are"
+        );
         let QueryResult::Tracks { total, .. } = a
             .library
             .query(LibraryQuery::Tracks {

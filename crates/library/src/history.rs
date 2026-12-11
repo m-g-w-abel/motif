@@ -7,7 +7,7 @@ use protocol::{PlayedTrack, QueryResult, TrackRef};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    Library, Result, TRACK_COLUMNS, db, library_album, library_track,
+    ALBUM_DEVICES, Library, Result, TRACK_COLUMNS, db, library_album, library_track,
     sync::{self, Op},
 };
 
@@ -107,7 +107,7 @@ impl Library {
         )?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {key} AS k, coalesce(album, ''), coalesce(album_artist, artist, ''), min(coalesce(original_year, year)),
-                    count(*), sum(coalesce(duration_ms, 0)), {art}
+                    count(*), sum(coalesce(duration_ms, 0)), {art}, {ALBUM_DEVICES}
              FROM tracks JOIN (
                  SELECT {key} AS played_key, max(played_at) AS last
                  FROM {played} GROUP BY played_key

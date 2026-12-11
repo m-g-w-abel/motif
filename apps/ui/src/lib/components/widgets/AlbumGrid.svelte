@@ -21,6 +21,7 @@
   import { sortLabel, viewSort } from '../../sort.svelte';
   import Icon from '../Icon.svelte';
   import DownloadMark from '../DownloadMark.svelte';
+  import { albumMark } from '../../devices';
   import Artwork from '../player/Artwork.svelte';
   import { gridRows } from '../../gridRows';
   import Scrollbar from '../Scrollbar.svelte';
@@ -79,6 +80,7 @@
     tracks: number;
     duration_ms: number;
     year?: number | null;
+    devices?: string[];
     art?: string | null;
     /** For the placeholder artwork when there is no real artwork. */
     track?: TrackRef;
@@ -562,6 +564,7 @@
     >
       {#each visible as i (card(i)?.key ?? `#${i}`)}
         {@const album = card(i)}
+        {@const cloud = album && albumMark(album.devices, engine.linked)}
         <li>
           {#if album}
             <button
@@ -572,6 +575,7 @@
               onkeydown={(e) => onKey(e, i, album)}
               use:menu={() => menuFor(album)}
               class:playing={album.key === playingKey}
+              class:away={cloud?.away}
               class:focused={picked.has(album.key) || album.key === view.browse.focusAlbum}
               aria-pressed={picked.has(album.key)}
               title={items === 'playlists'
@@ -589,6 +593,8 @@
               {/if}
               {#if downloads.has(memberOf(album.key))}
                 <span class="downloaded" title="Downloaded" aria-label="Downloaded"><DownloadMark member={memberOf(album.key)} size={14} /></span>
+              {:else if cloud}
+                <span class="cloud" title={cloud.title} aria-label={cloud.title}><Icon name="cloud" size={14} /></span>
               {/if}
               {#if selecting}
                 <span class="check" class:on={picked.has(album.key)} aria-hidden="true">
@@ -692,7 +698,12 @@
   }
 
   /* In the Downloaded group: a mark in the cover's other corner, or before a row's end. */
-  .downloaded {
+  .away > :not(.cloud) {
+    opacity: 0.45;
+  }
+
+  .downloaded,
+  .cloud {
     position: absolute;
     top: 6px;
     left: 6px;
@@ -705,7 +716,8 @@
     color: var(--text);
   }
 
-  .rows .downloaded {
+  .rows .downloaded,
+  .rows .cloud {
     position: static;
     margin-left: auto;
     background: none;
@@ -713,7 +725,8 @@
     flex: none;
   }
 
-  .rows .downloaded:has(+ .check) {
+  .rows .downloaded:has(+ .check),
+  .rows .cloud:has(+ .check) {
     margin-right: 28px;
   }
 

@@ -64,7 +64,7 @@ export type SongListData = Pick<
 function reachable(engine: EngineClient, details: (i: number) => LibraryTrack | undefined, play: (start: number) => void | Promise<unknown>) {
   return (start: number) => {
     const t = details(start);
-    const away = cantReach(t, engine.pairing);
+    const away = cantReach(t, engine.linked);
     // shortcut: only the chosen song is checked; later unreachable ones go in, and the engine (#243) fails them with a reason.
     if (!away) return play(start);
     engine.error = `“${t?.track.title ?? 'This song'}” is on ${away}, which can’t be reached now.`;

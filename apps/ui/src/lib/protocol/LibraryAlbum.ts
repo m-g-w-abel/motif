@@ -4,4 +4,8 @@ export type LibraryAlbum = {
 /**
  * Album artist and title, as used by [`LibraryQuery::PlayAlbum`].
  */
-key: string, title: string, artist: string, year: number | null, tracks: number, duration_ms: number, art: string | null, };
+key: string, title: string, artist: string, year: number | null, tracks: number, duration_ms: number, art: string | null, 
+/**
+ * The linked engines holding its songs that aren't here, by key.
+ */
+devices: Array<string>, };

@@ -36,6 +36,9 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   quality, and paired devices connect directly. Elsewhere, and on mobile
   data, everything goes over the internet, and a jam carries on when you
   leave. Settings → Devices lists the trusted networks, each removable.
+- **See which songs can play in a jam**: guests now see the cloud mark on the
+  host's songs kept on its other devices, dimmed while that device is off,
+  and adding one says where it is. Album tiles show the cloud mark too.
 
 ## Phase 6: Sync
 

@@ -242,7 +242,7 @@ impl Library {
                 )?;
                 let mut stmt = conn.prepare(&format!(
                     "SELECT {key} AS k, coalesce(album, ''), coalesce(album_artist, artist, ''), min(coalesce(original_year, year)),
-                            count(*), sum(coalesce(duration_ms, 0)), {art}
+                            count(*), sum(coalesce(duration_ms, 0)), {art}, {ALBUM_DEVICES}
                      FROM tracks WHERE {filter} GROUP BY k {order} LIMIT ?2 OFFSET ?3",
                     key = db::ALBUM_KEY,
                     art = db::ALBUM_ART,
@@ -1181,6 +1181,9 @@ fn words_match(search: &[String], text: &str) -> bool {
     search.iter().all(|w| text.iter().any(|t| t.starts_with(w)))
 }
 
+/// An album's [`LibraryAlbum::devices`]: its rows from linked engines' catalogs.
+pub(crate) const ALBUM_DEVICES: &str = "group_concat(DISTINCT nullif(device, ''))";
+
 fn library_album(r: &Row<'_>) -> rusqlite::Result<LibraryAlbum> {
     Ok(LibraryAlbum {
         key: r.get(0)?,
@@ -1190,6 +1193,16 @@ fn library_album(r: &Row<'_>) -> rusqlite::Result<LibraryAlbum> {
         tracks: r.get(4)?,
         duration_ms: r.get::<_, i64>(5)? as u64,
         art: r.get(6)?,
+        devices: {
+            let devices: Option<String> = r.get(7)?;
+            let mut devices: Vec<String> = devices
+                .iter()
+                .flat_map(|d| d.split(','))
+                .map(str::to_string)
+                .collect();
+            devices.sort();
+            devices
+        },
     })
 }
 

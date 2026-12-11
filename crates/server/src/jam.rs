@@ -537,6 +537,7 @@ pub(crate) async fn run(state: &AppState, who: &Who, command: JamCommand) -> Res
     };
     match command {
         JamCommand::Add { client_id, tracks } => {
+            unreachable_song(state, &tracks)?;
             let add = pairing.with_jam(|s| s.rules.submit(member, &name, client_id, tracks))??;
             if let Submit::Place(tracks) = add {
                 place(state, member, &name, tracks).await?;
@@ -584,6 +585,36 @@ pub(crate) async fn run(state: &AppState, who: &Who, command: JamCommand) -> Res
         JamCommand::Deny { pending } => {
             host_only("denies adds")?;
             pairing.with_jam(|s| s.rules.deny(Member::Host, pending))??;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses songs held only on linked engines that can't be reached now,
+/// saying where they are (#351): the host couldn't play them.
+fn unreachable_song(state: &AppState, tracks: &[TrackRef]) -> Result<(), String> {
+    for track in tracks {
+        let Some((key, _)) = track
+            .id
+            .strip_prefix("remote:")
+            .and_then(|r| r.split_once(':'))
+        else {
+            continue;
+        };
+        let copies = state
+            .library
+            .as_ref()
+            .map(|l| l.copies(track))
+            .unwrap_or_default();
+        let mut keys: Vec<_> = copies.into_iter().map(|(key, _)| key).collect();
+        if keys.is_empty() {
+            keys.push(key.to_owned());
+        }
+        if let Some(away) = state.pairing.cant_reach(&keys) {
+            let title = track.title.as_deref().unwrap_or("This song");
+            return Err(format!(
+                "“{title}” is on {away}, which can’t be reached now"
+            ));
         }
     }
     Ok(())

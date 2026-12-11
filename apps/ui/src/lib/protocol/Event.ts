@@ -2,6 +2,7 @@
 import type { IntegrationSettings } from "./IntegrationSettings";
 import type { JamRules } from "./JamRules";
 import type { LibraryStatus } from "./LibraryStatus";
+import type { LinkedEngine } from "./LinkedEngine";
 import type { ListenNow } from "./ListenNow";
 import type { PairingState } from "./PairingState";
 import type { PlayerState } from "./PlayerState";
@@ -25,4 +26,9 @@ rules: JamRules,
  * Whether guests may play along ([`ClientMessage::Listen`]):
  * phones host no listen-along.
  */
-listen_along: boolean, } | { "type": "listen", now: ListenNow | null, };
+listen_along: boolean, 
+/**
+ * The host's linked engines, which hold its `remote:` songs: guests
+ * mark and dim those as the host does (#351).
+ */
+linked: Array<LinkedEngine>, } | { "type": "listen", now: ListenNow | null, };

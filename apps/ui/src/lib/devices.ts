@@ -1,5 +1,6 @@
 import type { SavedEngine } from './engines';
 import type { LibraryTrack } from './protocol/LibraryTrack';
+import type { LinkedEngine } from './protocol/LinkedEngine';
 import type { LinkState } from './protocol/LinkState';
 import type { PairedDevice } from './protocol/PairedDevice';
 import type { PairingState } from './protocol/PairingState';
@@ -11,38 +12,58 @@ export function elsewhere({ track }: { track: TrackRef }): boolean {
   return track.id.startsWith('remote:');
 }
 
-/**
- * The devices holding a track that is elsewhere (“Laptop or Desk”) while none of them can be reached, so it
- * can't play now; null if one can, the track is here, or reach is unknown (only Full clients get `pairing`).
- */
-export function cantReach(track: LibraryTrack | undefined, pairing: PairingState | null): string | null {
-  if (!track || !pairing || !elsewhere(track)) return null;
-  const reached = holders(track, pairing).some((d) => d && (pairing.net.links.find((l) => l.device === d.id)?.reach ?? 'unreachable') !== 'unreachable');
-  return reached ? null : heldOn(track, pairing);
+/** The linked engines and whether they can be reached now, from the engine's pairing state (Full clients). */
+export function linkedEngines(pairing: PairingState): LinkedEngine[] {
+  return pairing.devices.flatMap((d) =>
+    d.public_key ? [{ key: d.public_key, name: d.name, reachable: (pairing.net.links.find((l) => l.device === d.id)?.reach ?? 'unreachable') !== 'unreachable' }] : [],
+  );
 }
 
-/** The paired devices holding a track, by name (“Laptop or Desk”). */
-export function heldOn(track: LibraryTrack, pairing: PairingState | null): string {
-  const names = holders(track, pairing).map((d) => d?.name).filter((n) => n !== undefined);
+/**
+ * The devices holding a track that is elsewhere (“Laptop or Desk”) while none of them can be reached, so it
+ * can't play now; null if one can, the track is here, or reach is unknown (`linked` null).
+ */
+export function cantReach(track: LibraryTrack | undefined, linked: LinkedEngine[] | null): string | null {
+  if (!track || !elsewhere(track)) return null;
+  return awayOn(track.devices, linked);
+}
+
+/** Where the engines `keys` are (“Laptop or Desk”) while none can be reached; null if one can or reach is unknown. */
+function awayOn(keys: string[], linked: LinkedEngine[] | null): string | null {
+  if (!linked || holders(keys, linked).some((d) => d?.reachable)) return null;
+  return heldOn(keys, linked);
+}
+
+/** The linked engines `keys`, by name (“Laptop or Desk”). */
+function heldOn(keys: string[], linked: LinkedEngine[] | null): string {
+  const names = holders(keys, linked).map((d) => d?.name).filter((n) => n !== undefined);
   return names.length ? names.join(' or ') : 'another device';
 }
 
-const holders = (track: LibraryTrack, pairing: PairingState | null) =>
-  track.devices.map((key) => pairing?.devices.find((d) => d.public_key === key));
+const holders = (keys: string[], linked: LinkedEngine[] | null) => keys.map((key) => linked?.find((d) => d.key === key));
 
 /** A row's device mark: what its tooltip says, and whether the row dims; null for a song here. */
-export function deviceMark(track: LibraryTrack | undefined, pairing: PairingState | null): { title: string; away: boolean } | null {
+export function deviceMark(track: LibraryTrack | undefined, linked: LinkedEngine[] | null): { title: string; away: boolean } | null {
   if (!track || !elsewhere(track)) return null;
-  const away = cantReach(track, pairing);
-  return away ? { title: `On ${away}, which can’t be reached now`, away: true } : { title: `On ${heldOn(track, pairing)}`, away: false };
+  const away = cantReach(track, linked);
+  return away ? { title: `On ${away}, which can’t be reached now`, away: true } : { title: `On ${heldOn(track.devices, linked)}`, away: false };
+}
+
+/** An album tile's mark when some of its songs are on the linked engines `devices`; it dims while none of those can be reached. */
+export function albumMark(devices: string[] | undefined, linked: LinkedEngine[] | null): { title: string; away: boolean } | null {
+  if (!devices?.length) return null;
+  const away = awayOn(devices, linked);
+  return away
+    ? { title: `Some songs are on ${away}, which can’t be reached now`, away: true }
+    : { title: `Some songs are on ${heldOn(devices, linked)}`, away: false };
 }
 
 /** An album's or playlist's page mark when any of its songs is elsewhere; it dims while none of those can be reached. */
-export function pageMark(tracks: (LibraryTrack | undefined)[], pairing: PairingState | null): { title: string; away: boolean } | null {
+export function pageMark(tracks: (LibraryTrack | undefined)[], linked: LinkedEngine[] | null): { title: string; away: boolean } | null {
   const away = tracks.filter((t): t is LibraryTrack => t !== undefined && elsewhere(t));
   if (!away.length) return null;
-  const names = [...new Set(away.flatMap((t) => holders(t, pairing).map((d) => d?.name ?? 'another device')))].join(' or ');
-  return away.every((t) => cantReach(t, pairing))
+  const names = [...new Set(away.flatMap((t) => holders(t.devices, linked).map((d) => d?.name ?? 'another device')))].join(' or ');
+  return away.every((t) => cantReach(t, linked))
     ? { title: `Some songs are on ${names}, which can’t be reached now`, away: true }
     : { title: `Some songs are on ${names}`, away: false };
 }

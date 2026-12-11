@@ -331,6 +331,9 @@ pub enum Event {
         /// Whether guests may play along ([`ClientMessage::Listen`]):
         /// phones host no listen-along.
         listen_along: bool,
+        /// The host's linked engines, which hold its `remote:` songs: guests
+        /// mark and dim those as the host does (#351).
+        linked: Vec<LinkedEngine>,
     },
     /// What the host plays, to a guest listening along
     /// ([`ClientMessage::Listen`]): when it changes and every second.
@@ -1204,6 +1207,8 @@ pub struct LibraryAlbum {
     #[ts(type = "number")]
     pub duration_ms: u64,
     pub art: Option<String>,
+    /// The linked engines holding its songs that aren't here, by key.
+    pub devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1778,6 +1783,16 @@ pub enum QualityFor {
     Stream,
     Metered,
     Download,
+}
+
+/// A linked engine as a jam guest sees it: what holds the host's songs
+/// that are elsewhere, and whether the host can reach it now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct LinkedEngine {
+    pub key: String,
+    pub name: String,
+    pub reachable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
