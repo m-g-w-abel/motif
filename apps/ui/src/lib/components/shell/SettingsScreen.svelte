@@ -2,7 +2,9 @@
   import { PRESETS, presetOf } from '../../access';
   import { QUALITIES } from '../../downloads.svelte';
   import { getApp } from '../../context';
+  import type { MobileData } from '../../protocol/MobileData';
   import type { Preset } from '../../protocol/Preset';
+  import type { SourceKind } from '../../protocol/SourceKind';
   import type { Quality } from '../../protocol/Quality';
   import type { QualityFor } from '../../protocol/QualityFor';
   import type { Scope } from '../../protocol/Scope';
@@ -119,6 +121,21 @@
     engine.run({ type: 'set_decoders', order });
   }
 
+  const SOURCE_KINDS: Record<SourceKind, string> = {
+    here: 'Files on this device (own or downloaded)',
+    linked_lan: 'Linked devices on this network',
+    media_server: 'Media servers',
+    linked_internet: 'Linked devices over the internet',
+    lossless_web: 'Lossless web sources',
+    soundcloud: 'SoundCloud',
+    youtube: 'YouTube',
+    other_web: 'Other streaming sources',
+  };
+  const MOBILE_DATA: [MobileData, string][] = [
+    ['stream', 'Stream'],
+    ['lowest_quality', 'Lowest quality'],
+    ['no_streaming', "Don't stream"],
+  ];
   const REPLAY_GAIN_MODES: [ReplayGainMode, string][] = [
     ['off', 'Off'],
     ['track', 'Track'],
@@ -884,6 +901,33 @@
           </div>
         {:else if !engine.player}
           <p class="status">Not connected to the engine.</p>
+        {/if}
+
+        {#if engine.sources}
+          {@const ranking = engine.sources.ranking}
+          <div class="row">
+            <span class="label">Play songs from</span>
+            <ReorderList
+              items={ranking.order}
+              label="Play songs from"
+              key={(kind) => kind}
+              onmove={(from, to) => engine.setRanking({ ...ranking, order: moveItem(ranking.order, from, to) })}
+            >
+              {#snippet row(kind)}
+                <span>{SOURCE_KINDS[kind]}</span>
+              {/snippet}
+            </ReorderList>
+            <p class="status">A song plays from the first of these that has it and can be reached now. A source pinned to the song (Sources… in its menu) comes first.</p>
+          </div>
+          <div class="row">
+            <span class="label">Streaming on mobile data</span>
+            <div class="segmented" role="radiogroup" aria-label="Streaming on mobile data">
+              {#each MOBILE_DATA as [value, text] (value)}
+                <button role="radio" aria-checked={ranking.mobile_data === value} class:active={ranking.mobile_data === value} onclick={() => engine.setRanking({ ...ranking, mobile_data: value })}>{text}</button>
+              {/each}
+            </div>
+            <p class="status">On a metered network: stream as usual, the smallest stream a song has, or only files on this device.</p>
+          </div>
         {/if}
       {:else if group === 'keyboard'}
         <div class="row">

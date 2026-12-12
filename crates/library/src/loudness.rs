@@ -142,6 +142,69 @@ fn measure_one(shared: &Shared, path: &Path) {
     }
 }
 
+/// Integrated loudness in LUFS (`None` if silent) and sample peak of
+/// `source`, decoded as the engine plays it.
+pub fn measure_source(source: &engine::Source) -> Result<(Option<f64>, f64), String> {
+    use engine::audio::decoder;
+    let mut decoder = decoder::open(source, &decoder::all())?;
+    let mut meter = EbuR128::new(
+        decoder.channels() as u32,
+        decoder.sample_rate(),
+        Mode::I | Mode::SAMPLE_PEAK,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut samples = Vec::new();
+    while decoder.decode(&mut samples)? {
+        let _ = meter.add_frames_f32(&samples);
+        samples.clear();
+    }
+    let _ = meter.add_frames_f32(&samples);
+    let lufs = meter.loudness_global().map_err(|e| e.to_string())?;
+    let peak = (0..meter.channels())
+        .filter_map(|c| meter.sample_peak(c).ok())
+        .fold(0.0, f64::max);
+    Ok((lufs.is_finite().then_some(lufs), peak))
+}
+
+/// Measures a streamed song on a thread of its own and keeps it as `key`
+/// in `loudness`, once per start: it fetches the stream a second time.
+// shortcut: measures a second copy of the stream; measure what playback decodes if the extra data matters.
+pub(crate) fn request_stream(shared: &Arc<Shared>, key: &str, source: engine::Source) {
+    if !shared.streams.lock().unwrap().insert(key.to_owned()) {
+        return;
+    }
+    let (shared, key) = (shared.clone(), key.to_owned());
+    let run = move || -> rusqlite::Result<()> {
+        let conn = Connection::open(&shared.db_path)?;
+        conn.busy_timeout(Duration::from_secs(30))?;
+        let known = conn
+            .query_row("SELECT 1 FROM loudness WHERE hash = ?1", [&key], |_| Ok(()))
+            .optional()?;
+        if known.is_some() {
+            return Ok(());
+        }
+        match measure_source(&source) {
+            Ok((lufs, peak)) => {
+                conn.execute(
+                    "INSERT OR REPLACE INTO loudness (hash, lufs, peak) VALUES (?1, ?2, ?3)",
+                    params![key, lufs, peak],
+                )?;
+                shared.measured.store(true, Ordering::Relaxed);
+            }
+            Err(err) => tracing::debug!(%err, key, "can't measure a stream's loudness"),
+        }
+        Ok(())
+    };
+    std::thread::Builder::new()
+        .name("loudness".into())
+        .spawn(move || {
+            if let Err(err) = run() {
+                tracing::warn!(%err, "can't cache loudness");
+            }
+        })
+        .ok();
+}
+
 /// Album gain and peak from its tracks' (loudness in LUFS, `None` if
 /// silent; peak; duration in ms). The album's loudness is the
 /// duration-weighted energy mean of its tracks'.

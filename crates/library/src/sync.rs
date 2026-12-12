@@ -109,6 +109,21 @@ pub enum Op {
         device: String,
         seq: u64,
     },
+    /// The song was found on a streaming source (matches.rs).
+    Matched {
+        track: Track,
+        found: crate::Match,
+    },
+    /// "Wrong match": that source isn't the song.
+    WrongMatch {
+        track: Track,
+        at: crate::Where,
+    },
+    /// "Pin this source", or unpinned with `None`.
+    Pin {
+        track: Track,
+        at: Option<crate::Where>,
+    },
 }
 
 /// A play a service may still lack ([`Library::unscrobbled`]).
@@ -248,7 +263,7 @@ impl Library {
     /// Applies ops from another engine. Ones already here are skipped, so a
     /// sync interrupted halfway resumes; each engine's must come in order.
     pub fn merge(&self, ops: Vec<Logged>) -> Result<()> {
-        let (mut plays, mut playlists, mut ratings) = (false, false, false);
+        let (mut plays, mut playlists, mut ratings, mut sources) = (false, false, false, false);
         {
             let conn = self.db();
             let tx = crate::db::write_tx(&conn)?;
@@ -282,6 +297,9 @@ impl Library {
                     match op {
                         Op::Play { .. } => plays = true,
                         Op::Favourite { .. } | Op::Rating { .. } => ratings = true,
+                        Op::Matched { .. } | Op::WrongMatch { .. } | Op::Pin { .. } => {
+                            sources = true
+                        }
                         // Nothing a client shows.
                         Op::Scrobbled { .. } => {}
                         _ => playlists = true,
@@ -290,11 +308,12 @@ impl Library {
             }
             tx.commit()?;
         }
-        if plays || playlists || ratings {
+        if plays || playlists || ratings || sources {
             self.shared.update(|s| {
                 s.plays += plays as u64;
                 s.playlists += playlists as u64;
                 s.ratings += ratings as u64;
+                s.sources += sources as u64;
             });
         }
         Ok(())
@@ -366,7 +385,7 @@ impl Library {
 }
 
 /// When an op was made, which decides between last writers.
-struct Stamp<'a> {
+pub(crate) struct Stamp<'a> {
     at: u64,
     device: &'a str,
 }
@@ -404,7 +423,7 @@ pub(crate) fn record(conn: &Connection, device: &str, op: Op, here: Option<&str>
 }
 
 /// Whether the op stamped `stamp` is newer than what last set `key`.
-fn wins(conn: &Connection, key: &str, stamp: &Stamp) -> Result<bool> {
+pub(crate) fn wins(conn: &Connection, key: &str, stamp: &Stamp) -> Result<bool> {
     let old: Option<(i64, String)> = conn
         .query_row("SELECT at, device FROM stamps WHERE key = ?1", [key], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -413,7 +432,7 @@ fn wins(conn: &Connection, key: &str, stamp: &Stamp) -> Result<bool> {
     Ok(old.is_none_or(|(at, device)| (stamp.at as i64, stamp.device) > (at, device.as_str())))
 }
 
-fn set_stamp(conn: &Connection, key: &str, stamp: &Stamp) -> Result<()> {
+pub(crate) fn set_stamp(conn: &Connection, key: &str, stamp: &Stamp) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO stamps (key, at, device) VALUES (?1, ?2, ?3)",
         params![key, stamp.at as i64, stamp.device],
@@ -510,6 +529,9 @@ fn apply(conn: &Connection, op: &Op, stamp: &Stamp, here: Option<&str>) -> Resul
         }
     };
     Ok(match op {
+        Op::Matched { .. } | Op::WrongMatch { .. } | Op::Pin { .. } => {
+            crate::matches::apply(conn, op, stamp)?
+        }
         Op::Play { track, started } => {
             let (hash, path) = file(track)?;
             // A track not here is found by its audio once it is (db::resolve).
@@ -737,11 +759,14 @@ fn seed(conn: &Connection, device: &str) -> Result<()> {
             record(conn, device, op, Some(&path))?;
         }
     }
+    for op in crate::matches::seed(conn)? {
+        record(conn, device, op, None)?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use protocol::{LibraryQuery, QueryResult, TrackFilter};
@@ -751,9 +776,9 @@ mod tests {
     const TITLES: [&str; 4] = ["A", "B", "C", "D"];
 
     /// An engine with the same four songs as the others, in its own folder.
-    struct Engine {
-        name: String,
-        library: Library,
+    pub(crate) struct Engine {
+        pub name: String,
+        pub library: Library,
         dir: PathBuf,
     }
 
@@ -771,14 +796,14 @@ mod tests {
         marks: Vec<(String, bool, Option<u8>)>,
     }
 
-    fn engine(name: &str) -> Engine {
+    pub(crate) fn engine(name: &str) -> Engine {
         let engine = unnamed(name);
         engine.library.set_device(name).unwrap();
         engine
     }
 
     /// An engine whose library doesn't know its key yet.
-    fn unnamed(name: &str) -> Engine {
+    pub(crate) fn unnamed(name: &str) -> Engine {
         let dir = std::env::temp_dir().join(format!(
             "motif-sync-{name}-{}-{}",
             std::process::id(),
@@ -919,7 +944,7 @@ mod tests {
         }
     }
 
-    fn meet(a: &Engine, b: &Engine) {
+    pub(crate) fn meet(a: &Engine, b: &Engine) {
         give(a, b);
         give(b, a);
     }

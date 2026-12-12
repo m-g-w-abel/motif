@@ -188,6 +188,8 @@ struct Inner {
     mpd_listening: bool,
     /// How linked engines are reached now, by key; missing is unreachable.
     reach: HashMap<String, Reach>,
+    /// Linked engines reached directly on the LAN now, by key.
+    on_lan: HashSet<String>,
     iroh_port: Option<u16>,
     /// The iroh endpoint while it runs, for streams from linked engines.
     net: Option<net::Net>,
@@ -273,6 +275,7 @@ impl Pairing {
                 mpd_port: 6600,
                 mpd_listening: false,
                 reach: HashMap::new(),
+                on_lan: HashSet::new(),
                 iroh_port: None,
                 net: None,
                 metered: false,
@@ -824,6 +827,26 @@ impl Pairing {
     pub(crate) fn reach(&self, key: &str) -> Reach {
         let reach = self.lock().reach.get(key).copied();
         reach.unwrap_or(Reach::Unreachable)
+    }
+
+    /// Whether the linked engine with `key` is reached on the LAN now.
+    pub(crate) fn on_lan(&self, key: &str) -> bool {
+        let inner = self.lock();
+        inner.on_lan.contains(key) && inner.reach.get(key) == Some(&Reach::Direct)
+    }
+
+    /// Says whether the linked engine with `key` is reached on the LAN.
+    pub(crate) fn set_on_lan(&self, key: &str, on_lan: bool) {
+        let mut inner = self.lock();
+        match on_lan {
+            true => inner.on_lan.insert(key.to_owned()),
+            false => inner.on_lan.remove(key),
+        };
+    }
+
+    /// Whether this device's network is metered ([`NetState::metered`]).
+    pub(crate) fn metered(&self) -> bool {
+        self.lock().metered
     }
 
     /// Says how the linked engine with `key` is reached now.

@@ -4,7 +4,7 @@ import { SETTINGS_GROUPS, type SettingsGroup } from './settingsView.svelte';
 export const GROUP_INFO: Record<SettingsGroup, { label: string; summary: string; icon: IconName; colour: string }> = {
   interface: { label: 'Interface', summary: 'Theme, scale, font, colours', icon: 'columns', colour: '#e0629a' },
   library: { label: 'Library', summary: 'Music folders, scanning, downloads', icon: 'library', colour: '#4aa3df' },
-  playback: { label: 'Playback', summary: 'Output, ReplayGain, decoders', icon: 'music', colour: '#e8a03c' },
+  playback: { label: 'Playback', summary: 'Output, ReplayGain, where songs play from', icon: 'music', colour: '#e8a03c' },
   keyboard: { label: 'Keyboard', summary: 'Shortcuts, vim keys', icon: 'list', colour: '#8d8d99' },
   gestures: { label: 'Gestures', summary: 'Swipes and holds on touch screens', icon: 'grid', colour: '#7bc96f' },
   integrations: { label: 'Integrations', summary: 'Lyrics, scrobbling, Discord', icon: 'lyrics', colour: '#a07be0' },
@@ -30,6 +30,8 @@ const SETTINGS: { group: SettingsGroup; label: string }[] = [
   { group: 'playback', label: 'Skip songs that can\'t be reached' },
   { group: 'playback', label: 'Decoders' },
   { group: 'playback', label: 'Output delay' },
+  { group: 'playback', label: 'Play songs from' },
+  { group: 'playback', label: 'Streaming on mobile data' },
   { group: 'keyboard', label: 'Vim keys (navigation only)' },
   { group: 'integrations', label: 'Lyrics from LRCLIB' },
   { group: 'integrations', label: 'ListenBrainz' },

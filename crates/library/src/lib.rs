@@ -16,6 +16,7 @@ mod hash;
 mod history;
 mod loudness;
 mod lyrics;
+mod matches;
 mod playlists;
 mod scan;
 pub mod sync;
@@ -44,6 +45,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use tokio::sync::watch;
 
 pub use lyrics::{LRCLIB, tls_roots};
+pub use matches::{Match, Named, Where};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -71,6 +73,9 @@ struct Shared {
     /// Files the library's decoders can't measure (those only FFmpeg
     /// plays), so they aren't tried again on every engine change.
     unmeasurable: Mutex<HashSet<PathBuf>>,
+    /// Streamed songs measured, being measured or unmeasurable since start
+    /// (see [`loudness::request_stream`]), by their key.
+    streams: Mutex<HashSet<String>>,
     /// Set when a measurement is cached, until [`Library::take_measured`].
     measured: AtomicBool,
     /// When LRCLIB last failed (see [`lyrics::BACKOFF`]).
@@ -117,6 +122,7 @@ impl Library {
             extras: Mutex::default(),
             measuring: Mutex::default(),
             unmeasurable: Mutex::default(),
+            streams: Mutex::default(),
             measured: AtomicBool::new(false),
             lrclib_failed: Mutex::default(),
             device: Mutex::default(),
@@ -458,6 +464,23 @@ impl Library {
                 self.set_rating(&paths, rating)?;
                 QueryResult::Done
             }
+            LibraryQuery::SongSources { track } => {
+                drop(conn);
+                QueryResult::SongSources {
+                    sources: self.song_sources(&track)?,
+                }
+            }
+            LibraryQuery::PinSource { track, source } => {
+                drop(conn);
+                let at = source.as_ref().map(Where::try_from).transpose()?;
+                self.pin_source(&track, at)?;
+                QueryResult::Done
+            }
+            LibraryQuery::WrongMatch { track, source } => {
+                drop(conn);
+                self.wrong_match(&track, Where::try_from(&source)?)?;
+                QueryResult::Done
+            }
             LibraryQuery::Waveform { .. }
             | LibraryQuery::RecentlyPlayed { .. }
             | LibraryQuery::RecentlyPlayedAlbums { .. } => unreachable!("answered above"),
@@ -705,6 +728,36 @@ impl Library {
     /// thread; [`Self::take_measured`] says when one is cached.
     pub fn measure(&self, paths: Vec<PathBuf>) {
         loudness::request(&self.shared, paths);
+    }
+
+    /// The track gain measured for the streamed song kept as `key`
+    /// ([`Self::measure_stream`]), if it was.
+    pub fn stream_gain(&self, key: &str) -> protocol::ReplayGain {
+        let measured: Option<(Option<f64>, f64)> = self
+            .db()
+            .query_row(
+                "SELECT lufs, peak FROM loudness WHERE hash = ?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let Some((lufs, peak)) = measured else {
+            return Default::default();
+        };
+        protocol::ReplayGain {
+            track_gain: lufs.map(|l| (loudness::REFERENCE - l) as f32),
+            track_peak: Some(peak as f32),
+            ..Default::default()
+        }
+    }
+
+    /// Measures the loudness of a streamed song from `source` on a thread of
+    /// its own, kept as `key` for [`Self::stream_gain`], unless it is
+    /// measured or being measured. [`Self::take_measured`] says when.
+    pub fn measure_stream(&self, key: &str, source: engine::Source) {
+        loudness::request_stream(&self.shared, key, source);
     }
 
     /// Whether a measurement was cached since the last call, which can

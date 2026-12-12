@@ -1,6 +1,7 @@
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use engine::{ByteSource, Opened};
+use protocol::SourceKind;
 
 use crate::{SignedIn, Source};
 
@@ -14,11 +15,21 @@ const SECONDS: u32 = 2;
 pub struct Tone {
     id: &'static str,
     signs_in: bool,
+    kind: SourceKind,
 }
 
 impl Tone {
     pub fn new(id: &'static str, signs_in: bool) -> Self {
-        Self { id, signs_in }
+        Self {
+            id,
+            signs_in,
+            kind: SourceKind::OtherWeb,
+        }
+    }
+
+    /// The same, ranked as a source of `kind`: for testing the ranking.
+    pub fn ranked_as(self, kind: SourceKind) -> Self {
+        Self { kind, ..self }
     }
 }
 
@@ -33,6 +44,10 @@ impl Source for Tone {
 
     fn needs_sign_in(&self) -> bool {
         self.signs_in
+    }
+
+    fn kind(&self) -> SourceKind {
+        self.kind
     }
 
     fn sign_in(&self, credential: &str) -> Result<SignedIn, String> {

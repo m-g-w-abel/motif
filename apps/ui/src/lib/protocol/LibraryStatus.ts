@@ -37,4 +37,9 @@ plays: number,
 /**
  * Bumped whenever a favourite mark or rating changes.
  */
-ratings: number, error: string | null, downloads: DownloadStatus, };
+ratings: number, 
+/**
+ * Bumped whenever a song's sources change: a match found, thrown out
+ * or pinned ([`LibraryQuery::SongSources`]).
+ */
+sources: number, error: string | null, downloads: DownloadStatus, };

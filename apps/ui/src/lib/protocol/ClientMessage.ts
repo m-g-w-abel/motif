@@ -4,6 +4,7 @@ import type { IntegrationChanges } from "./IntegrationChanges";
 import type { JamCommand } from "./JamCommand";
 import type { LibraryQuery } from "./LibraryQuery";
 import type { PairingCommand } from "./PairingCommand";
+import type { Ranking } from "./Ranking";
 import type { SourceChange } from "./SourceChange";
 
 /**
@@ -11,4 +12,4 @@ import type { SourceChange } from "./SourceChange";
  * library, or a change of subscription. `id` is echoed back in the matching
  * [`ServerMessage::Response`] or [`ServerMessage::QueryResult`].
  */
-export type ClientMessage = { id: number, command: Command, } | { id: number, query: LibraryQuery, } | { id: number, bands: boolean, } | { id: number, changes: IntegrationChanges, } | { id: number, set_source: SourceChange, } | { id: number, pairing: PairingCommand, } | { id: number, jam: JamCommand, } | { id: number, clock: number, } | { id: number, listen: boolean, } | { id: number, file: number, from_ms: number, };
+export type ClientMessage = { id: number, command: Command, } | { id: number, query: LibraryQuery, } | { id: number, bands: boolean, } | { id: number, changes: IntegrationChanges, } | { id: number, set_source: SourceChange, } | { id: number, ranking: Ranking, } | { id: number, pairing: PairingCommand, } | { id: number, jam: JamCommand, } | { id: number, clock: number, } | { id: number, listen: boolean, } | { id: number, file: number, from_ms: number, };

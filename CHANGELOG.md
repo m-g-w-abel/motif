@@ -9,6 +9,12 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   signed in to, each with whether it works or what it needs. Sign-ins are
   kept in your system's keyring, never in a settings file. The sources
   themselves come in the next updates.
+- **Several sources per song**: a song plays from the best place that has
+  it and can be reached now: this device, a linked device, then streaming
+  sources. Change the order in Settings → Playback, and choose what mobile
+  data streams (as usual, the lowest quality, or nothing). Sources… in a
+  song's menu pins a source to it or throws out a wrong match, on every
+  linked device at once.
 
 ## Phase 7: Jam
 

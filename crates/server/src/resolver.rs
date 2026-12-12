@@ -2,19 +2,71 @@ use std::path::{Path, PathBuf};
 
 use engine::{Playable, Resolver};
 use library::Library;
-use protocol::TrackRef;
+use protocol::{MobileData, Ranking, SourceKind, StreamQuality, TrackRef};
 
 use crate::{Pairing, files};
 
-/// Resolves queue entries on this device: the referenced local file if it is
-/// here, else a library track with matching identity keys (a reference queued
-/// on another device), else a stream of a linked engine's copy, else the
-/// song's streaming source.
+/// Resolves queue entries on this device (#372): every place the song can
+/// play from (the referenced file if it is here, a library file with the
+/// same identity keys, linked engines' copies, the streaming sources it was
+/// found on and its own source), ranked by the order in Settings → Playback,
+/// a pinned source first. The best one that can play now plays.
 pub struct LibraryResolver {
     pub library: Option<Library>,
     /// The linked engines to stream from; `None` plays only what is here.
     pub pairing: Option<Pairing>,
     pub sources: sources::Sources,
+}
+
+/// A way to play a song.
+#[derive(Debug, Clone, PartialEq)]
+enum Way {
+    File(PathBuf),
+    /// Copies on linked engines (key, track id), tried in turn.
+    Linked(Vec<(String, i64)>),
+    Stream(TrackRef),
+}
+
+/// A way to play a song, with what ranks it.
+#[derive(Debug, Clone, PartialEq)]
+struct Candidate {
+    kind: SourceKind,
+    quality: Option<StreamQuality>,
+    score: f32,
+    pinned: bool,
+    way: Way,
+}
+
+/// `candidates` in the order to try them: a pinned one first, then by
+/// `ranking.order`, the better match first. On a metered network the
+/// mobile-data cap leaves only files here, or puts files here and then the
+/// smallest streams first.
+fn rank(mut candidates: Vec<Candidate>, ranking: &Ranking, metered: bool) -> Vec<Candidate> {
+    let cap = if metered {
+        ranking.mobile_data
+    } else {
+        MobileData::Stream
+    };
+    if cap == MobileData::NoStreaming {
+        candidates.retain(|c| c.kind == SourceKind::Here);
+    }
+    let place = |kind| ranking.order.iter().position(|k| *k == kind);
+    let size = |c: &Candidate| match (cap, c.kind) {
+        (MobileData::LowestQuality, SourceKind::Here) => 0,
+        (MobileData::LowestQuality, _) => c.quality.map_or(u32::MAX, StreamQuality::rank),
+        _ => 0,
+    };
+    candidates.sort_by(|a, b| {
+        (!a.pinned, size(a), place(a.kind))
+            .cmp(&(!b.pinned, size(b), place(b.kind)))
+            .then(b.score.total_cmp(&a.score))
+    });
+    candidates
+}
+
+/// The key a streamed song's loudness is kept under.
+fn stream_key(track: &TrackRef) -> String {
+    format!("stream:{}:{}", track.source, track.id)
 }
 
 impl LibraryResolver {
@@ -27,21 +79,129 @@ impl LibraryResolver {
         self.library.as_ref()?.find(track)
     }
 
-    /// A linked engine's copy of `track` to stream. Whether one is reachable
-    /// is found out when it is opened, so resolving never waits on the
-    /// network and a queue restored before the links are up keeps it.
-    fn linked(&self, track: &TrackRef) -> Option<Playable> {
-        let (library, pairing) = (self.library.as_ref()?, self.pairing.as_ref()?);
-        let runtime = tokio::runtime::Handle::try_current().ok()?;
-        let copies: Vec<_> = library
-            .copies(track)
-            .into_iter()
-            .filter(|(key, _)| pairing.syncs_with(key))
-            .collect();
-        let (key, id) = copies.first()?;
-        let gain = library.replay_gain(Path::new(&format!("remote:{key}:{id}")));
-        let source = files::source(pairing.clone(), copies, runtime);
-        Some(Playable::File(source, gain))
+    /// Every way to play `track` here, unranked, and the linked engines'
+    /// copies that can't be reached now: whether they can is found out
+    /// when one is opened, so a queue restored before the links are up
+    /// keeps them, after everything else.
+    fn candidates(&self, track: &TrackRef) -> (Vec<Candidate>, Option<Candidate>) {
+        let mut found = Vec::new();
+        let mut add = |kind, quality, score, pinned, way| {
+            found.push(Candidate {
+                kind,
+                quality,
+                score,
+                pinned,
+                way,
+            })
+        };
+        if let Some(path) = self.path(track) {
+            add(SourceKind::Here, None, 1.0, false, Way::File(path));
+        }
+        // A downloaded copy is a library file here, found above.
+        let mut unreachable = None;
+        if let (Some(library), Some(pairing)) = (&self.library, &self.pairing) {
+            let copies = library.copies(track).into_iter();
+            let (mut lan, mut internet, mut away) = (Vec::new(), Vec::new(), Vec::new());
+            for copy in copies.filter(|(key, _)| pairing.syncs_with(key)) {
+                match pairing.reach(&copy.0) {
+                    protocol::Reach::Unreachable => away.push(copy),
+                    _ if pairing.on_lan(&copy.0) => lan.push(copy),
+                    _ => internet.push(copy),
+                }
+            }
+            let sent = pairing.stream_quality().kbps();
+            let sent = sent.map(|kbps| StreamQuality::Lossy { kbps });
+            if !lan.is_empty() {
+                add(SourceKind::LinkedLan, None, 1.0, false, Way::Linked(lan));
+            }
+            if !internet.is_empty() {
+                add(
+                    SourceKind::LinkedInternet,
+                    sent,
+                    1.0,
+                    false,
+                    Way::Linked(internet),
+                );
+            }
+            unreachable = (!away.is_empty()).then_some(Candidate {
+                kind: SourceKind::LinkedInternet,
+                quality: sent,
+                score: 0.0,
+                pinned: false,
+                way: Way::Linked(away),
+            });
+        }
+        let matches = self.library.as_ref().map(|l| l.song_sources(track));
+        let matches = matches.and_then(Result::ok).unwrap_or_default();
+        let own = (track.source.as_str(), track.id.as_str());
+        let mut own_listed = false;
+        for found in matches {
+            own_listed |= (found.source.as_str(), found.id.as_str()) == own;
+            let Some(kind) = self.sources.kind(&found.source) else {
+                continue;
+            };
+            let song = TrackRef {
+                source: found.source,
+                id: found.id,
+                ..track.clone()
+            };
+            add(
+                kind,
+                found.quality,
+                found.score,
+                found.pinned,
+                Way::Stream(song),
+            );
+        }
+        if !own_listed && let Some(kind) = self.sources.kind(&track.source) {
+            add(kind, None, 1.0, false, Way::Stream(track.clone()));
+        }
+        (found, unreachable)
+    }
+
+    /// The best way to play `track` that can play now, and the key its
+    /// loudness is kept under if it streams from a source.
+    fn pick(&self, track: &TrackRef) -> Result<(Playable, Option<String>), String> {
+        let (candidates, unreachable) = self.candidates(track);
+        let metered = self.pairing.as_ref().is_some_and(Pairing::metered);
+        let mut ranked = rank(candidates, &self.sources.ranking(), metered);
+        ranked.extend(unreachable);
+        let mut why = Vec::new();
+        for candidate in ranked {
+            match candidate.way {
+                Way::File(path) => {
+                    let gain = self.library.as_ref().map(|l| l.replay_gain(&path));
+                    return Ok((Playable::File(path.into(), gain.unwrap_or_default()), None));
+                }
+                Way::Linked(copies) => {
+                    let (Some(library), Some(pairing)) = (&self.library, &self.pairing) else {
+                        continue;
+                    };
+                    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                        continue;
+                    };
+                    let (key, id) = &copies[0];
+                    let gain = library.replay_gain(Path::new(&format!("remote:{key}:{id}")));
+                    let source = files::source(pairing.clone(), copies, runtime);
+                    return Ok((Playable::File(source, gain), None));
+                }
+                Way::Stream(song) => match self.sources.stream(&song) {
+                    Some(Ok(source)) => {
+                        let key = stream_key(&song);
+                        let gain = self.library.as_ref().map(|l| l.stream_gain(&key));
+                        return Ok((Playable::File(source, gain.unwrap_or_default()), Some(key)));
+                    }
+                    Some(Err(err)) => why.push(err),
+                    None => {}
+                },
+            }
+        }
+        // Reported, and the song stays in the queue.
+        Err(match (why.is_empty(), track.source.as_str()) {
+            (false, _) => why.join("; "),
+            (true, "local") => format!("not on this device: {}", track.id),
+            (true, other) => format!("no {other} source on this device"),
+        })
     }
 }
 
@@ -60,30 +220,27 @@ impl Resolver for LibraryResolver {
             let source = files::source(pairing.clone(), vec![(key.to_owned(), id)], runtime);
             return Ok(Playable::File(source, Default::default()));
         }
-        if let Some(path) = self.path(track) {
-            let gain = self
-                .library
-                .as_ref()
-                .map(|library| library.replay_gain(&path))
-                .unwrap_or_default();
-            return Ok(Playable::File(path.into(), gain));
-        }
-        // A downloaded copy comes next, once there are any.
-        if let Some(linked) = self.linked(track) {
-            return Ok(linked);
-        }
-        if let Some(stream) = self.sources.stream(track) {
-            return stream.map(|source| Playable::File(source, Default::default()));
-        }
-        Err(match track.source.as_str() {
-            "local" => format!("not on this device: {}", track.id),
-            other => format!("no {other} source on this device"),
-        })
+        self.pick(track).map(|(playable, _)| playable)
     }
 
     fn measure(&self, tracks: &[TrackRef]) {
-        if let Some(library) = &self.library {
-            library.measure(tracks.iter().filter_map(|t| self.path(t)).collect());
+        let Some(library) = &self.library else {
+            return;
+        };
+        library.measure(tracks.iter().filter_map(|t| self.path(t)).collect());
+        // Streamed songs are fetched again to measure them: not on mobile data.
+        if self.pairing.as_ref().is_some_and(Pairing::metered) {
+            return;
+        }
+        for track in tracks
+            .iter()
+            .filter(|t| t.source != "demo" && t.source != "jam")
+        {
+            if let Ok((Playable::File(source, gain), Some(key))) = self.pick(track)
+                && gain.track_gain.is_none()
+            {
+                library.measure_stream(&key, source);
+            }
         }
     }
 
@@ -96,9 +253,293 @@ impl Resolver for LibraryResolver {
 mod tests {
     use std::sync::Arc;
 
+    use SourceKind::*;
     use engine::audio::decoder;
+    use library::{Match, Named, Where};
+    use protocol::TrackKeys;
+    use sources::Tone;
 
     use super::*;
+
+    fn candidate(kind: SourceKind, score: f32, quality: Option<u32>) -> Candidate {
+        Candidate {
+            kind,
+            quality: quality.map(|kbps| StreamQuality::Lossy { kbps }),
+            score,
+            pinned: false,
+            way: Way::Stream(TrackRef {
+                source: format!("{kind:?}"),
+                id: format!("{score}"),
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn kinds(ranked: &[Candidate]) -> Vec<(SourceKind, f32)> {
+        ranked.iter().map(|c| (c.kind, c.score)).collect()
+    }
+
+    #[test]
+    fn songs_rank_by_the_order_then_by_how_well_they_match() {
+        let all = vec![
+            candidate(YouTube, 0.9, Some(128)),
+            candidate(YouTube, 0.6, Some(160)),
+            candidate(LinkedInternet, 1.0, Some(256)),
+            candidate(SoundCloud, 0.8, Some(128)),
+            candidate(LinkedLan, 1.0, None),
+            candidate(Here, 1.0, None),
+        ];
+        let default = Ranking::default();
+        assert_eq!(
+            kinds(&rank(all.clone(), &default, false)),
+            [
+                (Here, 1.0),
+                (LinkedLan, 1.0),
+                (LinkedInternet, 1.0),
+                (SoundCloud, 0.8),
+                (YouTube, 0.9),
+                (YouTube, 0.6)
+            ]
+        );
+        let youtube_first = Ranking {
+            order: vec![YouTube],
+            ..default.clone()
+        }
+        .normalized();
+        assert_eq!(rank(all.clone(), &youtube_first, false)[0].kind, YouTube);
+
+        let mut pinned = all.clone();
+        pinned[1].pinned = true;
+        assert_eq!(
+            kinds(&rank(pinned, &default, false))[0],
+            (YouTube, 0.6),
+            "a pin wins"
+        );
+    }
+
+    #[test]
+    fn mobile_data_caps_streaming_only_on_a_metered_network() {
+        let all = vec![
+            candidate(SoundCloud, 0.8, Some(128)),
+            candidate(LinkedInternet, 1.0, Some(256)),
+            candidate(YouTube, 0.9, Some(96)),
+            candidate(Here, 1.0, None),
+        ];
+        let capped = |mobile_data| Ranking {
+            mobile_data,
+            ..Ranking::default()
+        };
+        let none = capped(MobileData::NoStreaming);
+        assert_eq!(kinds(&rank(all.clone(), &none, true)), [(Here, 1.0)]);
+        assert_eq!(rank(all.clone(), &none, false).len(), 4, "not metered");
+        assert!(rank(all[..3].to_vec(), &none, true).is_empty());
+
+        let lowest = capped(MobileData::LowestQuality);
+        assert_eq!(
+            kinds(&rank(all, &lowest, true)),
+            [
+                (Here, 1.0),
+                (YouTube, 0.9),
+                (SoundCloud, 0.8),
+                (LinkedInternet, 1.0)
+            ]
+        );
+    }
+
+    /// A song known only by its MusicBrainz recording, so no file plays it.
+    fn song() -> TrackRef {
+        TrackRef {
+            source: "local".into(),
+            id: "/elsewhere/a.flac".into(),
+            keys: TrackKeys {
+                musicbrainz_recording: Some("mb-a".into()),
+                ..Default::default()
+            },
+            title: Some("A".into()),
+            artist: Some("Band".into()),
+            ..Default::default()
+        }
+    }
+
+    fn at(source: &str, id: &str) -> Where {
+        Where {
+            source: Named::new(source).unwrap(),
+            id: Named::new(id).unwrap(),
+        }
+    }
+
+    fn found(source: &str, id: &str) -> Match {
+        Match {
+            at: at(source, id),
+            quality: None,
+            score: 0.9,
+            checked: 1,
+        }
+    }
+
+    /// A resolver with a library and two test sources ranked as SoundCloud
+    /// (`sc`) and YouTube (`yt`), the song found on both.
+    fn resolver(name: &str) -> (LibraryResolver, Library) {
+        let dir =
+            std::env::temp_dir().join(format!("motif-resolver-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let library = Library::open(&dir).unwrap();
+        library.set_device(name).unwrap();
+        let sources = sources::Sources::open(
+            &dir,
+            vec![
+                Arc::new(Tone::new("sc", false).ranked_as(SoundCloud)),
+                Arc::new(Tone::new("yt", false).ranked_as(YouTube)),
+            ],
+        );
+        library.add_match(&song(), found("yt", "440")).unwrap();
+        library.add_match(&song(), found("sc", "220")).unwrap();
+        let resolver = LibraryResolver {
+            library: Some(library.clone()),
+            pairing: None,
+            sources,
+        };
+        (resolver, library)
+    }
+
+    fn turn(source: &str, on: bool) -> protocol::SourceChange {
+        protocol::SourceChange {
+            source: source.into(),
+            enabled: Some(on),
+            sign_in: None,
+        }
+    }
+
+    fn plays_from(resolver: &LibraryResolver) -> String {
+        match resolver.resolve(&song()) {
+            Ok(Playable::File(source, _)) => source.name(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_song_plays_from_its_best_reachable_source() {
+        let (resolver, library) = resolver("best");
+        assert_eq!(plays_from(&resolver), "sc:220", "SoundCloud before YouTube");
+
+        resolver.sources.set_ranking(Ranking {
+            order: vec![YouTube],
+            mobile_data: MobileData::Stream,
+        });
+        assert_eq!(plays_from(&resolver), "yt:440", "reordered");
+        resolver.sources.set_ranking(Ranking::default());
+
+        library.pin_source(&song(), Some(at("yt", "440"))).unwrap();
+        assert_eq!(plays_from(&resolver), "yt:440", "pinned");
+        library.pin_source(&song(), None).unwrap();
+
+        resolver.sources.change(turn("sc", false)).unwrap();
+        assert_eq!(
+            plays_from(&resolver),
+            "yt:440",
+            "the best one that can play"
+        );
+        resolver.sources.change(turn("sc", true)).unwrap();
+        assert_eq!(plays_from(&resolver), "sc:220");
+
+        library.wrong_match(&song(), at("sc", "220")).unwrap();
+        assert_eq!(plays_from(&resolver), "yt:440", "a wrong match never plays");
+    }
+
+    #[test]
+    fn a_song_nothing_can_play_says_why() {
+        let (resolver, library) = resolver("none");
+        library.wrong_match(&song(), at("sc", "220")).unwrap();
+        resolver.sources.change(turn("yt", false)).unwrap();
+        let why = resolver.resolve(&song()).unwrap_err();
+        assert!(why.contains("off in Settings"), "{why}");
+    }
+
+    #[test]
+    fn a_streamed_song_is_measured_on_first_play() {
+        let (resolver, _library) = resolver("loud");
+        let Ok(Playable::File(_, gain)) = resolver.resolve(&song()) else {
+            panic!()
+        };
+        assert_eq!(gain.track_gain, None);
+        resolver.measure(&[song()]);
+        let start = std::time::Instant::now();
+        while !resolver.measured() {
+            assert!(start.elapsed().as_secs() < 10, "measured");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let Ok(Playable::File(_, gain)) = resolver.resolve(&song()) else {
+            panic!()
+        };
+        assert!(
+            gain.track_gain.is_some() && gain.track_peak.is_some(),
+            "{gain:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_linked_engine_s_copy_ranks_with_the_sources_and_fixes_sync_over() {
+        use crate::files::tests::{library, tracks, until, wav};
+
+        let (a, b) = (Pairing::in_memory(), Pairing::in_memory());
+        for p in [&a, &b] {
+            p.command(protocol::PairingCommand::SetInternet { allowed: false })
+                .unwrap();
+        }
+        let (library_a, dir_a) = library("ranked-owner", &[("a.wav", wav(1))]).await;
+        let (resolver, library_b) = resolver("ranked-b");
+        library_a.set_device(a.engine_key()).unwrap();
+        library_b.set_device(b.engine_key()).unwrap();
+        b.link("A", a.engine_key(), &[]).unwrap();
+        tokio::spawn(crate::links::run(
+            b.clone(),
+            0,
+            Some(library_b.clone()),
+            None,
+        ));
+        until("B bound", || b.iroh_port().is_some()).await;
+        let at_b = format!("127.0.0.1:{}", b.iroh_port().unwrap());
+        a.link("B", b.engine_key(), &[at_b]).unwrap();
+        tokio::spawn(crate::links::run(
+            a.clone(),
+            0,
+            Some(library_a.clone()),
+            None,
+        ));
+        until("A's catalog on B", || tracks(&library_b).len() == 1).await;
+        let track = tracks(&library_b).remove(0);
+        let key = a.engine_key().to_owned();
+        until("A on the LAN", || b.on_lan(&key)).await;
+
+        // Found on two sources on A, which B hears of through the op log.
+        library_a.add_match(&track, found("yt", "440")).unwrap();
+        library_a.add_match(&track, found("sc", "220")).unwrap();
+        until("A's matches on B", || {
+            library_b.song_sources(&track).unwrap().len() == 2
+        })
+        .await;
+        let resolver = LibraryResolver {
+            pairing: Some(b.clone()),
+            ..resolver
+        };
+        let plays_from = |resolver: &LibraryResolver| match resolver.resolve(&track) {
+            Ok(Playable::File(source, _)) => source.name(),
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            plays_from(&resolver).starts_with("remote:"),
+            "the LAN first"
+        );
+        resolver.sources.set_ranking(Ranking {
+            order: vec![SoundCloud, YouTube],
+            mobile_data: MobileData::Stream,
+        });
+        assert_eq!(plays_from(&resolver), "sc:220");
+        library_a.wrong_match(&track, at("sc", "220")).unwrap();
+        until("the fix on B", || plays_from(&resolver) == "yt:440").await;
+        let _ = std::fs::remove_dir_all(dir_a);
+    }
 
     #[test]
     fn a_source_s_song_plays_through_the_resolver() {
@@ -107,10 +548,7 @@ mod tests {
         let resolver = LibraryResolver {
             library: None,
             pairing: None,
-            sources: sources::Sources::open(
-                &dir,
-                vec![Arc::new(sources::Tone::new("tone", false))],
-            ),
+            sources: sources::Sources::open(&dir, vec![Arc::new(Tone::new("tone", false))]),
         };
         let track = TrackRef {
             source: "tone".into(),

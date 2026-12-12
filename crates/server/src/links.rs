@@ -438,7 +438,11 @@ async fn keep(
     // Both ways or not at all; either end saying otherwise meets again.
     let library = library.filter(|_| pairing.syncs_with(&key));
     tokio::select! {
-        () = net::follow_reach(&conn, |reach| pairing.set_reach(&key, reach)) => {}
+        () = net::follow_reach(&conn, |reach| {
+            pairing.set_reach(&key, reach);
+            // shortcut: read when the reach changes, so a direct link moving between LAN and internet is seen at its next change.
+            pairing.set_on_lan(&key, net::route(&conn) == protocol::Route::Lan);
+        }) => {}
         () = keep_in_step(&net, &pairing, library.as_ref(), &key, Alpn::Sync) => {}
         () = keep_in_step(&net, &pairing, library.as_ref(), &key, Alpn::Catalog) => {}
     }
@@ -496,8 +500,8 @@ async fn keep_in_step(
         return std::future::pending().await;
     };
     let synced = |s: &LibraryStatus| match alpn {
-        Alpn::Catalog => (s.revision, 0, 0),
-        _ => (s.playlists, s.plays, s.ratings),
+        Alpn::Catalog => (s.revision, 0, 0, 0),
+        _ => (s.playlists, s.plays, s.ratings, s.sources),
     };
     let mut changes = library.subscribe();
     loop {
