@@ -1652,7 +1652,9 @@ pub(crate) mod tests {
         let music = dir.join("music");
         std::fs::create_dir_all(&music).unwrap();
         for (file, bytes) in files {
-            std::fs::write(music.join(file), bytes).unwrap();
+            let file = music.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
         }
         let library = Library::open(&dir).unwrap();
         let path = music.to_string_lossy().into_owned();
