@@ -296,7 +296,18 @@ impl Sources {
                 source.name()
             ));
         }
-        Ok(())
+        let name = source.name();
+        match source.status() {
+            SourceStatus::Working | SourceStatus::NeedsSignIn => Ok(()),
+            SourceStatus::NeedsAddOn { add_on } => Err(format!("{name} needs the {add_on} add-on")),
+            SourceStatus::NeedsJsRuntime => Err(format!(
+                "{name} needs a JavaScript runtime (Deno or Node) on this device"
+            )),
+            SourceStatus::Blocked => Err(format!(
+                "{name} is blocking Motif until you pass its check in Settings → Sources"
+            )),
+            SourceStatus::Broken { reason } => Err(format!("{name} isn't working: {reason}")),
+        }
     }
 
     fn secret(&self, id: &str) -> Option<String> {
@@ -455,6 +466,28 @@ mod tests {
         sources.change(change("signs", None, Some(""))).unwrap();
         assert_eq!(info(&sources, "signs").status, SourceStatus::NeedsSignIn);
         assert!(open().is_err(), "signed out, the secret is gone");
+    }
+
+    #[test]
+    fn a_source_that_needs_something_says_what_instead_of_opening() {
+        struct Needs;
+        impl Source for Needs {
+            fn id(&self) -> &'static str {
+                "needs"
+            }
+            fn name(&self) -> &'static str {
+                "Needy"
+            }
+            fn status(&self) -> SourceStatus {
+                SourceStatus::NeedsJsRuntime
+            }
+            fn open(&self, _: &str, _: Option<&str>) -> io::Result<Opened> {
+                panic!("not opened while it can't work");
+            }
+        }
+        let sources = Sources::new(None, vec![Arc::new(Needs)]);
+        let refused = sources.stream(&song("needs")).unwrap().unwrap_err();
+        assert!(refused.contains("JavaScript runtime"), "{refused}");
     }
 
     #[test]

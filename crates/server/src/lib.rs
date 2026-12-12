@@ -803,6 +803,10 @@ async fn session(
         let mut scopes: Option<Vec<Scope>> = None;
         // What a guest last heard of its jam.
         let mut jam = None;
+        // Integration and source settings name the host's accounts: only for those who may change them.
+        let mut settings = pairing_handle
+            .scopes(&publisher_who)
+            .contains(&Scope::Settings);
         loop {
             // Biased towards the entries: the engine updates them before the
             // state that refers to them.
@@ -815,13 +819,19 @@ async fn session(
                 Ok(()) = queue.changed() => Event::Queue { items: queue.borrow_and_update().clone() },
                 Ok(()) = states.changed() => Event::State { state: states.borrow_and_update().clone() },
                 Ok(()) = library.changed() => Event::Library { status: library.borrow_and_update().clone() },
-                Ok(()) = integrations.changed() => Event::Integrations { settings: integrations.borrow_and_update().clone() },
-                Ok(()) = sources.changed() => Event::Sources { state: sources.borrow_and_update().clone() },
+                Ok(()) = integrations.changed(), if settings => Event::Integrations { settings: integrations.borrow_and_update().clone() },
+                Ok(()) = sources.changed(), if settings => Event::Sources { state: sources.borrow_and_update().clone() },
                 Ok(()) = pairing.changed() => {
                     let state = pairing.borrow_and_update().clone();
                     let now = pairing_handle.scopes(&publisher_who);
                     if scopes.as_ref() != Some(&now) {
                         scopes = Some(now.clone());
+                        let may = now.contains(&Scope::Settings);
+                        if may && !settings {
+                            integrations.mark_changed();
+                            sources.mark_changed();
+                        }
+                        settings = may;
                         let event = Event::Access { scopes: now.clone() };
                         if event_tx.send(ServerMessage::Event { event }).await.is_err() {
                             break;
@@ -1755,6 +1765,58 @@ mod tests {
             })
             .unwrap();
         assert_eq!(access().await, protocol::Preset::ControlPlayback.scopes());
+    }
+
+    /// Reads `ws` until `until` matches; whether integration or source
+    /// settings (which name the host's accounts) came first.
+    async fn settings_before(
+        ws: &mut (
+                 impl StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin
+             ),
+        until: impl Fn(&Event) -> bool,
+    ) -> bool {
+        let mut seen = false;
+        loop {
+            if let ServerMessage::Event { event } = next_message(ws).await {
+                seen |= matches!(event, Event::Integrations { .. } | Event::Sources { .. });
+                if until(&event) {
+                    return seen;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_who_may_change_settings_hears_them() {
+        let pairing = Pairing::in_memory();
+        let addr = lan_server(pairing.clone()).await;
+        let token = token(&pairing, protocol::Preset::ViewOnly).await;
+        let (mut ws, _) = connect_async(format!("ws://{addr}/ws?token={token}"))
+            .await
+            .unwrap();
+        // Settings would be sent before Access (the publisher is biased that way).
+        let access = |e: &Event| matches!(e, Event::Access { .. });
+        assert!(!settings_before(&mut ws, access).await, "view only");
+        let device = pairing.subscribe().borrow().devices[0].id.clone();
+        pairing
+            .command(protocol::PairingCommand::SetPreset {
+                device,
+                preset: protocol::Preset::Full,
+            })
+            .unwrap();
+        let sources = |e: &Event| matches!(e, Event::Sources { .. });
+        assert!(settings_before(&mut ws, sources).await, "now Full");
+
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let body = format!(r#"{{"secret":"{}","name":"Ann"}}"#, jam_secret(&pairing));
+        let response = http(addr, "POST", "/jam", &body).await;
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        let joined: protocol::JamJoined = serde_json::from_str(body).unwrap();
+        let (mut guest, _) = connect_async(format!("ws://{addr}/ws?token={}", joined.token))
+            .await
+            .unwrap();
+        let jam = |e: &Event| matches!(e, Event::Jam { .. });
+        assert!(!settings_before(&mut guest, jam).await, "jam guest");
     }
 
     #[tokio::test]
