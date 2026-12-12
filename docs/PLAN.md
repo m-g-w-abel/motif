@@ -202,7 +202,7 @@ be saved back to the file or a sidecar.
 | **5** | Android | Android build, MediaSession plugin, gestures, local + remote modes |
 | **6** | P2P + sync | iroh transport for devices paired in phase 4 (encrypted, over the internet), CRDT metadata, selective file sync, transcoding |
 | **7** | Jam / listen-along | Sessions, permissions, browser guests, clock sync |
-| **8** | Streaming | Plugin host, YouTube, radio, Subsonic/Jellyfin, SoundCloud, Bandcamp |
+| **8** | Streaming | Several sources per song, source trait, YouTube, KHinsider, radio, Subsonic/Jellyfin, yt-dlp add-on, SoundCloud, Bandcamp, Internet Archive; search online, artist pages |
 | **9** | Audiophile | Exclusive output, sample-rate switching, DSD (DoP/native), crossfade, PEQ + AutoEQ, convolution, crossfeed, speed/pitch, A-B repeat, sleep timer |
 | **10** | Collection management | Tag editor + MusicBrainz, classical metadata, editions, library health, fake-lossless detection, spectrogram, DR meter, smart playlists + query language, folder view, imports (foobar2000/MusicBee/iTunes/Last.fm) |
 | **11** | Soulseek acquisition | slskd integration, wanted list, scheduled search + scoring, automation levels, post-processing (verify, MusicBrainz tag, file into library), sharing settings, gap detection from discographies |
@@ -333,6 +333,56 @@ Milestone "Phase 7"; a spike comes first and blocks the rest.
   Opus 128; past ~5 of them "Play here too" is refused with a reason and a
   hint to set an own relay, which allows the full 32. LAN and direct
   listeners keep Opus 256. The jam without audio still takes 32 guests.
+
+## Phase 8 decisions (2026-12-12)
+
+Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks the rest.
+- **Sources:** built-in Rust sources behind one trait (no WASM or sidecar
+  plugins; third-party plugins wait for phase 14). Phase 8: YouTube /
+  YouTube Music, KHinsider, internet radio (radio-browser.info),
+  Subsonic/Jellyfin, a yt-dlp add-on, then SoundCloud, Bandcamp, Internet
+  Archive, VGMdb (metadata), Audius / Jamendo / Free Music Archive. Tracker
+  and chip-music sites (The Mod Archive, HVSC, VGMRips, Zophar) wait until
+  those formats play. Paid lossless services come later as optional sources.
+- **Several sources per song:** a library song keeps every source it was
+  found on (kind, id, quality, match score, when checked); the resolver picks
+  the best each time it plays. Default order: own file or downloaded copy,
+  linked engine on the LAN, Subsonic/Jellyfin, linked engine over the
+  internet, lossless web sources (KHinsider FLAC, Bandcamp purchases,
+  archive.org), SoundCloud, YouTube. The user can reorder it; mobile data can
+  cap it. Matches are stored and synced through the op log; any song offers
+  "Wrong match" and "Pin this source". Streamed songs get loudness measured on
+  first play.
+- **YouTube:** rustypipe on desktop and Android (search, artist and album
+  data, playback). yt-dlp is an optional add-on for other sites (Niconico,
+  Mixcloud, Bilibili), pasted URLs and a fallback: a recent system yt-dlp if
+  installed, otherwise a managed copy downloaded from Settings that updates
+  itself. On Android too (Python bundled in the add-on, not the APK); without
+  it those songs play through a linked desktop.
+- **Search online:** a button in search. MusicBrainz first, each source then
+  searched for that recording (ISRC where it can, else artist + title with
+  duration within ~3 s); direct source results merged in, grouped under a
+  MusicBrainz match where there is one (MusicBrainz is thin on game music and
+  doujin). Cached and debounced (MusicBrainz allows 1 request/s); a setting
+  turns it off.
+- **Adding to the library:** a streamed song becomes a library song without
+  a file, marked, and is a library change like any other (playlists,
+  favourites, sync, scrobbles). Adding a song offers to add its album.
+  Filling partly owned albums with streamed tracks is a setting, off by
+  default.
+- **Saving as files:** KHinsider, archive.org and Bandcamp purchases save as
+  real files. Saving YouTube audio and Bandcamp's free 128 kbps streams is
+  supported too, off by default with a warning (against those sites' terms).
+- **Artist page (new):** header (picture from Wikidata, else the source's;
+  Play all, Shuffle, Add); your music; discography from MusicBrainz release
+  groups (Albums, Singles & EPs, Compilations, Live, Appears on; bootlegs,
+  remixes and demos behind "Show all"), each marked owned / partly owned /
+  streamable / nowhere to play; popular songs. Artists missing from
+  MusicBrainz fall back to the sources' pages. A name shared by several
+  MusicBrainz artists is picked once, remembered and synced.
+- **Album page:** albums you don't own show the MusicBrainz track list with
+  what would play each row; default edition is the one matching your files,
+  else the most common, with a switch.
 
 ## UI rework decisions (2026-11-08)
 
