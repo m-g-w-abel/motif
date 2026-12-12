@@ -62,6 +62,8 @@ pub struct Config {
     pub library: Option<Library>,
     /// The host's integration settings, which clients read and replace.
     pub integrations: watch::Sender<IntegrationSettings>,
+    /// The streaming sources, which clients turn on and sign in to.
+    pub sources: sources::Sources,
     pub pairing: Pairing,
 }
 
@@ -83,6 +85,7 @@ struct AppState {
     engine: Engine,
     library: Option<Library>,
     integrations: watch::Sender<IntegrationSettings>,
+    sources: sources::Sources,
     pairing: Pairing,
     live: live::Live,
     /// Limits artwork requests in flight. Each can hold a whole image or a
@@ -178,6 +181,7 @@ fn app(live: live::Live, config: Config) -> Router {
             live,
             library: config.library,
             integrations: config.integrations,
+            sources: config.sources,
             pairing: config.pairing,
             art_slots: Arc::new(Semaphore::new(ART_SLOTS)),
             remote: Arc::new(art::Remote::new()),
@@ -638,7 +642,9 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
         },
         ClientMessage::Subscribe { .. } | ClientMessage::Clock { .. } => None,
         ClientMessage::Listen { .. } | ClientMessage::ListenAudio { .. } => None,
-        ClientMessage::SetIntegrations { .. } => Some(Scope::Settings),
+        ClientMessage::SetIntegrations { .. } | ClientMessage::SetSource { .. } => {
+            Some(Scope::Settings)
+        }
         ClientMessage::Pairing { .. } | ClientMessage::Jam { .. } => Some(Scope::Pairing),
     }
 }
@@ -685,7 +691,9 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
         | ClientMessage::Clock { .. }
         | ClientMessage::Listen { .. }
         | ClientMessage::ListenAudio { .. } => true,
-        ClientMessage::SetIntegrations { .. } | ClientMessage::Pairing { .. } => false,
+        ClientMessage::SetIntegrations { .. }
+        | ClientMessage::SetSource { .. }
+        | ClientMessage::Pairing { .. } => false,
     }
 }
 
@@ -777,6 +785,8 @@ async fn session(
     context.mark_changed();
     let mut integrations = state.integrations.subscribe();
     integrations.mark_changed();
+    let mut sources = state.sources.subscribe();
+    sources.mark_changed();
     // Without a library, a channel that never changes stands in.
     let (no_library, mut library) = tokio::sync::watch::channel(Default::default());
     if let Some(lib) = &state.library {
@@ -806,6 +816,7 @@ async fn session(
                 Ok(()) = states.changed() => Event::State { state: states.borrow_and_update().clone() },
                 Ok(()) = library.changed() => Event::Library { status: library.borrow_and_update().clone() },
                 Ok(()) = integrations.changed() => Event::Integrations { settings: integrations.borrow_and_update().clone() },
+                Ok(()) = sources.changed() => Event::Sources { state: sources.borrow_and_update().clone() },
                 Ok(()) = pairing.changed() => {
                     let state = pairing.borrow_and_update().clone();
                     let now = pairing_handle.scopes(&publisher_who);
@@ -882,6 +893,7 @@ async fn session(
                 ClientMessage::Command { id, .. }
                 | ClientMessage::Subscribe { id, .. }
                 | ClientMessage::SetIntegrations { id, .. }
+                | ClientMessage::SetSource { id, .. }
                 | ClientMessage::Pairing { id, .. }
                 | ClientMessage::Jam { id, .. }
                 | ClientMessage::Clock { id, .. }
@@ -954,6 +966,16 @@ async fn session(
                     *settings != before
                 });
                 ServerMessage::Response { id, error: None }
+            }
+            Ok(ClientMessage::SetSource { id, set_source }) => {
+                let sources = state.sources.clone();
+                // Signing in may wait on the source's site.
+                let error = tokio::task::spawn_blocking(move || sources.change(set_source))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|done| done)
+                    .err();
+                ServerMessage::Response { id, error }
             }
             Ok(ClientMessage::Jam { id, jam }) => ServerMessage::Response {
                 id,
@@ -1161,6 +1183,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: Pairing::in_memory(),
         };
         config
@@ -1228,6 +1251,7 @@ mod tests {
                         Event::Queue { .. }
                         | Event::Context { .. }
                         | Event::Integrations { .. }
+                        | Event::Sources { .. }
                         | Event::Access { .. }
                         | Event::Pairing { .. },
                 } => {}
@@ -1243,6 +1267,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: Pairing::in_memory(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1271,6 +1296,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: integrations.clone(),
+            sources: Default::default(),
             pairing: Pairing::in_memory(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1337,6 +1363,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing,
         };
         let app = router(engine, config).layer(axum::extract::connect_info::MockConnectInfo(
@@ -1412,6 +1439,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1466,6 +1494,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1566,6 +1595,7 @@ mod tests {
             ui: Some(Ui::Dir(dir.clone())),
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: Pairing::in_memory(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1602,6 +1632,7 @@ mod tests {
             ui: Some(Ui::Assets(Arc::new(files))),
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1792,6 +1823,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing,
         };
         let (streams, serve) = tunnel::serve(router(Engine::spawn(engine::LocalFiles), config));
@@ -2185,6 +2217,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (_, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -2336,6 +2369,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (_, serve) = bind(Engine::spawn(engine::LocalFiles), config)

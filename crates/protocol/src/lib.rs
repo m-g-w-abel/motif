@@ -37,6 +37,12 @@ pub enum ClientMessage {
         id: u32,
         changes: Box<IntegrationChanges>,
     },
+    /// Turns a streaming source on or off, or signs it in or out; every
+    /// client then gets [`Event::Sources`]. Needs [`Scope::Settings`].
+    SetSource {
+        id: u32,
+        set_source: SourceChange,
+    },
     /// Pairing and paired-device management; needs [`Scope::Pairing`].
     Pairing {
         id: u32,
@@ -309,6 +315,10 @@ pub enum Event {
     Integrations {
         settings: IntegrationSettings,
     },
+    /// The host's streaming sources, on connecting and whenever they change.
+    Sources {
+        state: SourcesState,
+    },
     /// What this connection may do, on connecting and whenever it changes
     /// (the host changed the device's preset), so clients can hide controls.
     Access {
@@ -426,6 +436,74 @@ pub struct IntegrationChanges {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub discord: Option<bool>,
+}
+
+/// The host's streaming sources (#373), always sent out whole.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SourcesState {
+    pub sources: Vec<SourceInfo>,
+    /// No OS keyring was found, so sign-ins are kept unencrypted in a file
+    /// only this user can read.
+    pub secrets_unencrypted: bool,
+}
+
+/// A streaming source as Settings → Sources shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SourceInfo {
+    /// Stable: the [`TrackRef::source`] of its songs.
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    /// Whether it has a sign-in to offer.
+    pub signs_in: bool,
+    /// The signed-in account.
+    pub user: Option<String>,
+    /// Why signing in last failed.
+    pub error: Option<String>,
+    pub status: SourceStatus,
+}
+
+/// Whether a source can play now, and what it needs if not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum SourceStatus {
+    Working,
+    NeedsSignIn,
+    /// An add-on it runs isn't installed (`add_on` names it: yt-dlp).
+    NeedsAddOn {
+        add_on: String,
+    },
+    /// The site's player needs a JavaScript runtime (Deno or Node) and none
+    /// was found.
+    NeedsJsRuntime,
+    /// The site refuses automated clients until the user passes its check
+    /// (a Cloudflare challenge) in a web view.
+    Blocked,
+    /// It stopped working with this site: `reason` says how.
+    Broken {
+        reason: String,
+    },
+}
+
+/// What [`ClientMessage::SetSource`] changes on one source; fields left out
+/// stay as they are, so repeating it is harmless.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct SourceChange {
+    /// [`SourceInfo::id`].
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+    /// A credential to sign in with, or empty to sign out. Kept in the OS
+    /// keyring, never in a settings file, never sent out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in: Option<String>,
 }
 
 /// A scrobbling service in [`IntegrationSettings`].
@@ -2022,6 +2100,24 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({"type": "response", "id": 3, "error": null})
+        );
+    }
+
+    #[test]
+    fn set_source_is_told_apart_from_other_messages() {
+        let message: ClientMessage =
+            serde_json::from_str(r#"{"id":4,"set_source":{"source":"tone","enabled":false}}"#)
+                .unwrap();
+        assert_eq!(
+            message,
+            ClientMessage::SetSource {
+                id: 4,
+                set_source: SourceChange {
+                    source: "tone".into(),
+                    enabled: Some(false),
+                    sign_in: None,
+                },
+            }
         );
     }
 

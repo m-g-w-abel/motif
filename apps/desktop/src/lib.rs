@@ -269,9 +269,14 @@ async fn start_engine(
         Some(dir) => server::Pairing::open(dir)?,
         None => server::Pairing::in_memory(),
     };
+    let sources = match &data_dir {
+        Some(dir) => sources::Sources::open(dir, sources::built_in()),
+        None => sources::Sources::default(),
+    };
     let engine = Engine::spawn(server::LibraryResolver {
         library: library.as_ref().map(|(library, _)| library.clone()),
         pairing: Some(pairing.clone()),
+        sources: sources.clone(),
     });
     if let Some(dir) = &data_dir {
         tauri::async_runtime::spawn(server::settings::keep(
@@ -314,6 +319,7 @@ async fn start_engine(
         ui,
         library: library.as_ref().map(|(library, _)| library.clone()),
         integrations,
+        sources,
         pairing: pairing.clone(),
     };
     let (addr, serve) = server::bind(engine.clone(), config).await?;

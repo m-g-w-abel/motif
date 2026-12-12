@@ -60,9 +60,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let library = library::Library::open(&data_dir)?;
     let pairing = server::Pairing::open(&data_dir)?;
+    let sources = sources::Sources::open(&data_dir, sources::built_in());
     let engine = Engine::spawn(server::LibraryResolver {
         library: Some(library.clone()),
         pairing: Some(pairing.clone()),
+        sources: sources.clone(),
     });
     tokio::spawn(server::settings::keep(
         engine.clone(),
@@ -119,6 +121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui: ui_dir.clone().map(server::Ui::Dir),
         library: Some(library),
         integrations,
+        sources,
         pairing: pairing.clone(),
     };
     let (addr, serve) = server::bind(engine, config).await?;

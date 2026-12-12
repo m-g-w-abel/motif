@@ -557,6 +557,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: tokio::sync::watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (addr, serve) = server::bind(engine::Engine::spawn(engine::LocalFiles), config)
@@ -674,6 +675,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: tokio::sync::watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (_, serve) = server::bind(engine::Engine::spawn(engine::LocalFiles), config)

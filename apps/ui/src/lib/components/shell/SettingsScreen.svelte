@@ -6,6 +6,7 @@
   import type { Quality } from '../../protocol/Quality';
   import type { QualityFor } from '../../protocol/QualityFor';
   import type { Scope } from '../../protocol/Scope';
+  import type { SourceStatus } from '../../protocol/SourceStatus';
   import AddEngineDialog from '../pairing/AddEngineDialog.svelte';
   import PairDialog from '../pairing/PairDialog.svelte';
   import { addDownloadFolder, addFolder, androidStorage } from '../../folders';
@@ -62,7 +63,7 @@
   const group = $derived(page && page !== 'list' ? page : settingsView.group);
   const title = $derived(showList || !group ? 'Settings' : GROUP_INFO[group].label);
   /** What a group's controls need; other devices see that they can't change it. */
-  const needs: Partial<Record<SettingsGroup, Scope>> = { library: 'library', playback: 'settings', integrations: 'settings', devices: 'pairing' };
+  const needs: Partial<Record<SettingsGroup, Scope>> = { library: 'library', playback: 'settings', integrations: 'settings', sources: 'settings', devices: 'pairing' };
   const allowed = $derived(!group || !needs[group] || engine.can(needs[group]));
 
   const LOG_ACTIONS: Record<string, string> = {
@@ -255,6 +256,24 @@
       engine.pairing?.net.links ?? [],
     ),
   );
+  /** Passwords being typed into Settings → Sources, by source. */
+  const sourcePasswords = $state<Record<string, string>>({});
+  function sourceStatus(status: SourceStatus): string {
+    switch (status.kind) {
+      case 'working':
+        return 'Working.';
+      case 'needs_sign_in':
+        return 'Sign in to play from it.';
+      case 'needs_add_on':
+        return `Needs the ${status.add_on} add-on.`;
+      case 'needs_js_runtime':
+        return 'Needs a JavaScript runtime (Deno or Node) on this computer.';
+      case 'blocked':
+        return 'The site is blocking Motif until you pass its check.';
+      case 'broken':
+        return `Not working: ${status.reason}`;
+    }
+  }
   /** Signs the host in to a scrobbling service (a ListenBrainz user token; anything for Last.fm and Libre.fm), or out with ''. */
   function signIn(service: 'listenbrainz' | 'lastfm' | 'librefm', credential: string) {
     const account = engine.integrations?.[service];
@@ -1002,6 +1021,49 @@
           {/if}
         {:else}
           <p class="status">Integration settings aren't available yet.</p>
+        {/if}
+      {:else if group === 'sources'}
+        {#if engine.sources}
+          {@const state = engine.sources}
+          {#each state.sources as source (source.id)}
+            <div class="row">
+              <span class="label">{source.name}</span>
+              <div class="segmented" role="radiogroup" aria-label={source.name}>
+                {#each [[true, 'On'], [false, 'Off']] as const as [value, text] (text)}
+                  <button role="radio" aria-checked={source.enabled === value} class:active={source.enabled === value} onclick={() => engine.setSource({ source: source.id, enabled: value })}>{text}</button>
+                {/each}
+              </div>
+              <p class="status" class:error={source.status.kind !== 'working' && source.status.kind !== 'needs_sign_in'}>{sourceStatus(source.status)}</p>
+              {#if source.signs_in}
+                {#if source.user}
+                  <div class="actions">
+                    <p class="status">Signed in as {source.user}.</p>
+                    <button class="button" onclick={() => engine.setSource({ source: source.id, sign_in: '' })}>Sign out</button>
+                  </div>
+                {:else}
+                  <form
+                    class="actions token"
+                    onsubmit={(e) => {
+                      e.preventDefault();
+                      engine.setSource({ source: source.id, sign_in: sourcePasswords[source.id]?.trim() ?? '' });
+                      sourcePasswords[source.id] = '';
+                    }}
+                  >
+                    <input class="select" type="password" autocomplete="off" placeholder="Password" aria-label="{source.name} password" bind:value={sourcePasswords[source.id]} />
+                    <button class="button" disabled={!sourcePasswords[source.id]?.trim()}>Sign in</button>
+                  </form>
+                {/if}
+              {/if}
+              {#if source.error}<p class="status error selectable">{source.error}</p>{/if}
+            </div>
+          {:else}
+            <p class="status">No streaming sources yet. They come with the next updates.</p>
+          {/each}
+          {#if state.secrets_unencrypted}
+            <p class="status">No system keyring found: sign-ins are stored unencrypted, readable only by your user.</p>
+          {/if}
+        {:else}
+          <p class="status">Sources aren't available yet.</p>
         {/if}
       {:else if group === 'devices'}
         {#if engine.pairing}

@@ -383,6 +383,17 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
 - **Album page:** albums you don't own show the MusicBrainz track list with
   what would play each row; default edition is the one matching your files,
   else the most common, with a switch.
+- **After the spike (2026-12-12),** these replace what is above where they differ:
+  - **YouTube:** rustypipe for search and metadata, yt-dlp for playback, so
+    the yt-dlp add-on (#382) is P1.
+  - **yt-dlp on Android** ships as a separate companion add-on APK (Android
+    won't run a downloaded program from the app's own folders).
+  - **KHinsider (#379):** the user passes Cloudflare's challenge once in a
+    web view; Motif then reuses its `cf_clearance` cookie with the same
+    User-Agent. Until then the source shows "blocked by the site".
+  - **Game music matching (#375):** MusicBrainz aliases, a release-first
+    search, and ±5 s duration for YouTube.
+  - **VGMdb (#388)** is P2.
 
 ## UI rework decisions (2026-11-08)
 
@@ -441,6 +452,7 @@ language for phone and desktop, not a separate mobile UI.
 - [x] iroh transport between linked engines (#236): `crates/net`, notes below
 - [x] Jam spike: browser iroh, browser Opus, clock sync, rate correction (#328, results below; go, with an own relay for big internet jams)
 - [x] Streaming spike: rustypipe, yt-dlp, MusicBrainz matching, KHinsider (#371, results below; rustypipe search only, yt-dlp go, KHinsider blocked)
+- [x] Source host (#373): one `Source` trait in `crates/sources` (search, song/album/artist lookup, open a stream, optional save as file, sign-in, status: working, needs sign-in / add-on / JS runtime, blocked by the site, broken), used by the server's resolver after local, downloaded and linked copies; Settings → Sources (on/off, sign-in, status); sign-ins in the OS keyring (Android Keystore). Dev builds list a test tone source.
 
 ### Webview stress test (2026-10-24)
 

@@ -1,7 +1,7 @@
 import { MediaQuery } from 'svelte/reactivity';
 import type { PairLink } from './discover';
 
-export const SETTINGS_GROUPS = ['interface', 'library', 'playback', 'keyboard', 'gestures', 'integrations', 'devices', 'technical', 'about'] as const;
+export const SETTINGS_GROUPS = ['interface', 'library', 'playback', 'keyboard', 'gestures', 'integrations', 'sources', 'devices', 'technical', 'about'] as const;
 export type SettingsGroup = (typeof SETTINGS_GROUPS)[number];
 
 /** Which Settings group is showing in the music area; null when Settings is closed. */

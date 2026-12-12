@@ -1,0 +1,20 @@
+[package]
+name = "sources"
+description = "Streaming sources behind one trait, and the host that keeps their settings and sign-ins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+engine.workspace = true
+# For `Secrets`: sign-ins go to the OS keyring as integrations' do.
+integrations.workspace = true
+protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

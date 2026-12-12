@@ -3,6 +3,13 @@
 New features and notable changes in Motif, newest first (bug fixes are left
 out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
+## Phase 8: Streaming
+
+- **Settings → Sources**: where streaming sources are turned on and off and
+  signed in to, each with whether it works or what it needs. Sign-ins are
+  kept in your system's keyring, never in a settings file. The sources
+  themselves come in the next updates.
+
 ## Phase 7: Jam
 
 - **Join a jam**: open a jam link from a friend's Motif (or scan its QR code
