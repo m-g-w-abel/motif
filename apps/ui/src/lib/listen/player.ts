@@ -329,7 +329,8 @@ export class BrowserListen {
       return;
     }
     if (playing.file === null) {
-      this.#status = { type: 'along', sync: 'buffering' };
+      // As app guests say (listen.rs); the next song may be sent.
+      this.#status = { type: 'failed', problem: "the host plays a song it can't send" };
       return;
     }
     const latency = latencyUs(this.#output.heardAfterS() ?? 0, this.#wanted.offsetMs);

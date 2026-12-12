@@ -13,8 +13,9 @@ export type ListenNow = {
  */
 entry: number, track: TrackRef, 
 /**
- * Its id for `motif/files/1` (ranges or Opus); `None` if the host
- * can't send it (a song it streams from elsewhere).
+ * Its id for `motif/files/1` (ranges or Opus), a linked engine's
+ * song passed on from the host's copy (#360); `None` if the host
+ * can't send it.
  */
 file: number | null, 
 /**

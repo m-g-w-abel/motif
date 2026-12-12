@@ -1013,7 +1013,16 @@ async fn session(
                     None => Some("no library".to_owned()),
                     Some(library) => {
                         let relayed = key.as_ref().is_some_and(|k| state.pairing.jam_relayed(k));
-                        match listen::audio(library.clone(), id, file, from_ms, relayed).await {
+                        match listen::audio(
+                            library.clone(),
+                            state.pairing.store(),
+                            id,
+                            file,
+                            from_ms,
+                            relayed,
+                        )
+                        .await
+                        {
                             Ok(mut messages) => {
                                 let out = audio_tx.clone();
                                 audio = Some(tokio::spawn(async move {

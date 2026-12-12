@@ -1238,6 +1238,17 @@ tells a new position only once its own audio plays it (300 ms after a
 change); and the engine actor's `now` is taken before it waits, so
 steering takes a fresh one.
 
+**Songs on a linked engine (#360).** A jam song the host streams from a
+device it is linked to is keyed by the host's own library id for it, like
+its own files, and passed on from the copy the host fetches to play it
+(`files::Song`, the stream store): never fetched again for each guest. The
+original's ranges go as they are (or Opus, encoded from that copy); a copy
+that came as Opus goes on as it came, whatever was asked, so guests ask
+for Opus first even on the LAN. A guest ahead of what the host has fetched
+waits for it, without moving the host's own fetching. A song the host
+really can't send (no file and no linked copy) shows browser guests the
+same reason as app guests: "the host plays a song it can't send".
+
 `node scripts/listen.mjs` (two muted headless engines, B's audio made
 0.2 % fast with `MOTIF_TEST_DRIFT`; each reports what it hears and when on
 the shared wall clock; debug build, PipeWire, both on this desktop, so
