@@ -381,6 +381,8 @@ fn forget_unlinked(pairing: &Pairing, links: &Arc<Mutex<Links>>, tasks: &mut Joi
         let key = net::key(conn);
         if *alpn == Alpn::Remote && pairing.away_admits(&key) {
             // A browser from away, still paired.
+        } else if matches!(alpn, Alpn::Files | Alpn::Art) && pairing.jam_listening(&key) {
+            // A jam guest playing along: `files::serve` checks each song.
         } else if !pairing.is_linked(&key) {
             net::unlinked(conn);
         } else if *alpn != Alpn::Remote && !pairing.syncs_here(&key) {
@@ -1005,6 +1007,37 @@ mod tests {
             .expect("the session outlived forgetting A");
         assert!(net::refused(&conn));
         let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_guest_playing_along_keeps_its_song_connection_when_another_joins() {
+        let (host, guest) = (Pairing::in_memory(), Pairing::in_memory());
+        host.command(protocol::PairingCommand::SetInternet { allowed: false })
+            .unwrap();
+        host.command(protocol::PairingCommand::StartJam).unwrap();
+        host.jam_listen(1, Some(guest.engine_key()), false).unwrap();
+        let (library, dir) = library("listeners");
+        tokio::spawn(run(host.clone(), 0, Some(library), None));
+        let port = bound(&host).await;
+        let net = Net::bind(guest.secret(), 0, &net::Relays::Off, Arc::new(|_, _| true))
+            .await
+            .unwrap();
+        let at_host = net::PeerAddr {
+            direct: vec![([127, 0, 0, 1], port).into()],
+            relay: None,
+        };
+        let conn = net
+            .connect(host.engine_key(), &at_host, Alpn::Files)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        host.jam_listen(2, Some("second guest"), false).unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(1), conn.closed()).await;
+        assert!(
+            closed.is_err(),
+            "a second guest closed the first's: {closed:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
