@@ -96,6 +96,9 @@ describe('votesNeeded', () => {
     expect(votesNeeded(options, 4)).toBe(3);
     expect(votesNeeded({ ...options, skip_votes: 1 }, 4)).toBe(1);
   });
+  it('never asks for more votes than there are voters', () => {
+    expect(votesNeeded({ ...options, skip_votes: 4 }, 1)).toBe(2);
+  });
 });
 
 describe('jamMark', () => {

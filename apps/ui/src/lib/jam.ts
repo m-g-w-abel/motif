@@ -114,9 +114,10 @@ export function gone(code: number, app = false): Gone | null {
 /** Who added each queue entry, by entry id. */
 export const addedBy = (added: JamAdded[] | undefined) => new Map((added ?? []).map((a) => [a.item, a.name]));
 
-/** Votes that skip the playing song with `voters` able to vote (the host and the guests): half, rounded up, unless set. */
+/** Votes that skip the playing song with `voters` able to vote (the host and the guests): half, rounded up, unless set (then kept to 1..voters, as the server does). */
 export function votesNeeded(options: JamOptions, guests: number): number {
-  return options.skip_votes ?? Math.ceil((guests + 1) / 2);
+  const voters = guests + 1;
+  return options.skip_votes == null ? Math.ceil(voters / 2) : Math.min(Math.max(1, options.skip_votes), voters);
 }
 
 /** The words for the player bar's mark, with the adds waiting for the host (they show in its queue). */
