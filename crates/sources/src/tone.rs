@@ -16,6 +16,7 @@ pub struct Tone {
     id: &'static str,
     signs_in: bool,
     kind: SourceKind,
+    fails: bool,
 }
 
 impl Tone {
@@ -24,6 +25,15 @@ impl Tone {
             id,
             signs_in,
             kind: SourceKind::OtherWeb,
+            fails: false,
+        }
+    }
+
+    /// The same, but every song fails to open, as a site refusing it would.
+    pub fn failing(self) -> Self {
+        Self {
+            fails: true,
+            ..self
         }
     }
 
@@ -61,6 +71,9 @@ impl Source for Tone {
     }
 
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
+        if self.fails {
+            return Err(io::Error::other("the site refused the stream"));
+        }
         if self.signs_in && secret.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
