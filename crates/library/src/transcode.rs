@@ -11,9 +11,12 @@ use std::{
 use symphonia::core::checksum::Crc32;
 use symphonia::core::io::Monitor as _;
 
-use engine::audio::{
-    decoder::{self, Decoder},
-    pipeline,
+use engine::{
+    Source,
+    audio::{
+        decoder::{self, Decoder},
+        pipeline,
+    },
 };
 use protocol::Quality;
 
@@ -60,7 +63,12 @@ pub struct Encode {
 impl Encode {
     /// Encodes the file at `path` from `from` at `kbps`.
     pub fn open(path: &Path, from: Duration, kbps: u32) -> Result<Self, String> {
-        let mut decoder = decoder::open(&path.to_path_buf().into(), &decoder::all())?;
+        Self::from_source(&path.to_path_buf().into(), from, kbps)
+    }
+
+    /// [`Self::open`] for any source, such as a stream's copy fetched here.
+    pub fn from_source(source: &Source, from: Duration, kbps: u32) -> Result<Self, String> {
+        let mut decoder = decoder::open(source, &decoder::all())?;
         let reached = if from.is_zero() {
             from
         } else {

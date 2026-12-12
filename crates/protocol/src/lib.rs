@@ -352,8 +352,9 @@ pub struct ListenNow {
     #[ts(type = "number")]
     pub entry: u64,
     pub track: TrackRef,
-    /// Its id for `motif/files/1` (ranges or Opus); `None` if the host
-    /// can't send it (a song it streams from elsewhere).
+    /// Its id for `motif/files/1` (ranges or Opus), a linked engine's
+    /// song passed on from the host's copy (#360); `None` if the host
+    /// can't send it.
     #[ts(type = "number | null")]
     pub file: Option<i64>,
     /// The host's library details of it (title, album, cover key…), shown

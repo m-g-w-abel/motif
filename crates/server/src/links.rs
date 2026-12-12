@@ -227,8 +227,8 @@ async fn keep_links(
                         let gate = pairing.clone();
                         let may: files::May =
                             Arc::new(move |key, id| gate.syncs_here(key) || gate.jam_may_fetch(key, id));
-                        let transfers = pairing.store().transfers();
-                        tasks.spawn(files::serve(library.clone(), conn, may, None, transfers));
+                        let store = pairing.store();
+                        tasks.spawn(files::serve(library.clone(), conn, may, None, store));
                     }
                     (Alpn::Jam, _) => match tunnels {
                         Some(tunnels) => {

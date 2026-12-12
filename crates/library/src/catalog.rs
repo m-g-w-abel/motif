@@ -420,13 +420,39 @@ impl Library {
             .flatten()
     }
 
+    /// The id here of a linked engine's track at `path` (`remote:…`), which
+    /// [`Self::linked_file`] finds again.
+    pub fn linked_id(&self, path: &str) -> Option<i64> {
+        self.db()
+            .query_row(
+                "SELECT id FROM tracks WHERE path = ?1 AND device != '' AND missing = 0",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// The file of this engine's own track `id`, if it is here: what a
     /// linked engine may read ([`Self::copies`]).
     pub fn own_file(&self, id: i64) -> Option<OwnFile> {
+        self.file(id, "device = ''")
+    }
+
+    /// A linked engine's track `id` here, its path `remote:…`: what a jam
+    /// guest playing along is passed on from the copy fetched here.
+    pub fn linked_file(&self, id: i64) -> Option<OwnFile> {
+        self.file(id, "device != ''")
+    }
+
+    fn file(&self, id: i64, held: &str) -> Option<OwnFile> {
         self.db()
             .query_row(
-                "SELECT path, codec, bitrate, audio_hash FROM tracks
-                 WHERE id = ?1 AND device = '' AND missing = 0 AND problem IS NULL",
+                &format!(
+                    "SELECT path, codec, bitrate, audio_hash FROM tracks
+                     WHERE id = ?1 AND {held} AND missing = 0 AND problem IS NULL"
+                ),
                 [id],
                 |r| {
                     Ok(OwnFile {

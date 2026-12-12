@@ -129,7 +129,7 @@ pub(crate) async fn serve(
     conn: Connection,
     may: May,
     pace: Option<Pace>,
-    transfers: Arc<Transfers>,
+    store: Store,
 ) {
     let peer = net::key(&conn);
     let slots = Arc::new(tokio::sync::Semaphore::new(SERVING));
@@ -143,7 +143,7 @@ pub(crate) async fn serve(
             return;
         };
         let (library, free, pace) = (library.clone(), free.clone(), pace.clone());
-        let transfers = transfers.clone();
+        let store = store.clone();
         let (may, peer) = (may.clone(), peer.clone());
         tokio::spawn(async move {
             let mut recv = recv;
@@ -157,7 +157,7 @@ pub(crate) async fn serve(
                             .unwrap_or_else(|e| e.into_inner())
                             .push(range.offset);
                     }
-                    let answered = answer(&library, allowed, range, send, pace, &free, &transfers);
+                    let answered = answer(&library, &store, allowed, range, send, pace, &free);
                     tokio::time::timeout(STALL, answered)
                         .await
                         .unwrap_or_else(|_| Err("range not taken in time".into()))
@@ -166,7 +166,7 @@ pub(crate) async fn serve(
                 Ok(Ok(Ask::Opus(opus))) => {
                     drop(slot);
                     let allowed = may(&peer, opus.id);
-                    encode(library, allowed, opus, send, transfers).await
+                    encode(library, store, allowed, opus, send).await
                 }
                 Ok(Err(err)) => Err(err),
                 Err(_) => Err("nothing asked in time".into()),
@@ -180,23 +180,38 @@ pub(crate) async fn serve(
 
 async fn answer(
     library: &Library,
+    store: &Store,
     allowed: bool,
     range: Range,
     mut send: SendStream,
     pace: Option<Pace>,
     free: &tokio::sync::Mutex<tokio::time::Instant>,
-    transfers: &Transfers,
 ) -> Result<(), String> {
     if !allowed {
         write(&mut send, &Err::<u64, _>("not linked")).await?;
         return send.finish().map_err(|e| e.to_string());
     }
-    let library = library.clone();
+    let (library, held) = (library.clone(), store.clone());
     let found = tokio::task::spawn_blocking(move || -> io::Result<(u64, Vec<u8>)> {
-        let own = library
-            .own_file(range.id)
+        let song = Song::find(&library, &held, range.id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not on this engine"))?;
-        let mut file = std::fs::File::open(own.path)?;
+        let remote = match song.held {
+            Held::Here => None,
+            Held::Original(remote) => Some(remote),
+            Held::Opus(_) => return Err(io::Error::other("here only as Opus: ask for that")),
+        };
+        if let Some(remote) = remote {
+            let end = (range.offset + u64::from(range.len.min(MAX_RANGE))).min(remote.len);
+            let mut bytes = vec![0; end.saturating_sub(range.offset) as usize];
+            let mut at = range.offset;
+            while at < end {
+                // Answered within the asker's patience: one that waits longer asks again.
+                remote.wait(at / CHUNK, STALL / 2)?;
+                at += remote.copy(at, &mut bytes[(at - range.offset) as usize..])? as u64;
+            }
+            return Ok((remote.len, bytes));
+        }
+        let mut file = std::fs::File::open(song.file.path)?;
         let size = file.metadata()?.len();
         file.seek(SeekFrom::Start(range.offset))?;
         let mut bytes = Vec::new();
@@ -222,7 +237,7 @@ async fn answer(
     }
     write(&mut send, &Ok::<_, String>(size)).await?;
     send.write_all(&bytes).await.map_err(|e| e.to_string())?;
-    transfers.sent(bytes.len());
+    store.0.transfers.sent(bytes.len());
     send.finish().map_err(|e| e.to_string())
 }
 
@@ -231,7 +246,7 @@ const BATCH: usize = 16 << 10;
 
 /// Adds `encode`'s next packets to `batch` up to [`BATCH`] bytes, each as
 /// 2 bytes of length, 2 of its frames, then the packet; whether it ended.
-pub(crate) fn fill(encode: &mut Encode, batch: &mut Vec<u8>) -> Result<bool, String> {
+pub(crate) fn fill(encode: &mut Outgoing, batch: &mut Vec<u8>) -> Result<bool, String> {
     while batch.len() < BATCH {
         let Some(packet) = encode.packet()? else {
             return Ok(true);
@@ -247,10 +262,10 @@ pub(crate) fn fill(encode: &mut Encode, batch: &mut Vec<u8>) -> Result<bool, Str
 /// on a thread of its own, until its end or the reader stops it.
 async fn encode(
     library: Library,
+    store: Store,
     allowed: bool,
     opus: Opus,
     mut send: SendStream,
-    transfers: Arc<Transfers>,
 ) -> Result<(), String> {
     let runtime = Handle::current();
     tokio::task::spawn_blocking(move || {
@@ -261,16 +276,25 @@ async fn encode(
         if !allowed {
             return refuse(&mut send, "not linked");
         }
-        let Some(own) = library.own_file(opus.id) else {
+        let Some(song) = Song::find(&library, &store, opus.id) else {
             return refuse(&mut send, "not on this engine");
         };
-        let codec = own.codec.as_deref();
-        let Some(kbps) = transcode::plan(codec, own.bitrate, opus.quality) else {
-            runtime.block_on(write(&mut send, &Ok::<_, String>(Sent::Original)))?;
-            return send.finish().map_err(|e| e.to_string());
+        let codec = song.file.codec.as_deref();
+        let kbps = match (
+            &song.held,
+            transcode::plan(codec, song.file.bitrate, opus.quality),
+        ) {
+            // Passed on as it came.
+            (Held::Opus(_), _) => 0,
+            (_, Some(kbps)) => kbps,
+            (_, None) => {
+                runtime.block_on(write(&mut send, &Ok::<_, String>(Sent::Original)))?;
+                return send.finish().map_err(|e| e.to_string());
+            }
         };
         let from = Duration::from_millis(opus.from_ms);
-        let mut encode = match Encode::open(&own.path, from, kbps) {
+        let audio_hash = song.file.audio_hash.clone();
+        let mut encode = match Outgoing::open(song, from, kbps) {
             Ok(encode) => encode,
             Err(err) => return refuse(&mut send, &err),
         };
@@ -278,7 +302,7 @@ async fn encode(
             channels: encode.channels() as u8,
             pre_skip: encode.pre_skip(),
             from_ms: encode.reached().as_millis() as u64,
-            audio_hash: own.audio_hash,
+            audio_hash,
         };
         runtime.block_on(write(&mut send, &Ok::<_, String>(sent)))?;
         let mut batch = Vec::with_capacity(BATCH);
@@ -295,7 +319,7 @@ async fn encode(
             runtime
                 .block_on(send.write_all(&batch))
                 .map_err(|e| e.to_string())?;
-            transfers.sent(batch.len());
+            store.0.transfers.sent(batch.len());
             if ended {
                 return send.finish().map_err(|e| e.to_string());
             }
@@ -303,6 +327,158 @@ async fn encode(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// A song this engine sends a jam guest playing along, or a linked engine:
+/// its own, or a linked engine's it plays now, passed on from the copy
+/// fetched here (#360) rather than fetched again for each.
+pub(crate) struct Song {
+    /// Its details here; a linked engine's has its `remote:` path.
+    file: library::catalog::OwnFile,
+    held: Held,
+}
+
+enum Held {
+    /// The file is here.
+    Here,
+    /// The original's bytes, coming.
+    Original(Arc<Remote>),
+    /// Opus packets, coming.
+    Opus(Arc<Packets>),
+}
+
+impl Song {
+    /// Song `id` of this engine's library, a linked engine's once it is
+    /// being fetched here, waiting a moment for that (the host opens it as
+    /// it starts). Blocks.
+    pub(crate) fn find(library: &Library, store: &Store, id: i64) -> Option<Self> {
+        if let Some(file) = library.own_file(id) {
+            return Some(Self {
+                file,
+                held: Held::Here,
+            });
+        }
+        let file = library.linked_file(id)?;
+        let track = protocol::TrackRef {
+            id: file.path.to_string_lossy().into_owned(),
+            keys: protocol::TrackKeys {
+                audio_hash: file.audio_hash.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Any engine's copy of it: the host plays whichever answered.
+        let copies = library.copies(&track);
+        let deadline = Instant::now() + DIAL;
+        let held = loop {
+            if let Some(remote) = store.live(&copies) {
+                break Held::Original(remote);
+            }
+            if let Some(packets) = store.encoded_from_start(&copies) {
+                break Held::Opus(packets);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        Some(Self { file, held })
+    }
+}
+
+/// A song as Opus packets: encoded here, or a linked engine's passed on as
+/// they came (#360).
+pub(crate) enum Outgoing {
+    Encoded(Box<Encode>),
+    Passed {
+        packets: Arc<Packets>,
+        /// The packet sent next.
+        next: usize,
+        /// Where the first one sent starts.
+        from: Duration,
+    },
+}
+
+impl Outgoing {
+    /// `song` from `from` (as near as it seeks) at `kbps`; one that came
+    /// as Opus goes on as it is, at its own bitrate. Waits for the packets
+    /// a guest ahead of what is here wants. Blocks.
+    pub(crate) fn open(song: Song, from: Duration, kbps: u32) -> Result<Self, String> {
+        let source = match song.held {
+            Held::Here => song.file.path.into(),
+            Held::Original(remote) => passed_on(remote),
+            Held::Opus(packets) => {
+                let rate = f64::from(transcode::RATE);
+                let audio = from.saturating_sub(packets.from).as_secs_f64() * rate;
+                let at = packets.wait_for(audio as u64 + u64::from(packets.pre_skip))?;
+                // From a few packets before, for the decoder to settle.
+                let begin = at.saturating_sub(PREROLL);
+                let begun = {
+                    let got = packets.got();
+                    got.index.get(begin).map_or(got.frames, |p| p.2)
+                };
+                // What the first frame out after the pre-skip is.
+                let from = packets.from + Duration::from_secs_f64(begun as f64 / rate);
+                return Ok(Self::Passed {
+                    packets,
+                    next: begin,
+                    from,
+                });
+            }
+        };
+        Encode::from_source(&source, from, kbps).map(|e| Self::Encoded(Box::new(e)))
+    }
+
+    pub(crate) fn channels(&self) -> usize {
+        match self {
+            Self::Encoded(encode) => encode.channels(),
+            Self::Passed { packets, .. } => packets.channels.into(),
+        }
+    }
+
+    pub(crate) fn pre_skip(&self) -> u16 {
+        match self {
+            Self::Encoded(encode) => encode.pre_skip(),
+            Self::Passed { packets, .. } => packets.pre_skip,
+        }
+    }
+
+    pub(crate) fn reached(&self) -> Duration {
+        match self {
+            Self::Encoded(encode) => encode.reached(),
+            Self::Passed { from, .. } => *from,
+        }
+    }
+
+    fn packet(&mut self) -> Result<Option<transcode::Packet>, String> {
+        match self {
+            Self::Encoded(encode) => encode.packet(),
+            Self::Passed { packets, next, .. } => {
+                let packet = packets.packet(*next)?;
+                *next += 1;
+                Ok(packet.map(|p| transcode::Packet {
+                    data: p.data,
+                    frames: p.frames,
+                }))
+            }
+        }
+    }
+}
+
+/// The copy of a linked engine's track being fetched here, read for a jam
+/// guest: it waits for what isn't here yet rather than asking for it, so
+/// the host's own playing keeps the order it fetches in.
+fn passed_on(remote: Arc<Remote>) -> Source {
+    let name = format!("remote:{}:{}", remote.link.key, remote.link.id);
+    Source::Stream {
+        name,
+        streamed: watch::channel(None).1,
+        open: Arc::new(move || {
+            let mut reader = Reader::new(remote.clone(), remote.len);
+            reader.passed_on = true;
+            Ok(Opened::Bytes(Box::new(reader)))
+        }),
+    }
 }
 
 /// Bytes `offset..offset + len` of track `id` over `conn`, and the file's size.
@@ -555,10 +731,10 @@ async fn connect(
     }
     let quality = quality(&conn);
     tracing::info!(id, ?quality, route = ?net::route(&conn), "streaming a linked track");
-    let started = match quality {
-        Quality::Original => None,
-        _ => ask(&conn, id, Duration::ZERO, quality).await?,
-    };
+    // Asked even for the original: a jam host may have only Opus to pass on
+    // (#360), which it sends whatever was asked.
+    // shortcut: that then shows as the original; add its bitrate to `Sent::Opus` if that misleads.
+    let started = ask(&conn, id, Duration::ZERO, quality).await?;
     let link = Link {
         conn: Mutex::new(conn.clone()),
         redial: tokio::sync::Mutex::new(None),
@@ -656,6 +832,14 @@ impl Store {
             .iter()
             .filter_map(live)
             .find(|packets| packets.link.sent == quality)
+    }
+
+    /// The first of `copies` encoded live from its start now, at any quality.
+    fn encoded_from_start(&self, copies: &[(String, i64)]) -> Option<Arc<Packets>> {
+        let encoded = self.encoded();
+        copies
+            .iter()
+            .find_map(|copy| encoded.get(copy).and_then(Weak::upgrade))
     }
 
     /// Engine `key`'s turn to encode a track for this one.
@@ -1102,11 +1286,42 @@ impl Remote {
         }
     }
 
+    /// Waits for chunk `i` as it is fetched for playing here, without
+    /// asking for it: a jam guest ahead of what is here waits (#360). An
+    /// error once none has come for `patience`.
+    fn wait(&self, i: u64, patience: Duration) -> io::Result<()> {
+        let here = |state: &Fetched| state.have.iter().filter(|&&h| h).count();
+        let mut state = self.state();
+        let (mut had, mut deadline) = (here(&state), Instant::now() + patience);
+        while !state.have.get(i as usize).copied().unwrap_or(true) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the song stopped coming here",
+                ));
+            }
+            state = (self.arrived.wait_timeout(state, left))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            if here(&state) != had {
+                (had, deadline) = (here(&state), Instant::now() + patience);
+            }
+        }
+        Ok(())
+    }
+
     /// Reads from `pos` into `buf`, as far as the end of its chunk, once
     /// that is here.
     fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
+        self.ready(pos / CHUNK)?;
+        self.copy(pos, buf)
+    }
+
+    /// Reads from `pos` into `buf`, as far as the end of its chunk, which
+    /// is here.
+    fn copy(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
         let i = pos / CHUNK;
-        self.ready(i)?;
         let end = ((i + 1) * CHUNK).min(self.len);
         let n = buf.len().min((end - pos) as usize);
         let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
@@ -1141,6 +1356,8 @@ struct Reader {
     pos: u64,
     /// The chunk read last.
     last: u64,
+    /// Read for a jam guest: waits for the chunks ([`passed_on`]).
+    passed_on: bool,
 }
 
 impl Reader {
@@ -1150,6 +1367,7 @@ impl Reader {
             len,
             pos: 0,
             last: 0,
+            passed_on: false,
         }
     }
 }
@@ -1160,6 +1378,12 @@ impl Read for Reader {
             return Ok(0);
         }
         let at = self.pos / CHUNK;
+        if self.passed_on {
+            self.remote.wait(at, DIAL + STALL)?;
+            let n = self.remote.copy(self.pos, buf)?;
+            self.pos += n as u64;
+            return Ok(n);
+        }
         // Every decoder probing the file reads its first and last chunks:
         // not a seek, so what it reads straight through after goes on.
         let probe = at == 0 || at + 1 == self.len.div_ceil(CHUNK);
@@ -1270,7 +1494,7 @@ async fn packet(recv: &mut RecvStream) -> Result<Option<(u16, Vec<u8>)>, String>
 /// [`Store`] and an index, and decoders read them from there, so playback
 /// rides out a lost link once they are here and a seek into them asks for
 /// nothing. Deleted once nothing plays it.
-struct Packets {
+pub(crate) struct Packets {
     link: Arc<Link>,
     channels: u8,
     pre_skip: u16,
@@ -1435,6 +1659,35 @@ impl Packets {
                         .0
                 }
             }
+        }
+    }
+
+    /// The packet holding frame `frame` (pre-skip included), waiting for it
+    /// to come (a jam guest ahead of what is here, #360); past the last,
+    /// the number of them. Packets that stopped coming are an error.
+    fn wait_for(&self, frame: u64) -> Result<usize, String> {
+        let wait = DIAL + STALL + Duration::from_secs(1);
+        let mut got = self.got();
+        let (mut had, mut deadline) = (got.index.len(), Instant::now() + wait);
+        loop {
+            if frame < got.frames {
+                return Ok(got.index.partition_point(|&(_, _, before)| before <= frame) - 1);
+            }
+            match &got.end {
+                Some(Ok(())) => return Ok(got.index.len()),
+                Some(Err(err)) => return Err(err.clone()),
+                None => {}
+            }
+            if !got.started || got.index.len() != had {
+                (had, deadline) = (got.index.len(), Instant::now() + wait);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("the song stopped coming here".into());
+            }
+            got = (self.arrived.wait_timeout(got, left))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
@@ -1635,7 +1888,7 @@ pub(crate) mod tests {
     }
 
     /// A store of its own.
-    fn test_store() -> Store {
+    pub(crate) fn test_store() -> Store {
         static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = MADE.fetch_add(1, Ordering::Relaxed);
         let dir = format!("motif-store-{n}-{}", std::process::id());
@@ -1717,7 +1970,7 @@ pub(crate) mod tests {
                     conn,
                     linked.clone(),
                     pace.clone(),
-                    Arc::default(),
+                    test_store(),
                 ));
             }
         });
@@ -1892,8 +2145,9 @@ pub(crate) mod tests {
         let (library, dir) = library("counted", &[("1.wav", file)]).await;
         let id = id_of(&library, "1.wav");
         let (owner, reader) = (endpoint(1).await, endpoint(2).await);
-        let sent = Arc::new(Transfers::default());
-        let (serving, counting, served) = (owner.clone(), sent.clone(), library.clone());
+        let owners = test_store();
+        let sent = owners.transfers();
+        let (serving, counting, served) = (owner.clone(), owners, library.clone());
         tokio::spawn(async move {
             while let Some((_, conn)) = serving.accept().await {
                 let linked: May = Arc::new(|_, _| true);
@@ -2352,6 +2606,169 @@ pub(crate) mod tests {
         b.command(protocol::PairingCommand::Revoke { device })
             .unwrap();
         assert!(resolver.resolve(&track).is_err());
+        for dir in [dir_a, dir_b] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Frames in a browser guest's audio messages ([`crate::listen::audio`]).
+    async fn browser_frames(mut messages: tokio::sync::mpsc::Receiver<Vec<u8>>) -> u32 {
+        let mut frames = 0;
+        messages.recv().await.expect("no start");
+        while let Some(message) = messages.recv().await {
+            let mut rest = &message[5..];
+            while !rest.is_empty() {
+                let len = u16::from_be_bytes([rest[0], rest[1]]) as usize;
+                frames += u32::from(u16::from_be_bytes([rest[2], rest[3]]));
+                rest = &rest[4 + len..];
+            }
+        }
+        frames
+    }
+
+    /// Every frame of `dialled`, decoded.
+    async fn decoded(dialled: Dialled) -> usize {
+        tokio::task::spawn_blocking(move || {
+            let Ok(Opened::Decoded(mut decoder)) = dialled.open() else {
+                panic!("not decoded");
+            };
+            let mut samples = Vec::new();
+            while decoder.decode(&mut samples).unwrap() {}
+            samples.len() / decoder.channels()
+        })
+        .await
+        .unwrap()
+    }
+
+    /// A jam host playing a song a linked engine holds passes on its copy
+    /// to guests playing along (#360): the original's ranges, Opus encoded
+    /// from those, or the Opus it was sent; to app and browser guests alike.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jam_host_passes_on_a_linked_engines_song_to_guests_playing_along() {
+        use engine::{Playable, Resolver, audio::decoder};
+
+        let (a, b, guest) = (
+            Pairing::in_memory(),
+            Pairing::in_memory(),
+            Pairing::in_memory(),
+        );
+        for p in [&a, &b] {
+            p.command(protocol::PairingCommand::SetInternet { allowed: false })
+                .unwrap();
+        }
+        let song = wav(3);
+        let (library_a, dir_a) = library("relay-owner", &[("a.wav", song.clone())]).await;
+        let dir_b = std::env::temp_dir().join(format!("motif-files-relay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir_b);
+        let library_b = Library::open(&dir_b).unwrap();
+        library_a.set_device(a.engine_key()).unwrap();
+        library_b.set_device(b.engine_key()).unwrap();
+        b.link("A", a.engine_key(), &[]).unwrap();
+        tokio::spawn(crate::links::run(
+            b.clone(),
+            0,
+            Some(library_b.clone()),
+            None,
+        ));
+        until("B bound", || b.iroh_port().is_some()).await;
+        let at_b = loopback(&b.net().unwrap());
+        a.link(
+            "B",
+            b.engine_key(),
+            &[format!("127.0.0.1:{}", at_b.direct[0].port())],
+        )
+        .unwrap();
+        tokio::spawn(crate::links::run(
+            a.clone(),
+            0,
+            Some(library_a.clone()),
+            None,
+        ));
+        until("A's catalog on B", || tracks(&library_b).len() == 1).await;
+        let track = tracks(&library_b).remove(0);
+
+        // B plays it, from A.
+        let resolver = crate::LibraryResolver {
+            library: Some(library_b.clone()),
+            pairing: Some(b.clone()),
+        };
+        let Ok(Playable::File(source, _)) = resolver.resolve(&track) else {
+            panic!("not resolved");
+        };
+        let playing = tokio::task::spawn_blocking(move || {
+            let mut decoder = decoder::open(&source, &decoder::all()).unwrap();
+            decoder.decode(&mut Vec::new()).unwrap();
+            (source, decoder)
+        })
+        .await
+        .unwrap();
+        let (file, _) = crate::listen::own_file(Some(library_b.clone()), track.clone())
+            .await
+            .expect("B can't send A's song");
+        b.command(protocol::PairingCommand::StartJam).unwrap();
+        b.jam_listen(1, Some(guest.engine_key()), false).unwrap();
+        b.jam_told(file);
+        let net = Net::bind(guest.secret(), 0, &net::Relays::Off, Arc::new(|_, _| true))
+            .await
+            .unwrap();
+        let (b_key, at) = (b.engine_key().to_owned(), at_b.clone());
+        let locate: Locate = Arc::new(move || Ok((net.clone(), at.clone())));
+        let guest_gets = |quality: Quality| {
+            let (store, locate, at, key) =
+                (test_store(), locate.clone(), at_b.clone(), b_key.clone());
+            async move {
+                let (net, _) = locate()?;
+                let from = ("B".into(), watch::channel(None).0);
+                let quality = move |_: &Connection| quality;
+                connect(
+                    &store,
+                    &net,
+                    (&key, &at),
+                    file,
+                    locate,
+                    (&quality, false),
+                    from,
+                )
+                .await
+            }
+        };
+
+        // On the LAN: the original, byte for byte.
+        let Ok(Dialled::Original(remote)) = guest_gets(Quality::Original).await else {
+            panic!("no original from B");
+        };
+        whole(&remote).await;
+        let path = remote.link.store.path(&remote.link.key, remote.link.id);
+        assert!(std::fs::read(path).unwrap() == song, "not A's file");
+        // Off it: Opus, encoded by B from its copy.
+        let opus = guest_gets(Quality::Opus256).await.expect("no Opus from B");
+        assert!(decoded(opus).await.abs_diff(3 * 48_000) <= 2);
+        let audio = crate::listen::audio(library_b.clone(), b.store(), 7, file, 0, false);
+        let frames = browser_frames(audio.await.unwrap()).await;
+        assert!(
+            (3 * 48_000..3 * 48_000 + 1000).contains(&frames),
+            "{frames}"
+        );
+        drop(playing);
+
+        // B now has it as Opus, as off the LAN: passed on as it is.
+        let (a_net, at_a) = (a.net().unwrap(), loopback(&a.net().unwrap()));
+        let own = ids(&library_a)[0];
+        let b_net = b.net().unwrap();
+        let from_b = Arc::new(move || Ok((b_net.clone(), at_a.clone())));
+        let held = dialled_in(&b.store(), &a_net, from_b, own, Quality::Opus256)
+            .await
+            .unwrap();
+        let opus = guest_gets(Quality::Original).await.expect("no Opus from B");
+        assert!(matches!(opus, Dialled::Opus(..)), "not passed on as Opus");
+        assert!(decoded(opus).await.abs_diff(3 * 48_000) <= 2);
+        let audio = crate::listen::audio(library_b.clone(), b.store(), 7, file, 0, false);
+        let frames = browser_frames(audio.await.unwrap()).await;
+        assert!(
+            (3 * 48_000..3 * 48_000 + 1000).contains(&frames),
+            "{frames}"
+        );
+        drop(held);
         for dir in [dir_a, dir_b] {
             let _ = std::fs::remove_dir_all(dir);
         }

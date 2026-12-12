@@ -31,7 +31,10 @@ use protocol::{
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::Pairing;
+use crate::{
+    Pairing,
+    files::{Outgoing, Song},
+};
 
 /// Listeners the host takes through the public relay: it carries about
 /// 1 Mbit/s of the host's upload, ~6 guests at Opus 128 (#328, #336). An
@@ -171,18 +174,26 @@ pub(crate) async fn tell(
 /// A song's library id here, and its details.
 type OwnFile = (i64, Option<LibraryTrack>);
 
-/// This engine's library id of `track`, if it plays it from its own files,
-/// and its details.
-async fn own_file(library: Option<Library>, track: TrackRef) -> Option<OwnFile> {
+/// This engine's library id of `track`, if it plays it from its own files
+/// or a linked engine's (passed on from its copy fetched here, #360), and
+/// its details.
+pub(crate) async fn own_file(library: Option<Library>, track: TrackRef) -> Option<OwnFile> {
     let library = library?;
     tokio::task::spawn_blocking(move || {
         let path = PathBuf::from(&track.id);
-        let path = match track.source == "local" && path.is_file() {
-            true => path,
-            false => library.find(&track)?,
+        let own = match track.source == "local" && path.is_file() {
+            true => Some(path),
+            false => library.find(&track),
         };
-        let id = library.own_id(&path)?;
-        let paths = vec![path.to_string_lossy().into_owned()];
+        let (id, path) = match own.and_then(|path| Some((library.own_id(&path)?, path))) {
+            Some((id, path)) => (id, path.to_string_lossy().into_owned()),
+            None => {
+                let (key, id) = library.copies(&track).into_iter().next()?;
+                let path = format!("remote:{key}:{id}");
+                (library.linked_id(&path)?, path)
+            }
+        };
+        let paths = vec![path];
         let details = match library.query(LibraryQuery::Lookup { paths }) {
             Ok(QueryResult::Tracks { tracks, .. }) => tracks.into_iter().next(),
             _ => None,
@@ -209,15 +220,17 @@ const fn browser_kbps(relayed: bool) -> u32 {
 /// thread that stops when the receiver is dropped.
 pub(crate) async fn audio(
     library: Library,
+    store: crate::files::Store,
     id: u32,
     file: i64,
     from_ms: u64,
     relayed: bool,
 ) -> Result<mpsc::Receiver<Vec<u8>>, String> {
     let opened = tokio::task::spawn_blocking(move || {
-        let own = library.own_file(file).ok_or("not in the host's library")?;
+        let song = Song::find(&library, &store, file).ok_or("not in the host's library")?;
         let from = Duration::from_millis(from_ms);
-        library::transcode::Encode::open(&own.path, from, browser_kbps(relayed))
+        // shortcut: one the host has as Opus goes at its bitrate, 256 through the relay too; re-encode it if relayed guests stutter.
+        Outgoing::open(song, from, browser_kbps(relayed))
     });
     let mut encode = opened.await.map_err(|e| e.to_string())??;
     let (out, messages) = mpsc::channel(2);
@@ -638,9 +651,29 @@ mod tests {
         let wav = crate::files::tests::wav(2);
         let (library, dir) = crate::files::tests::library("audio", &[("a.wav", wav)]).await;
         let file = crate::files::tests::ids(&library)[0];
-        assert!(audio(library.clone(), 7, 9999, 0, false).await.is_err());
+        assert!(
+            audio(
+                library.clone(),
+                crate::files::tests::test_store(),
+                7,
+                9999,
+                0,
+                false
+            )
+            .await
+            .is_err()
+        );
 
-        let mut messages = audio(library, 7, file, 500, false).await.unwrap();
+        let mut messages = audio(
+            library,
+            crate::files::tests::test_store(),
+            7,
+            file,
+            500,
+            false,
+        )
+        .await
+        .unwrap();
         let start = messages.recv().await.unwrap();
         assert_eq!(
             start[..6],
@@ -681,7 +714,16 @@ mod tests {
         let file = crate::files::tests::ids(&library)[0];
         let mut bytes = Vec::new();
         for relayed in [false, true] {
-            let mut messages = audio(library.clone(), 7, file, 0, relayed).await.unwrap();
+            let mut messages = audio(
+                library.clone(),
+                crate::files::tests::test_store(),
+                7,
+                file,
+                0,
+                relayed,
+            )
+            .await
+            .unwrap();
             let mut sum = 0;
             while let Some(message) = messages.recv().await {
                 sum += message.len();
