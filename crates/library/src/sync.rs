@@ -1,6 +1,6 @@
 //! Metadata sync between linked engines (#239). Every change to playlists,
-//! plays and marks is an op in the `ops` table, numbered per engine
-//! (`device`, its key) and stamped with a Lamport time (`at`, ms: later than
+//! plays and marks is an op in the `ops` table, numbered per log (`device`:
+//! its engine's key, and for a library made since #363 `@` and when) and stamped with a Lamport time (`at`, ms: later than
 //! every op it has seen). Engines swap the ops the other lacks ([`Versions`])
 //! and apply them in `at` order, which keeps causes before their effects, so
 //! changes spread through engines in between. Plays are a grow-only set;
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Library, Result};
 
 pub(crate) const SCHEMA: &str = "
-    -- The op log: change `seq` (from 1) of the engine `device` ('' until the
+    -- The op log: change `seq` (from 1) of the log `device` ('' until the
     -- library knows its key, see set_device), `op` as JSON.
     CREATE TABLE IF NOT EXISTS ops (
         device TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, op TEXT NOT NULL,
@@ -136,6 +136,10 @@ impl Library {
     /// Logs this engine's changes under `key` from now on. Changes made
     /// before it was known become `key`'s; the first time, what the library
     /// already holds becomes ops too, so it syncs. Safe to repeat.
+    ///
+    /// Each database gets a log of its own (`key@when`), so one made again
+    /// under the same key never reuses numbers peers hold, and gets back
+    /// what its old log did (#363). Libraries seeded before keep the bare key.
     pub fn set_device(&self, key: &str) -> Result<()> {
         if key.is_empty() {
             return Err(Error::Other("an engine needs a key".into()));
@@ -150,15 +154,34 @@ impl Library {
             )
             .optional()?
             .is_some();
+        let log: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key = 'log'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let log = match log {
+            Some(log) if log.split('@').next() == Some(key) => log,
+            None if seeded => key.into(),
+            _ => {
+                let when = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos());
+                format!("{key}@{when}")
+            }
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('log', ?1)",
+            [&log],
+        )?;
         if seeded {
             tx.execute(
                 "UPDATE ops SET device = ?1, seq = seq + ?2 WHERE device = ''",
-                params![key, last_seq(&tx, key)? as i64],
+                params![log, last_seq(&tx, &log)? as i64],
             )?;
         } else {
             // What those changes did is in the tables, which seed() logs.
             tx.execute("DELETE FROM ops WHERE device = ''", [])?;
-            seed(&tx, key)?;
+            seed(&tx, &log)?;
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES ('synced', 'on')",
                 [],
@@ -171,7 +194,7 @@ impl Library {
         )?;
         tx.commit()?;
         // Still holding the database, so no change is logged in between.
-        *self.shared.device.lock().unwrap() = key.into();
+        *self.shared.device.lock().unwrap() = log;
         Ok(())
     }
 
@@ -336,7 +359,7 @@ impl Library {
         Ok(added)
     }
 
-    /// The key changes here are logged under ('' until [`Self::set_device`]).
+    /// The log changes here go to ('' until [`Self::set_device`]).
     pub fn device(&self) -> String {
         self.shared.device.lock().unwrap().clone()
     }
@@ -997,7 +1020,8 @@ mod tests {
                 .unwrap()
         );
         reopened.set_device("phone").unwrap();
-        assert_eq!(reopened.versions().unwrap()["phone"], versions["phone"] + 1);
+        let log = reopened.device();
+        assert_eq!(reopened.versions().unwrap()[&log], versions[&log] + 1);
         meet(&phone, &desktop);
         assert_eq!(desktop.seen().plays, [("B".into(), 10), ("D".into(), 20)]);
     }
@@ -1012,7 +1036,10 @@ mod tests {
         assert_eq!(first.len(), 2);
         desktop.library.merge(first.clone()).unwrap();
         desktop.library.merge(first).unwrap();
-        assert_eq!(desktop.library.versions().unwrap()["phone"], 2);
+        assert_eq!(
+            desktop.library.versions().unwrap()[&phone.library.device()],
+            2
+        );
         let mut rest = phone
             .library
             .ops_since(&desktop.library.versions().unwrap(), 10)
@@ -1022,6 +1049,42 @@ mod tests {
         meet(&phone, &desktop);
         assert_eq!(desktop.seen(), phone.seen());
         assert_eq!(desktop.seen().plays.len(), 4);
+    }
+
+    #[test]
+    fn an_engine_that_lost_its_database_but_kept_its_key_still_syncs() {
+        let (phone, desktop) = (engine("phone"), engine("desktop"));
+        phone.create("old", "Old", &["A"]);
+        meet(&phone, &desktop);
+        drop(phone);
+        // A new library.db under the same key, which makes more changes than before.
+        let phone = engine("phone");
+        phone.create("new", "New", &["B"]);
+        assert!(phone.play("C", 30));
+        meet(&phone, &desktop);
+        let seen = desktop.seen();
+        let ids: Vec<_> = seen.playlists.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(ids, ["new", "old"]);
+        assert_eq!(seen.plays, [("C".into(), 30)]);
+        assert_eq!(phone.seen(), seen);
+    }
+
+    #[test]
+    fn a_library_seeded_before_logs_per_database_keeps_its_bare_key() {
+        let phone = unnamed("phone");
+        phone
+            .library
+            .db()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('synced', 'on')",
+                [],
+            )
+            .unwrap();
+        phone.library.set_device("phone").unwrap();
+        assert_eq!(phone.library.device(), "phone");
+        phone.library.set_device("phone").unwrap();
+        assert_eq!(phone.library.device(), "phone");
+        assert!(engine("phone").library.device().starts_with("phone@"));
     }
 
     /// xorshift64: the same steps for the same seed.

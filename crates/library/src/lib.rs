@@ -75,7 +75,7 @@ struct Shared {
     measured: AtomicBool,
     /// When LRCLIB last failed (see [`lyrics::BACKOFF`]).
     lrclib_failed: Mutex<Option<std::time::Instant>>,
-    /// The engine key changes are logged under ([`Library::set_device`]).
+    /// The log changes here go to ([`Library::set_device`]).
     device: Mutex<String>,
 }
 

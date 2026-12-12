@@ -261,7 +261,9 @@ async fn pull_history(library: &Library, name: &'static str, queue: &mut Queue, 
     {
         Ok(Ok((mut plays, own))) => {
             if !send {
-                plays.retain(|p| p.device == own);
+                // Any log of this engine's key: older databases' too (`key@when`, #363).
+                let key = |log: &str| log.split('@').next().map(str::to_owned);
+                plays.retain(|p| key(&p.device) == key(&own));
             }
             plays
         }
