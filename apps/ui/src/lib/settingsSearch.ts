@@ -8,6 +8,7 @@ export const GROUP_INFO: Record<SettingsGroup, { label: string; summary: string;
   keyboard: { label: 'Keyboard', summary: 'Shortcuts, vim keys', icon: 'list', colour: '#8d8d99' },
   gestures: { label: 'Gestures', summary: 'Swipes and holds on touch screens', icon: 'grid', colour: '#7bc96f' },
   integrations: { label: 'Integrations', summary: 'Lyrics, scrobbling, Discord', icon: 'lyrics', colour: '#a07be0' },
+  sources: { label: 'Sources', summary: 'Streaming sources, sign-ins', icon: 'cloud', colour: '#5c9fe6' },
   devices: { label: 'Devices', summary: 'Engines, pairing, LAN, MPD', icon: 'split', colour: '#3fc1b0' },
   technical: { label: 'Technical', summary: 'Engine connection', icon: 'settings', colour: '#d9695f' },
   about: { label: 'About', summary: 'What Motif is', icon: 'info', colour: '#6f8fe0' },

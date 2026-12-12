@@ -2568,6 +2568,7 @@ pub(crate) mod tests {
         let resolver = crate::LibraryResolver {
             library: Some(library_b.clone()),
             pairing: Some(b.clone()),
+            sources: Default::default(),
         };
         let Ok(Playable::File(source, _)) = resolver.resolve(&track) else {
             panic!("not resolved");
@@ -2691,6 +2692,7 @@ pub(crate) mod tests {
         let resolver = crate::LibraryResolver {
             library: Some(library_b.clone()),
             pairing: Some(b.clone()),
+            sources: Default::default(),
         };
         let Ok(Playable::File(source, _)) = resolver.resolve(&track) else {
             panic!("not resolved");

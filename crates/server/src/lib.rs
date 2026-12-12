@@ -62,6 +62,8 @@ pub struct Config {
     pub library: Option<Library>,
     /// The host's integration settings, which clients read and replace.
     pub integrations: watch::Sender<IntegrationSettings>,
+    /// The streaming sources, which clients turn on and sign in to.
+    pub sources: sources::Sources,
     pub pairing: Pairing,
 }
 
@@ -83,6 +85,7 @@ struct AppState {
     engine: Engine,
     library: Option<Library>,
     integrations: watch::Sender<IntegrationSettings>,
+    sources: sources::Sources,
     pairing: Pairing,
     live: live::Live,
     /// Limits artwork requests in flight. Each can hold a whole image or a
@@ -178,6 +181,7 @@ fn app(live: live::Live, config: Config) -> Router {
             live,
             library: config.library,
             integrations: config.integrations,
+            sources: config.sources,
             pairing: config.pairing,
             art_slots: Arc::new(Semaphore::new(ART_SLOTS)),
             remote: Arc::new(art::Remote::new()),
@@ -638,7 +642,9 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
         },
         ClientMessage::Subscribe { .. } | ClientMessage::Clock { .. } => None,
         ClientMessage::Listen { .. } | ClientMessage::ListenAudio { .. } => None,
-        ClientMessage::SetIntegrations { .. } => Some(Scope::Settings),
+        ClientMessage::SetIntegrations { .. } | ClientMessage::SetSource { .. } => {
+            Some(Scope::Settings)
+        }
         ClientMessage::Pairing { .. } | ClientMessage::Jam { .. } => Some(Scope::Pairing),
     }
 }
@@ -685,7 +691,9 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
         | ClientMessage::Clock { .. }
         | ClientMessage::Listen { .. }
         | ClientMessage::ListenAudio { .. } => true,
-        ClientMessage::SetIntegrations { .. } | ClientMessage::Pairing { .. } => false,
+        ClientMessage::SetIntegrations { .. }
+        | ClientMessage::SetSource { .. }
+        | ClientMessage::Pairing { .. } => false,
     }
 }
 
@@ -777,6 +785,8 @@ async fn session(
     context.mark_changed();
     let mut integrations = state.integrations.subscribe();
     integrations.mark_changed();
+    let mut sources = state.sources.subscribe();
+    sources.mark_changed();
     // Without a library, a channel that never changes stands in.
     let (no_library, mut library) = tokio::sync::watch::channel(Default::default());
     if let Some(lib) = &state.library {
@@ -793,6 +803,10 @@ async fn session(
         let mut scopes: Option<Vec<Scope>> = None;
         // What a guest last heard of its jam.
         let mut jam = None;
+        // Integration and source settings name the host's accounts: only for those who may change them.
+        let mut settings = pairing_handle
+            .scopes(&publisher_who)
+            .contains(&Scope::Settings);
         loop {
             // Biased towards the entries: the engine updates them before the
             // state that refers to them.
@@ -805,12 +819,19 @@ async fn session(
                 Ok(()) = queue.changed() => Event::Queue { items: queue.borrow_and_update().clone() },
                 Ok(()) = states.changed() => Event::State { state: states.borrow_and_update().clone() },
                 Ok(()) = library.changed() => Event::Library { status: library.borrow_and_update().clone() },
-                Ok(()) = integrations.changed() => Event::Integrations { settings: integrations.borrow_and_update().clone() },
+                Ok(()) = integrations.changed(), if settings => Event::Integrations { settings: integrations.borrow_and_update().clone() },
+                Ok(()) = sources.changed(), if settings => Event::Sources { state: sources.borrow_and_update().clone() },
                 Ok(()) = pairing.changed() => {
                     let state = pairing.borrow_and_update().clone();
                     let now = pairing_handle.scopes(&publisher_who);
                     if scopes.as_ref() != Some(&now) {
                         scopes = Some(now.clone());
+                        let may = now.contains(&Scope::Settings);
+                        if may && !settings {
+                            integrations.mark_changed();
+                            sources.mark_changed();
+                        }
+                        settings = may;
                         let event = Event::Access { scopes: now.clone() };
                         if event_tx.send(ServerMessage::Event { event }).await.is_err() {
                             break;
@@ -882,6 +903,7 @@ async fn session(
                 ClientMessage::Command { id, .. }
                 | ClientMessage::Subscribe { id, .. }
                 | ClientMessage::SetIntegrations { id, .. }
+                | ClientMessage::SetSource { id, .. }
                 | ClientMessage::Pairing { id, .. }
                 | ClientMessage::Jam { id, .. }
                 | ClientMessage::Clock { id, .. }
@@ -954,6 +976,16 @@ async fn session(
                     *settings != before
                 });
                 ServerMessage::Response { id, error: None }
+            }
+            Ok(ClientMessage::SetSource { id, set_source }) => {
+                let sources = state.sources.clone();
+                // Signing in may wait on the source's site.
+                let error = tokio::task::spawn_blocking(move || sources.change(set_source))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|done| done)
+                    .err();
+                ServerMessage::Response { id, error }
             }
             Ok(ClientMessage::Jam { id, jam }) => ServerMessage::Response {
                 id,
@@ -1161,6 +1193,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: Pairing::in_memory(),
         };
         config
@@ -1228,6 +1261,7 @@ mod tests {
                         Event::Queue { .. }
                         | Event::Context { .. }
                         | Event::Integrations { .. }
+                        | Event::Sources { .. }
                         | Event::Access { .. }
                         | Event::Pairing { .. },
                 } => {}
@@ -1243,6 +1277,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: Pairing::in_memory(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1271,6 +1306,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: integrations.clone(),
+            sources: Default::default(),
             pairing: Pairing::in_memory(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1337,6 +1373,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing,
         };
         let app = router(engine, config).layer(axum::extract::connect_info::MockConnectInfo(
@@ -1412,6 +1449,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1466,6 +1504,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1566,6 +1605,7 @@ mod tests {
             ui: Some(Ui::Dir(dir.clone())),
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: Pairing::in_memory(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1602,6 +1642,7 @@ mod tests {
             ui: Some(Ui::Assets(Arc::new(files))),
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -1726,6 +1767,58 @@ mod tests {
         assert_eq!(access().await, protocol::Preset::ControlPlayback.scopes());
     }
 
+    /// Reads `ws` until `until` matches; whether integration or source
+    /// settings (which name the host's accounts) came first.
+    async fn settings_before(
+        ws: &mut (
+                 impl StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin
+             ),
+        until: impl Fn(&Event) -> bool,
+    ) -> bool {
+        let mut seen = false;
+        loop {
+            if let ServerMessage::Event { event } = next_message(ws).await {
+                seen |= matches!(event, Event::Integrations { .. } | Event::Sources { .. });
+                if until(&event) {
+                    return seen;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_who_may_change_settings_hears_them() {
+        let pairing = Pairing::in_memory();
+        let addr = lan_server(pairing.clone()).await;
+        let token = token(&pairing, protocol::Preset::ViewOnly).await;
+        let (mut ws, _) = connect_async(format!("ws://{addr}/ws?token={token}"))
+            .await
+            .unwrap();
+        // Settings would be sent before Access (the publisher is biased that way).
+        let access = |e: &Event| matches!(e, Event::Access { .. });
+        assert!(!settings_before(&mut ws, access).await, "view only");
+        let device = pairing.subscribe().borrow().devices[0].id.clone();
+        pairing
+            .command(protocol::PairingCommand::SetPreset {
+                device,
+                preset: protocol::Preset::Full,
+            })
+            .unwrap();
+        let sources = |e: &Event| matches!(e, Event::Sources { .. });
+        assert!(settings_before(&mut ws, sources).await, "now Full");
+
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let body = format!(r#"{{"secret":"{}","name":"Ann"}}"#, jam_secret(&pairing));
+        let response = http(addr, "POST", "/jam", &body).await;
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        let joined: protocol::JamJoined = serde_json::from_str(body).unwrap();
+        let (mut guest, _) = connect_async(format!("ws://{addr}/ws?token={}", joined.token))
+            .await
+            .unwrap();
+        let jam = |e: &Event| matches!(e, Event::Jam { .. });
+        assert!(!settings_before(&mut guest, jam).await, "jam guest");
+    }
+
     #[tokio::test]
     async fn revoking_a_device_closes_its_connection() {
         let pairing = Pairing::in_memory();
@@ -1792,6 +1885,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing,
         };
         let (streams, serve) = tunnel::serve(router(Engine::spawn(engine::LocalFiles), config));
@@ -2185,6 +2279,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (_, serve) = bind(Engine::spawn(engine::LocalFiles), config)
@@ -2336,6 +2431,7 @@ mod tests {
             ui: None,
             library: None,
             integrations: watch::channel(Default::default()).0,
+            sources: Default::default(),
             pairing: pairing.clone(),
         };
         let (_, serve) = bind(Engine::spawn(engine::LocalFiles), config)

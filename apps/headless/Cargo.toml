@@ -17,6 +17,7 @@ integrations.workspace = true
 mimalloc.workspace = true
 qrcode = { version = "=0.14.1", default-features = false }
 server.workspace = true
+sources.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

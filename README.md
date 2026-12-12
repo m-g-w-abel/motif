@@ -123,6 +123,11 @@ control isn't an add-on: it's the normal code path.
   arrives (Opus marked transcoded), the engine and, off the LAN, whether
   direct or relayed, updated as that changes. A song whose device can't be
   reached stops playback with Retry (or is skipped, counted, if set).
+- Streaming sources (phase 8, in progress) are built-in Rust sources behind
+  one trait outside the engine, which the resolver tries after the song's
+  own, downloaded and linked copies. Settings → Sources turns each on or off
+  and signs it in; sign-ins go to the OS keyring (the Android Keystore on
+  phones), never a settings file.
 - A **Downloaded** group per device: playlists (following their edits),
   albums, artists (later albums too) and single songs from linked engines
   are downloaded to Music/Motif at the download quality (Opus 256 by
@@ -256,6 +261,7 @@ in [docs/PLAN.md](docs/PLAN.md).
 | `crates/engine` | Playback engine: queue and transport state machine, decoding, audio output |
 | `crates/library` | Folder scanning, tags, SQLite, artwork, waveforms |
 | `crates/integrations` | OS media controls, scrobbling, Discord, lyrics |
+| `crates/sources` | Streaming sources behind one trait; their settings, and sign-ins in the OS keyring |
 | `crates/server` | WebSocket `/ws` endpoint, pairing, MPD, static web UI hosting |
 | `crates/net` | iroh transport between linked engines (one ALPN per purpose) |
 | `crates/weblink` | A browser page's iroh link to an engine (WASM), for the internet jam page |

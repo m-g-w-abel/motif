@@ -1339,6 +1339,7 @@ dependencies = [
  "serde",
  "serde_json",
  "server",
+ "sources",
  "tauri",
  "tauri-build",
  "tauri-plugin-barcode-scanner",
@@ -2355,6 +2356,7 @@ dependencies = [
  "mimalloc",
  "qrcode",
  "server",
+ "sources",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -5822,6 +5824,7 @@ dependencies = [
  "protocol",
  "serde",
  "serde_json",
+ "sources",
  "tokio",
  "tokio-tungstenite",
  "tower-http 0.7.1",
@@ -6050,6 +6053,19 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
+]
+
+[[package]]
+name = "sources"
+version = "0.1.0"
+dependencies = [
+ "engine",
+ "integrations",
+ "protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

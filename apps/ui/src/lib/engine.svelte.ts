@@ -4,6 +4,8 @@ import type { ClientMessage } from './protocol/ClientMessage';
 import type { Command } from './protocol/Command';
 import type { IntegrationChanges } from './protocol/IntegrationChanges';
 import type { IntegrationSettings } from './protocol/IntegrationSettings';
+import type { SourceChange } from './protocol/SourceChange';
+import type { SourcesState } from './protocol/SourcesState';
 import type { LibraryQuery } from './protocol/LibraryQuery';
 import type { LibraryStatus } from './protocol/LibraryStatus';
 import type { JamCommand } from './protocol/JamCommand';
@@ -372,6 +374,8 @@ export class EngineClient {
   library = $state<LibraryStatus | null>(null);
   /** The host's integration settings; `null` until it sends them. */
   integrations = $state<IntegrationSettings | null>(null);
+  /** The host's streaming sources (Settings → Sources). */
+  sources = $state.raw<SourcesState | null>(null);
   /** What this connection may do; `null` until the engine says, when everything shows. */
   scopes = $state.raw<Scope[] | null>(null);
   /** Paired devices and pairing in progress; only Full clients get it. */
@@ -496,14 +500,22 @@ export class EngineClient {
 
   /** Changes the host's integration settings given in `changes`; shows failures in the UI. */
   setIntegrations(changes: IntegrationChanges): void {
+    this.#setting((id) => ({ id, changes }));
+  }
+
+  /** Turns a host's source on or off, or signs it in or out; shows failures in the UI. */
+  setSource(change: SourceChange): void {
+    this.#setting((id) => ({ id, set_source: change }));
+  }
+
+  #setting(message: (id: number) => ClientMessage): void {
     const socket = this.#socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
       this.error = 'not connected to the engine';
       return;
     }
     const id = this.#nextId++;
-    const message: ClientMessage = { id, changes };
-    socket.send(JSON.stringify(message));
+    socket.send(JSON.stringify(message(id)));
     this.#awaiting();
     new Promise<void>((resolve, reject) => this.#pending.set(id, { resolve, reject })).catch((e: Error) => (this.error = e.message));
   }
@@ -922,6 +934,8 @@ export class EngineClient {
           this.library = message.event.status;
         } else if (message.event.type === 'integrations') {
           this.integrations = message.event.settings;
+        } else if (message.event.type === 'sources') {
+          this.sources = message.event.state;
         } else if (message.event.type === 'access') {
           this.scopes = message.event.scopes;
           if (this.scopes.includes('sync')) void this.#link();

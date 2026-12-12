@@ -49,14 +49,21 @@ pub struct Secrets {
 
 impl Secrets {
     pub fn new(dir: &Path) -> Self {
-        Self {
-            // Tests keep out of the real sign-ins.
-            service: if cfg!(test) {
+        // Tests keep out of the real sign-ins.
+        Self::in_service(
+            dir,
+            if cfg!(test) {
                 "motif-test"
             } else {
                 KEYRING_SERVICE
-            }
-            .into(),
+            },
+        )
+    }
+
+    /// Kept under another keyring service: other crates' tests use one of their own.
+    pub fn in_service(dir: &Path, service: &str) -> Self {
+        Self {
+            service: service.into(),
             file: dir.join(SECRETS_FILE),
         }
     }
@@ -127,7 +134,7 @@ impl Secrets {
 
 /// Replaces `file` whole, so a crash or power cut leaves the old or the new
 /// contents, never a cut-off file. Only this user may read it.
-pub(crate) fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let partial = file.with_extension("partial");
     // `mode` only applies to new files.
     let _ = std::fs::remove_file(&partial);
