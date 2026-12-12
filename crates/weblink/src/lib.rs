@@ -40,25 +40,37 @@ mod web {
         secret: String,
     }
 
+    fn parse_identity(identity: &str) -> Result<SecretKey, JsValue> {
+        let bytes: Vec<u8> = (0..identity.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(identity.get(i..i + 2).unwrap_or(""), 16))
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        let bytes: [u8; 32] = bytes.try_into().map_err(|_| err("bad identity"))?;
+        Ok(SecretKey::from_bytes(&bytes))
+    }
+
     #[wasm_bindgen]
     impl Link {
         /// Dials the jam's host with `key` through `relay` (the ticket's),
         /// which this page's endpoint also uses as its own, so both ways
         /// go through the host's relay (its own one, if set).
-        pub async fn dial(key: String, relay: String, secret: String) -> Result<Link, JsValue> {
-            Self::connect(key, relay, None, crate::JAM_ALPN, secret).await
+        /// `identity` (hex) is this browser's iroh secret, the same on every
+        /// visit, so the host's Block holds.
+        pub async fn dial(
+            key: String,
+            relay: String,
+            secret: String,
+            identity: String,
+        ) -> Result<Link, JsValue> {
+            let identity = Some(parse_identity(&identity)?);
+            Self::connect(key, relay, identity, crate::JAM_ALPN, secret).await
         }
 
         /// Dials the engine with `key` through its `relay` as the paired
         /// browser with iroh secret `identity` (hex), to control it from away.
         pub async fn remote(key: String, relay: String, identity: String) -> Result<Link, JsValue> {
-            let bytes: Vec<u8> = (0..identity.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(identity.get(i..i + 2).unwrap_or(""), 16))
-                .collect::<Result<_, _>>()
-                .map_err(err)?;
-            let bytes: [u8; 32] = bytes.try_into().map_err(|_| err("bad identity"))?;
-            let identity = SecretKey::from_bytes(&bytes);
+            let identity = parse_identity(&identity)?;
             Self::connect(
                 key,
                 relay,
