@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FrameReader, encodeFrame, leftOut, limited, parseHead, requestHead } from './weblink';
+import { FrameReader, encodeFrame, guestIdentity, leftOut, limited, parseHead, requestHead } from './weblink';
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -91,5 +91,26 @@ describe('leftOut', () => {
     for (const failed of ['timed out', 'Error: connection lost', 'closed', 'reset by peer', 'closed by peer: left (code 0)', 'not linked']) {
       expect(leftOut(failed)).toBe(false);
     }
+  });
+});
+
+describe('the guest identity', () => {
+  const store = () => {
+    const map = new Map<string, string>();
+    return { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v) };
+  };
+
+  it('is made once and every later dial or page load gets the same one', () => {
+    const storage = store();
+    const first = guestIdentity(storage);
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(guestIdentity(storage)).toBe(first);
+    expect(guestIdentity(store())).not.toBe(first);
+  });
+
+  it('replaces a damaged one', () => {
+    const storage = store();
+    storage.setItem('motif.jam-identity', 'nope');
+    expect(guestIdentity(storage)).toMatch(/^[0-9a-f]{64}$/);
   });
 });

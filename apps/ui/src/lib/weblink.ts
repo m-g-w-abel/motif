@@ -20,11 +20,25 @@ interface Link {
 }
 interface Module {
   default(): Promise<unknown>;
-  Link: { dial(key: string, relay: string, secret: string): Promise<Link>; remote(key: string, relay: string, identity: string): Promise<Link> };
+  Link: { dial(key: string, relay: string, secret: string, identity: string): Promise<Link>; remote(key: string, relay: string, identity: string): Promise<Link> };
 }
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+const IDENTITY_KEY = 'motif.jam-identity';
+
+/**
+ * This browser's iroh secret (hex), made on first use and kept, so the host knows it again: Block holds, and
+ * it is one known guest. Clearing site data makes a new one.
+ */
+export function guestIdentity(storage: Pick<Storage, 'getItem' | 'setItem'>): string {
+  const saved = storage.getItem(IDENTITY_KEY);
+  if (saved && /^[0-9a-f]{64}$/.test(saved)) return saved;
+  const made = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
+  storage.setItem(IDENTITY_KEY, made);
+  return made;
+}
 
 /** An HTTP/1.0 request's head: the host answers once, then closes the stream, which ends the body. */
 export function requestHead(method: string, path: string, headers: Record<string, string>, length: number): Uint8Array {
@@ -271,7 +285,7 @@ export class WebLink {
   static async dial(ticket: JamTicket): Promise<WebLink> {
     if (!ticket.relay) throw new Error('the host is not on a relay');
     const module = await WebLink.#module();
-    return new WebLink(await module.Link.dial(ticket.engine_key, ticket.relay, ticket.secret));
+    return new WebLink(await module.Link.dial(ticket.engine_key, ticket.relay, ticket.secret, guestIdentity(localStorage)));
   }
 
   /** Dials this browser's own engine from away (#337), as the paired browser it is, through its relay. */
