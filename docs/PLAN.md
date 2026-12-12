@@ -440,6 +440,7 @@ language for phone and desktop, not a separate mobile UI.
 - [x] P2P spike: iroh on desktop and Android (#234, results below; go)
 - [x] iroh transport between linked engines (#236): `crates/net`, notes below
 - [x] Jam spike: browser iroh, browser Opus, clock sync, rate correction (#328, results below; go, with an own relay for big internet jams)
+- [x] Streaming spike: rustypipe, yt-dlp, MusicBrainz matching, KHinsider (#371, results below; rustypipe search only, yt-dlp go, KHinsider blocked)
 
 ### Webview stress test (2026-10-24)
 
@@ -1553,6 +1554,153 @@ browser is offered the jam link, an app rejoins over iroh), and a layer
 answers 503 with `Connection: close` to any LAN request while it is closed.
 MPD stays on loopback off a trusted network too. Android 9
 and older report no Wi-Fi names to the callback, so they stay off the LAN.
+
+### Streaming spike (#371, 2026-12-12)
+
+Branch `claude/spike-371-21e41a` (not for merging): `spike/sources/` is a
+separate crate with `rp` (rustypipe: search, player, first 64 KiB, `FULL=1`
+fetches the whole stream in 1 MiB ranges as a player would), `rpsearch`
+(YouTube Music search as JSON) and `base` (tokio + reqwest 0.13 on
+rustls/ring, what Motif links already, for the size baseline);
+`spike/sources/match/` has the sample picker, the matcher and its results.
+Desktop: Linux Mint, home connection. No phone was connected, so nothing
+ran on the phone; Android numbers are from the cross-compiled binaries.
+Bot checks (PO tokens, Cloudflare challenges) were recorded, not worked
+around.
+
+**In short:** rustypipe go for search and metadata, no-go for playback
+(broken and unmaintained); yt-dlp go, with a JS runtime, and on Android
+only as an APK (companion or bundled), not a downloaded file; MusicBrainz
+go (83% found, ≈4% wrong YouTube matches), but throttled; KHinsider
+no-go until they allow automated access; `crates/sources` fits. Tickets
+changed: #374, #379 and #382 now need a decision (comments there), #375
+and #373 got the matching and throttling notes.
+
+- [x] **rustypipe: go for search and metadata, no-go for playback as
+  released.** rustypipe 0.11.4 (GPL-3.0, fits our GPL-3.0-or-later).
+  - **Size added:** desktop x86_64 **+7.0 MB** stripped (3.60 → 10.62 MB;
+    gzip +2.9 MB), Android aarch64 **+6.5 MB** (3.44 → 9.93 MB; about
+    **+2.6 MB in the APK**, which deflates `.so` files). It brings its own
+    reqwest 0.12 (we use 0.13), QuickJS (`rquickjs`, for the player JS) and
+    fancy-regex. Android needs `rquickjs`'s `bindgen` feature (no prebuilt
+    bindings) with the NDK's libclang and `-I<ndk clang>/include`; then it
+    builds.
+  - **Search:** YouTube Music track search **median 340 ms, p90 550 ms**
+    (first query of a process 750 ms); searching a quoted ISRC works.
+  - **Stream URL:** the player call takes **100–180 ms**, but only the iOS
+    client still returns usable URLs: every other client (desktop, music,
+    mobile, TV, Android) fails with "deobfuscation error: could not get
+    deobf data", i.e. the JS challenge (signature / n parameter) solver no
+    longer understands YouTube's player.
+  - **First audio:** the first 64 KiB of an iOS URL arrive in **15–180 ms**,
+    but the next ranged request gets **HTTP 403** (5 of 5 songs; at most the
+    first 1 MiB comes through). Unauthenticated streams now need a PO token,
+    which rustypipe gets only from `rustypipe-botguard`, a separate 47 MB
+    V8 binary (deno_core; Linux, macOS, Windows, no Android build) that runs
+    YouTube's bot check. Not run here (it solves a bot check).
+  - **How often it breaks:** 14 deobfuscator / nsig fixes between July 2024
+    and April 2025 (one every 3–4 weeks), then nothing: the last release is
+    0.11.4 (2025-04-23), the last code change 2025-06-18, and it has been
+    broken for playback since YouTube's late-2025 player changes (yt-dlp
+    moved to an external JS runtime then). Open issues ask "Please update
+    the library" (March 2026). Effectively unmaintained.
+- [x] **yt-dlp: go (works today), but it needs a JS runtime to be
+  reliable.** 2026.12.06, the 3.1 MB zipapp, with the system Python 3.14.
+  The distro's yt-dlp (2024.04.09) fails ("Requested format is not
+  available"), so "a recent system yt-dlp" must check the version.
+  - **Without a JS runtime:** resolve **2.5–2.9 s** per song, with a
+    deprecation warning; 1 of 5 downloads got HTTP 403.
+  - **With Node 24** (`--js-runtimes node`): resolve **3.7–4.3 s**, 5 of 5
+    downloaded in full (9–10 s for the whole song).
+  - **JS runtimes** (yt-dlp's EJS page): Deno is the default and
+    recommended (2.3+; 43 MB zip on x86_64, 41 MB zip on
+    aarch64 Linux, no Android build), Node 22+, Bun (deprecated), QuickJS /
+    QuickJS-NG (≈1 MB; older QuickJS builds take minutes, versions from
+    2025-04-26 / NG 0.12 are fast enough). A system Node or Deno is enough
+    on desktop; otherwise QuickJS is the small one to manage.
+  - **Android, `youtubedl-android`:** 0.18.1 (2025-11-16; yt-dlp updates
+    itself at run time). Its arm64 part is Python 14.3 MB + QuickJS 0.9 MB +
+    yt-dlp 3.2 MB ≈ **18 MB** (FFmpeg and aria2c are separate, and we don't
+    need them). **It can't be a plain downloaded file:** since Android 10 an
+    app may not `exec()` files from its own data folders (W^X), which is why
+    the library ships Python as a `.so` inside the APK. So the add-on is
+    either a separate companion APK (Motif runs its binary from that app's
+    `nativeLibraryDir`) or Python goes into Motif's APK (+18 MB). Not tried
+    on the phone (no phone connected); per-song time there unmeasured.
+  - **F-Droid:** the inclusion policy allows downloading add-ons only "with
+    explicit user consent", opt-in, telling the user they bypass F-Droid's
+    checks. My reading: a YouTube source probably earns the NonFreeNet
+    anti-feature label, not a rejection.
+- [x] **MusicBrainz matching: go, with three fixes; YouTube Music finds
+  68% of the sample (game music 50%); ≈4% of its matches are wrong.**
+  Sample: 200 songs of the user's library (read-only, from Motif's library
+  database, which holds the files' tags): 70 mainstream, 70 game and film
+  soundtracks, 60 other (Touhou and other doujin, Vocaloid, indie, no
+  genre), at most two per album, seeded (`match/sample.py`). 198 carry a
+  MusicBrainz recording ID in their tags (Picard), so a blind search
+  (artist + title, then duration within 3 s) can be checked against it.
+
+  | | Mainstream | Game / film | Other | All |
+  |---|---|---|---|---|
+  | MusicBrainz: tagged recording among the top 10 | 81% | 69% | 87% | 79% |
+  | MusicBrainz: a pick (title, ±3 s) | 83% | 71% | 90% | **81%** |
+  | … which is the tagged recording | 63% | 62% | 65% | 63% |
+  | ISRC known (MusicBrainz pick, else the file's tag) | 79% | 69% | 65% | 71% |
+  | YouTube Music by ISRC, accepted (of those with one) | 71% | 52% | 62% | 62% |
+  | YouTube Music by artist + title, accepted | 79% | 44% | 70% | 64% |
+  | YouTube Music, either way | 83% | 50% | 72% | **68%** |
+  | … with ±5 s instead of ±3 s | 89% | 51% | 73% | 71% |
+
+  - **A pick that isn't the tagged recording is mostly not wrong:**
+    MusicBrainz often has several recordings of the same take (one per
+    release). The misses are mostly popular songs whose album recording
+    isn't in the top 10 (live and compilation copies are), plus titles
+    MusicBrainz lacks.
+    Adding the duration to the query (`dur:[a TO b]`) rescues 4 of the 38
+    misses (3 of them the tagged recording), so 83%. The other 34, mostly
+    game music, are in MusicBrainz (their files carry the ID) under another
+    title or credit (romaji, the composer, the series), which a search by
+    the file's tags doesn't reach; aliases or a release-first search (find
+    the album, then its track) would.
+  - **Wrong matches: 5 of 136 accepted (3.7%)**, found by hand: two live
+    versions, a BBC session, a single mix and a US stereo mix, all within
+    3 s. No music videos (the search asks for songs only). Ten more flagged
+    matches were right: the artist written in another script or credited
+    to a label ("Team Shanghai Alice" for 上海アリス幻樂団, "Bandai Namco
+    Game Music"), so the artist check needs MusicBrainz aliases.
+  - **±3 s is a little tight for YouTube:** ±5 s adds 3 points with no new
+    wrong match in this sample.
+  - **Game music is where YouTube Music is weak** (50%): soundtracks there
+    are often credited to the label or series and titled in romaji. That is
+    the gap KHinsider was meant to fill, and it's blocked (below).
+  - **MusicBrainz throttles hard:** a search takes 163 ms (median) when
+    answered, but at 1 request/s with a proper User-Agent it refused (503)
+    236 times while matching the last 129 songs, and for stretches of 10+
+    minutes nearly every request; the 200 songs took about 80 minutes.
+    Online search has to show source results first, fill in MusicBrainz
+    groups as they come, cache everything and back off (never count a 503
+    as "no match").
+  - **KHinsider matches:** not measured (blocked).
+- [x] **KHinsider: no-go for a scraper.** `downloads.khinsider.com/search`
+  answers a plain client (honest User-Agent, one request) with **HTTP 403
+  `cf-mitigated: challenge`**, Cloudflare's managed challenge that only a
+  real browser passes. Album and track pages, FLAC share and rate limits
+  were therefore not measured (no further requests after a challenge, and
+  no browser imitation). A source needs KHinsider's permission or an
+  allow-listed client, or it opens in a web view where the user passes the
+  challenge themselves.
+- [x] **Where the code lives: fits `crates/sources`.** The engine already
+  takes any `Source::Stream` through an `Opener` (`crates/engine/src/resolve.rs`),
+  so sources need nothing new in `crates/engine`. `crates/server`'s
+  `LibraryResolver` (`resolver.rs`) gains a step after linked engines that
+  asks `crates/sources`; that crate depends on `protocol` and `library`
+  (matches), never the other way round. rustypipe's or yt-dlp's process
+  handling, keyring and HTTP clients stay there. YouTube's audio is Opus in
+  WebM (itag 251) or AAC in MP4 (itag 140): Symphonia (all features)
+  demuxes both; whether the libopus plugin takes WebM packets is to check
+  in #374. `Source::Stream`'s `open` already runs on the decode thread and
+  may block on the network, so a stream URL is resolved there (yt-dlp's
+  3–4 s hidden by preloading the next song), not in `resolve`.
 
 ## Phase 1 plan: desktop player
 
