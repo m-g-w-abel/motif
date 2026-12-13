@@ -562,6 +562,30 @@ pub struct SourcesState {
     /// No OS keyring was found, so sign-ins are kept unencrypted in a file
     /// only this user can read.
     pub secrets_unencrypted: bool,
+    /// The yt-dlp add-on (#382) the YouTube and other sites' sources run.
+    #[serde(default)]
+    pub add_on: AddOnState,
+}
+
+/// The yt-dlp add-on as Settings → Sources shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct AddOnState {
+    /// The version of the yt-dlp that runs, if one does.
+    pub version: Option<String>,
+    /// Whether that is Motif's own copy, which updates itself, rather than
+    /// one installed on the system.
+    pub own_copy: bool,
+    /// Whether Motif can fetch its own copy here ([`SourceChange::update_add_on`]).
+    pub can_fetch: bool,
+    /// Where to get the companion app this device needs first (Android
+    /// without it), if it needs one.
+    pub companion: Option<String>,
+    /// Fetching or updating now.
+    pub updating: bool,
+    /// Why fetching or updating last failed.
+    pub error: Option<String>,
 }
 
 /// A streaming source as Settings → Sources shows it.
@@ -772,6 +796,11 @@ pub struct SourceChange {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub switch: Option<SwitchChange>,
+    /// Fetches Motif's own copy of the yt-dlp add-on, or updates it, now
+    /// (any source names it). Asked again while it runs, nothing more happens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_add_on: Option<bool>,
 }
 
 /// Sets [`SourceSwitch::on`] of switch `id`.
@@ -2430,6 +2459,7 @@ mod tests {
                     enabled: Some(false),
                     sign_in: None,
                     switch: None,
+                    update_add_on: None,
                 },
             }
         );

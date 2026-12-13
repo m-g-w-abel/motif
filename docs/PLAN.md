@@ -394,6 +394,20 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   - **Game music matching (#375):** MusicBrainz aliases, a release-first
     search, and ±5 s duration for YouTube.
   - **VGMdb (#388)** is P2.
+- **yt-dlp add-on (#382, 2026-12-13):**
+  - Desktop uses a recent system yt-dlp, else a managed copy from yt-dlp's
+    GitHub release: checked against SHA2-256SUMS, whose GPG signature is
+    verified against yt-dlp's key pinned in Motif. Its JS runtime is
+    QuickJS-NG, version and SHA-256s pinned in Motif.
+  - Updates are checked at most once a day while a yt-dlp song plays, at
+    once when a song fails, and from "Update now" in Settings → Sources.
+  - Android: a companion APK (`apps/ytdlp-addon`) with youtubedl-android's
+    prebuilt Python and QuickJS; Motif fetches and updates the yt-dlp script
+    the same way and runs it with the add-on's Python. Settings links to the
+    APK on the GitHub release. The prebuilt Python means F-Droid can't build
+    the add-on as it stands.
+  - A phone without it streams those songs, and looks up pasted links,
+    through a linked desktop (a P2P request for a source's song).
 
 ## UI rework decisions (2026-11-08)
 

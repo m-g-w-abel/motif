@@ -476,6 +476,7 @@ mod tests {
             enabled: Some(on),
             sign_in: None,
             switch: None,
+            update_add_on: None,
         }
     }
 

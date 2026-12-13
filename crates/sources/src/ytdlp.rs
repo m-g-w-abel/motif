@@ -35,54 +35,101 @@ const POLL: Duration = Duration::from_millis(25);
 #[derive(Debug, Clone, PartialEq)]
 pub struct YtDlp {
     program: PathBuf,
-    /// For `--js-runtimes`: `deno:/path` or `node:/path`. YouTube needs
-    /// one; most other sites don't.
+    /// The script `program` runs: yt-dlp's, run by the Android companion's
+    /// Python.
+    script: Option<PathBuf>,
+    env: Vec<(&'static str, PathBuf)>,
+    /// For `--js-runtimes`: `deno:/path`, `node:/path` or `quickjs:/path`.
+    /// YouTube needs one; most other sites don't.
     js: Option<String>,
+    pub(crate) version: String,
+    /// Motif's own copy ([`crate::addon`]), which updates itself.
+    pub(crate) own: bool,
 }
 
-/// What was found last, by the program's path and change time: finding it
-/// runs it, too slow for every [`crate::Source::status`].
-type Found = Option<(Option<(PathBuf, SystemTime)>, Result<YtDlp, SourceStatus>)>;
+/// The files that make up a yt-dlp to run, each with when it changed.
+type Key = Vec<Option<(PathBuf, SystemTime)>>;
+/// What was found last, by [`Key`]: finding it runs it, too slow for every
+/// [`crate::Source::status`].
+type Found = Option<(Key, Result<YtDlp, SourceStatus>)>;
 static FOUND: Mutex<Found> = Mutex::new(None);
 
 impl YtDlp {
-    /// The yt-dlp to run, or what is missing. A recent one on `PATH` for now.
-    // shortcut: PATH only; #382 adds the managed copy (desktop) and the companion APK (Android) here.
+    /// The yt-dlp to run, or what is missing: a recent one on `PATH`, else
+    /// Motif's own copy.
     pub fn find() -> Result<YtDlp, SourceStatus> {
-        let program = on_path("yt-dlp");
-        let key = program
-            .as_ref()
-            .and_then(|p| Some((p.clone(), p.metadata().ok()?.modified().ok()?)));
+        let system = on_path("yt-dlp");
+        let own = own_copy();
+        let stamp = |p: &PathBuf| Some((p.clone(), p.metadata().ok()?.modified().ok()?));
+        let key: Key = [system.as_ref(), own.as_ref().map(|o| &o.program)]
+            .into_iter()
+            .chain(own.iter().map(|o| o.script.as_ref()))
+            .map(|p| p.and_then(stamp))
+            .collect();
         let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((was, found)) = &*found
             && *was == key
         {
             return found.clone();
         }
-        let now = Self::check(program);
+        let now = Self::check(system, own);
         *found = Some((key, now.clone()));
         now
     }
 
-    fn check(program: Option<PathBuf>) -> Result<YtDlp, SourceStatus> {
-        let needs = || SourceStatus::NeedsAddOn {
-            add_on: "yt-dlp".into(),
-        };
-        let program = program.ok_or_else(needs)?;
-        let version = output(&program, "--version").ok_or_else(needs)?;
-        if !recent_enough(&version) {
-            return Err(SourceStatus::Broken {
+    fn check(system: Option<PathBuf>, own: Option<YtDlp>) -> Result<YtDlp, SourceStatus> {
+        let js = system_js();
+        let mut too_old = None;
+        if let Some(program) = system {
+            let ytdlp = YtDlp {
+                program,
+                script: None,
+                env: Vec::new(),
+                js: js.clone(),
+                version: String::new(),
+                own: false,
+            };
+            match ytdlp.output("--version") {
+                Some(version) if recent_enough(&version) => {
+                    return Ok(YtDlp { version, ..ytdlp });
+                }
+                Some(version) => too_old = Some(version),
+                None => {}
+            }
+        }
+        if let Some(own) = own {
+            return match own.output("--version") {
+                Some(version) => Ok(YtDlp {
+                    version,
+                    js: js.or(own.js.clone()),
+                    ..own
+                }),
+                None => Err(SourceStatus::Broken {
+                    reason: "Motif's copy of yt-dlp doesn't run; update it in Settings → Sources"
+                        .into(),
+                }),
+            };
+        }
+        Err(match too_old {
+            Some(version) => SourceStatus::Broken {
                 reason: format!(
-                    "yt-dlp {version} is too old; YouTube needs {}.{:02}.{:02} or newer",
+                    "yt-dlp {version} is too old; Motif needs {}.{:02}.{:02} or newer",
                     OLDEST.0, OLDEST.1, OLDEST.2
                 ),
-            });
-        }
-        let deno = on_path("deno").map(|p| format!("deno:{}", p.display()));
-        let node = on_path("node")
-            .filter(|p| output(p, "--version").is_some_and(|v| node_recent_enough(&v)));
-        let js = deno.or_else(|| node.map(|p| format!("node:{}", p.display())));
-        Ok(YtDlp { program, js })
+            },
+            None => SourceStatus::NeedsAddOn {
+                add_on: "yt-dlp".into(),
+            },
+        })
+    }
+
+    /// What `--version` and the like print, trimmed, if it runs.
+    fn output(&self, arg: &str) -> Option<String> {
+        let mut command = self.command();
+        command.arg(arg).stdin(Stdio::null()).stderr(Stdio::null());
+        let out = command.output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        (out.status.success() && !text.is_empty()).then_some(text)
     }
 
     /// Whether it has a JS runtime to solve YouTube's challenges with.
@@ -107,6 +154,7 @@ impl YtDlp {
 
     fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
+        command.args(&self.script).envs(self.env.iter().cloned());
         command.arg("--ignore-config");
         if let Some(js) = &self.js {
             command.args(["--js-runtimes", js]);
@@ -119,6 +167,21 @@ impl YtDlp {
     /// stream of no known size (most sites' HLS) is fetched to its end
     /// first.
     pub fn fetch(&self, url: &str, format: &str, to: &Path) -> io::Result<Download> {
+        let fetched = self.start(url, format, to);
+        if let Some(add_on) = crate::addon::add_on() {
+            // Motif's own copy updates itself as it is used, and when it fails.
+            match &fetched {
+                Ok(_) if self.own => add_on.played(),
+                Err(_) if self.own => add_on.failed(),
+                _ => {}
+            }
+            // What Settings shows may have changed (a copy replaced or broken).
+            add_on.tell();
+        }
+        fetched
+    }
+
+    fn start(&self, url: &str, format: &str, to: &Path) -> io::Result<Download> {
         let _ = std::fs::remove_file(to);
         let mut child = self
             .command()
@@ -457,6 +520,48 @@ impl ByteSource for Reader {
     }
 }
 
+/// A JS runtime on the system for yt-dlp: Deno, or a recent Node.
+fn system_js() -> Option<String> {
+    let deno = on_path("deno").map(|p| format!("deno:{}", p.display()));
+    let node =
+        on_path("node").filter(|p| output(p, "--version").is_some_and(|v| node_recent_enough(&v)));
+    deno.or_else(|| node.map(|p| format!("node:{}", p.display())))
+}
+
+/// Motif's own copy, if it fetched one (with the Android companion app's
+/// Python to run it there); not run yet.
+fn own_copy() -> Option<YtDlp> {
+    let add_on = crate::addon::add_on()?;
+    let fetched = add_on.program()?;
+    let quickjs = |p: PathBuf| format!("quickjs:{}", p.display());
+    if cfg!(target_os = "android") {
+        let companion = crate::addon::companion()?;
+        let certs = companion.home.join("etc/tls/cert.pem");
+        return Some(YtDlp {
+            program: companion.python,
+            script: Some(fetched),
+            env: vec![
+                ("LD_LIBRARY_PATH", companion.home.join("lib")),
+                ("SSL_CERT_FILE", certs),
+                ("PYTHONHOME", companion.home.clone()),
+                ("HOME", companion.home),
+                ("TMPDIR", companion.tmp),
+            ],
+            js: Some(quickjs(companion.quickjs)),
+            version: String::new(),
+            own: true,
+        });
+    }
+    Some(YtDlp {
+        program: fetched,
+        script: None,
+        env: Vec::new(),
+        js: add_on.quickjs().map(quickjs),
+        version: String::new(),
+        own: true,
+    })
+}
+
 /// `name` (with the platform's executable suffix) in a folder on `PATH`.
 fn on_path(name: &str) -> Option<PathBuf> {
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
@@ -588,7 +693,14 @@ mod tests {
             .arg(&program)
             .status();
         assert!(written.unwrap().success());
-        YtDlp { program, js: None }
+        YtDlp {
+            program,
+            script: None,
+            env: Vec::new(),
+            js: None,
+            version: String::new(),
+            own: false,
+        }
     }
 
     #[test]

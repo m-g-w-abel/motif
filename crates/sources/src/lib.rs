@@ -3,6 +3,7 @@
 //! sign-ins and turns a source's song into something the engine plays. The
 //! engine knows none of this: the server's resolver asks [`Sources::stream`].
 
+mod addon;
 mod links;
 mod online;
 mod tone;
@@ -25,6 +26,7 @@ use protocol::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+pub use addon::{COMPANION_PAGE, Companion, set_companion};
 pub use links::Links;
 pub use online::MusicBrainz;
 pub use tone::Tone;
@@ -37,6 +39,7 @@ const FILE: &str = "sources.json";
 /// The sources this build has, with `dir` the data directory: YouTube
 /// Music, other sites' links, and the test tone in dev builds.
 pub fn built_in(dir: &Path) -> Vec<Arc<dyn Source>> {
+    addon::init(dir.join("addons").join("yt-dlp"));
     let dir = dir.join("sources");
     let mut sources: Vec<Arc<dyn Source>> = vec![
         Arc::new(YouTube::new(dir.join("youtube"))),
@@ -259,10 +262,19 @@ impl Sources {
                 sources: Vec::new(),
                 ranking: Ranking::default(),
                 secrets_unencrypted: unencrypted,
+                add_on: Default::default(),
             }),
             musicbrainz,
         };
         let sources = Self(Arc::new(host));
+        if let Some(add_on) = addon::add_on() {
+            let host = Arc::downgrade(&sources.0);
+            add_on.listen(move || {
+                if let Some(host) = host.upgrade() {
+                    Self(host).publish();
+                }
+            });
+        }
         sources.publish();
         sources
     }
@@ -279,6 +291,11 @@ impl Sources {
             .find(&change.source)
             .ok_or_else(|| format!("no source {:?} here", change.source))?;
         let id = source.id();
+        if change.update_add_on == Some(true) {
+            addon::add_on()
+                .ok_or("no yt-dlp add-on here")?
+                .update_soon();
+        }
         let signed = change
             .sign_in
             .map(|credential| -> Result<Option<String>, String> {
@@ -480,9 +497,24 @@ impl Sources {
                 .collect();
             (sources, ranking)
         };
+        let add_on = addon::add_on().map(|add_on| {
+            let found = ytdlp::YtDlp::find().ok();
+            let (updating, error) = add_on.doing();
+            let needs_companion = cfg!(target_os = "android") && addon::companion().is_none();
+            protocol::AddOnState {
+                version: found.as_ref().map(|y| y.version.clone()),
+                own_copy: found.is_some_and(|y| y.own),
+                can_fetch: add_on.can_fetch(),
+                companion: needs_companion.then(|| addon::COMPANION_PAGE.into()),
+                updating,
+                error,
+            }
+        });
+        let add_on = add_on.unwrap_or_default();
         self.0.state.send_if_modified(|state| {
-            let changed = state.sources != sources || state.ranking != ranking;
-            (state.sources, state.ranking) = (sources, ranking);
+            let changed =
+                state.sources != sources || state.ranking != ranking || state.add_on != add_on;
+            (state.sources, state.ranking, state.add_on) = (sources, ranking, add_on);
             changed
         });
     }
@@ -534,6 +566,7 @@ mod tests {
             enabled,
             sign_in: sign_in.map(Into::into),
             switch: None,
+            update_add_on: None,
         }
     }
 

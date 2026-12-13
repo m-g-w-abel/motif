@@ -18,4 +18,9 @@ sign_in?: string,
 /**
  * Turns one of its [`SourceInfo::switches`] on or off.
  */
-switch?: SwitchChange, };
+switch?: SwitchChange, 
+/**
+ * Fetches Motif's own copy of the yt-dlp add-on, or updates it, now
+ * (any source names it). Asked again while it runs, nothing more happens.
+ */
+update_add_on?: boolean, };

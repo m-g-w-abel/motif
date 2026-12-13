@@ -282,7 +282,7 @@
       case 'needs_sign_in':
         return 'Sign in to play from it.';
       case 'needs_add_on':
-        return `Plays once ${status.add_on} is on this computer (a recent one); search works without it.`;
+        return `Plays once the ${status.add_on} add-on is here (below); search works without it.`;
       case 'needs_js_runtime':
         return 'Needs a JavaScript runtime (Deno or Node) on this computer.';
       case 'blocked':
@@ -1125,6 +1125,29 @@
           {:else}
             <p class="status">No streaming sources yet. They come with the next updates.</p>
           {/each}
+          {@const addOn = state.add_on}
+          {#if state.sources.length}
+            <div class="row">
+              <span class="label">yt-dlp add-on</span>
+              {#if addOn.can_fetch}
+                <button class="button" disabled={addOn.updating} onclick={() => engine.setSource({ source: state.sources[0].id, update_add_on: true })}>
+                  {addOn.updating ? 'Updating…' : addOn.own_copy ? 'Update now' : 'Get yt-dlp'}
+                </button>
+              {:else if addOn.companion}
+                <button class="button" onclick={() => openUrl(addOn.companion!)}>Get the add-on app</button>
+              {/if}
+              <p class="status">
+                {#if addOn.version}
+                  yt-dlp {addOn.version}, {addOn.own_copy ? 'Motif’s own copy; it updates itself.' : 'installed on this device.'}
+                {:else if addOn.companion}
+                  Install the add-on app (yt-dlp with Python, from Motif’s releases), then get yt-dlp here. Without it, these songs play through a linked computer.
+                {:else}
+                  Not here. Get it to play YouTube and links from other sites (Niconico, Mixcloud, Bilibili, SoundCloud…).
+                {/if}
+              </p>
+              {#if addOn.error}<p class="status error selectable">{addOn.error}</p>{/if}
+            </div>
+          {/if}
           {#if state.secrets_unencrypted}
             <p class="status">No system keyring found: sign-ins are stored unencrypted, readable only by your user.</p>
           {/if}
