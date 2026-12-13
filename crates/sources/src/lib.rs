@@ -52,6 +52,8 @@ pub struct Track {
     pub artist: String,
     pub album: Option<String>,
     pub duration_ms: Option<u64>,
+    /// Its picture's URL (a square-cropped thumbnail), if the source has one.
+    pub art: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -164,6 +166,8 @@ struct Host {
     saved: Mutex<Saved>,
     state: watch::Sender<SourcesState>,
     musicbrainz: MusicBrainz,
+    /// The pictures search online has shown, by art key: their URLs.
+    online_art: Mutex<std::collections::HashMap<String, String>>,
 }
 
 impl Default for Sources {
@@ -207,6 +211,7 @@ impl Sources {
             sources,
             store,
             saved: Mutex::new(saved),
+            online_art: Mutex::default(),
             state: watch::Sender::new(SourcesState {
                 sources: Vec::new(),
                 ranking: Ranking::default(),

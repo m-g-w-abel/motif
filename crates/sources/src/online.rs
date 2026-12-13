@@ -21,6 +21,8 @@ use serde_json::Value;
 use crate::{Item, Sources, Track};
 
 const API: &str = "https://musicbrainz.org/ws/2/";
+/// Covers of MusicBrainz releases; not MusicBrainz's host, so not paced.
+const COVER_ART: &str = "https://coverartarchive.org/";
 /// MusicBrainz asks for one request a second; a little more keeps clear of it.
 const SPACING: Duration = Duration::from_millis(1100);
 /// How many recordings are looked for on the sources.
@@ -156,9 +158,47 @@ impl MusicBrainz {
 }
 
 fn http(url: &str) -> Result<String, Refused> {
+    let response = client()
+        .map_err(Refused::Failed)?
+        .get(url)
+        .send()
+        .map_err(|e| Refused::Failed(e.to_string()))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        let said = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .map(Duration::from_secs);
+        return Err(Refused::Busy(said));
+    }
+    if !status.is_success() {
+        return Err(Refused::Failed(format!("MusicBrainz answered {status}")));
+    }
+    response.text().map_err(|e| Refused::Failed(e.to_string()))
+}
+
+/// The most bytes read of a picture.
+const MAX_ART: u64 = 8 << 20;
+
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let response = client()?.get(url).send().map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("answered {}", response.status()));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_ART)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+fn client() -> Result<&'static reqwest::blocking::Client, String> {
     use std::sync::OnceLock;
     static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
-    let client = CLIENT
+    CLIENT
         .get_or_init(|| {
             // Fails harmlessly once a provider is installed.
             let _ = rustls::crypto::ring::default_provider().install_default();
@@ -177,24 +217,7 @@ fn http(url: &str) -> Result<String, Refused> {
             .map_err(|e| e.to_string())
         })
         .as_ref()
-        .map_err(|e| Refused::Failed(e.clone()))?;
-    let response = client
-        .get(url)
-        .send()
-        .map_err(|e| Refused::Failed(e.to_string()))?;
-    let status = response.status();
-    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-        let said = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()?.parse().ok())
-            .map(Duration::from_secs);
-        return Err(Refused::Busy(said));
-    }
-    if !status.is_success() {
-        return Err(Refused::Failed(format!("MusicBrainz answered {status}")));
-    }
-    response.text().map_err(|e| Refused::Failed(e.to_string()))
+        .map_err(Clone::clone)
 }
 
 impl Sources {
@@ -215,11 +238,37 @@ impl Sources {
                 search: search.to_owned(),
                 ..Default::default()
             },
-            songs: Vec::new(),
-            credits: Vec::new(),
-            direct: Vec::new(),
+            recordings: Vec::new(),
         };
         run.go(search);
+    }
+
+    /// The URL of picture `key` from a search online, if one showed it.
+    pub fn online_art(&self, key: &str) -> Option<String> {
+        self.0.online_art.lock().unwrap().get(key).cloned()
+    }
+
+    /// Fetches picture `key` from a search online: `None` if no search
+    /// showed it. One that can't be fetched (no cover) is forgotten, so it
+    /// isn't asked for again. Blocks on the network.
+    pub fn fetch_online_art(&self, key: &str) -> Option<Result<Vec<u8>, String>> {
+        let fetched = fetch(&self.online_art(key)?);
+        if fetched.is_err() {
+            self.0.online_art.lock().unwrap().remove(key);
+        }
+        Some(fetched)
+    }
+
+    /// The art key picture `url` is served by.
+    fn art_key(&self, url: String) -> String {
+        let key = blake3::hash(url.as_bytes()).to_hex()[..32].to_owned();
+        let mut known = self.0.online_art.lock().unwrap();
+        // shortcut: forgets all at once when full; an LRU if long sessions need it.
+        if known.len() >= 4096 {
+            known.clear();
+        }
+        known.insert(key.clone(), url);
+        key
     }
 }
 
@@ -234,19 +283,19 @@ struct Credit {
     aliased: bool,
     /// The first release it is on, for searching by album.
     release: Option<String>,
+    /// That release's MusicBrainz id, for its cover.
+    release_id: Option<String>,
 }
 
 struct Search<'a> {
     host: &'a Sources,
     wanted: &'a dyn Fn() -> bool,
     publish: &'a mut dyn FnMut(&OnlineResults),
-    /// Songs, albums and artists; `songs` and `direct` make up its songs.
+    /// Songs, albums and artists. A shown song keeps its place: new ones
+    /// go below, and a source's song found to be a recording becomes it.
     results: OnlineResults,
-    /// MusicBrainz's recordings, with who `credits` them.
-    songs: Vec<OnlineSong>,
-    credits: Vec<Credit>,
-    /// The sources' own songs that are none of `songs`.
-    direct: Vec<OnlineSong>,
+    /// MusicBrainz's recordings not shown yet, with who credits them.
+    recordings: Vec<(OnlineSong, Credit)>,
 }
 
 impl Search<'_> {
@@ -274,7 +323,11 @@ impl Search<'_> {
                 Ok(items) => {
                     for item in items {
                         match item {
-                            Item::Track(t) => self.direct.push(song(&t, vec![at(&t.id)])),
+                            Item::Track(t) => {
+                                let mut song = song(&t, vec![at(&t.id)]);
+                                song.art = t.art.map(|url| self.host.art_key(url));
+                                self.results.songs.push(song);
+                            }
                             Item::Album(a) => albums.push(OnlineAlbum {
                                 title: a.title,
                                 artist: a.artist,
@@ -304,14 +357,11 @@ impl Search<'_> {
             &[("query", search), ("dismax", "true"), ("limit", "25")],
         ) {
             self.recordings(&found);
-            self.show();
-            for at in 0..self.songs.len() {
-                self.find(at);
+            for (want, credit) in std::mem::take(&mut self.recordings) {
+                self.find(want, credit);
                 if !(self.wanted)() {
                     return;
                 }
-                self.songs[at].looking = false;
-                self.show();
             }
         }
         if let Some(found) = self.musicbrainz(
@@ -338,11 +388,6 @@ impl Search<'_> {
     }
 
     fn show(&mut self) {
-        self.results.songs = self.songs.iter().chain(&self.direct).cloned().collect();
-        // What nothing can play goes last.
-        self.results
-            .songs
-            .sort_by_key(|s| s.plays.is_empty() && !s.looking);
         (self.publish)(&self.results);
     }
 
@@ -392,64 +437,90 @@ impl Search<'_> {
                 musicbrainz: Some(text(found, "id")),
                 isrc: found["isrcs"][0].as_str().map(Into::into),
                 plays: Vec::new(),
-                looking: true,
+                art: credit.release_id.as_ref().map(|id| {
+                    self.host
+                        .art_key(format!("{COVER_ART}release/{id}/front-250"))
+                }),
             };
             // The same song on other releases: shown once.
-            let again = self.songs.iter().any(|s| {
+            let again = self.recordings.iter().any(|(s, _)| {
                 core(&s.title) == core(&song.title)
                     && norm(&s.artist) == norm(&song.artist)
                     && close(s.duration_ms, song.duration_ms, 3000)
             });
-            if again || self.songs.len() >= RECORDINGS {
+            if again || self.recordings.len() >= RECORDINGS {
                 continue;
             }
-            self.songs.push(song);
-            self.credits.push(credit);
+            self.recordings.push((song, credit));
         }
     }
 
-    /// What plays recording `at`: the sources' own results first, then each
-    /// source asked for it.
-    fn find(&mut self, at: usize) {
-        let mut credit = std::mem::take(&mut self.credits[at]);
-        let want = self.songs[at].clone();
-        let mut plays = Vec::new();
-        let mut kept = Vec::new();
-        for direct in std::mem::take(&mut self.direct) {
-            let kind = self.host.kind(&direct.plays[0].source);
-            if self.same(
-                &want,
-                &mut credit,
-                &direct.title,
-                &direct.artist,
-                direct.duration_ms,
-                kind,
-            ) {
-                plays.extend(direct.plays);
-            } else {
-                kept.push(direct);
+    /// Finds what plays recording `want` and shows it there: the shown
+    /// row of a source's song it is (named and pictured as MusicBrainz has
+    /// it, in place), else a new row below. One nothing plays isn't shown.
+    fn find(&mut self, mut want: OnlineSong, mut credit: Credit) {
+        let mut mine = None;
+        for at in 0..self.results.songs.len() {
+            let shown = &self.results.songs[at];
+            if shown.musicbrainz.is_some() {
+                continue;
+            }
+            let (title, artist, length) =
+                (shown.title.clone(), shown.artist.clone(), shown.duration_ms);
+            let kind = self.host.kind(&shown.plays[0].source);
+            if self.same(&want, &mut credit, &title, &artist, length, kind) {
+                mine = Some(at);
+                break;
             }
         }
-        self.direct = kept;
+        let (mut plays, mut source_art) = match mine {
+            Some(at) => (
+                self.results.songs[at].plays.clone(),
+                self.results.songs[at].art.clone(),
+            ),
+            None => (Vec::new(), None),
+        };
         for source in self.ready() {
             if plays.iter().any(|p: &OnlineAt| p.source == source.id()) {
                 continue;
             }
-            if let Some(id) = self.ask(source.as_ref(), &want, &mut credit) {
+            if let Some(track) = self.ask(source.as_ref(), &want, &mut credit) {
                 plays.push(OnlineAt {
                     source: source.id().into(),
                     name: source.name().into(),
-                    id,
+                    id: track.id,
                 });
+                if source_art.is_none() {
+                    source_art = track.art.map(|url| self.host.art_key(url));
+                }
             }
+        }
+        if plays.is_empty() || !(self.wanted)() {
+            return;
         }
         let order = self.host.ranking().order;
         plays.sort_by_key(|p| {
             let kind = self.host.kind(&p.source);
             order.iter().position(|k| Some(*k) == kind)
         });
-        self.songs[at].plays = plays;
-        self.credits[at] = credit;
+        // A source's own picture over the release's cover.
+        want.art = source_art.or(want.art);
+        want.plays = plays;
+        // A row already playing it: this recording names it, unless another did.
+        let row = mine.or_else(|| {
+            let songs = &self.results.songs;
+            songs
+                .iter()
+                .position(|s| s.plays.iter().any(|p| want.plays.contains(p)))
+        });
+        match row {
+            Some(at) if self.results.songs[at].musicbrainz.is_none() => {
+                self.results.songs[at] = want;
+            }
+            Some(_) => return,
+            None => self.results.songs.push(want),
+        }
+        self.show();
     }
 
     /// Source `source`'s id of `want`: by ISRC where it can, else artist
@@ -459,7 +530,7 @@ impl Search<'_> {
         source: &dyn crate::Source,
         want: &OnlineSong,
         credit: &mut Credit,
-    ) -> Option<String> {
+    ) -> Option<Track> {
         let search = |query: &str| -> Vec<Item> {
             if !(self.wanted)() {
                 return Vec::new();
@@ -479,7 +550,7 @@ impl Search<'_> {
                 if let Item::Track(t) = item
                     && self.same(want, credit, &t.title, &t.artist, t.duration_ms, kind)
                 {
-                    return Some(t.id);
+                    return Some(t);
                 }
             }
         }
@@ -500,8 +571,8 @@ impl Search<'_> {
             let track = album.tracks.into_iter().find(|t| {
                 title_ok(&want.title, &t.title) && close(want.duration_ms, t.duration_ms, tolerance)
             });
-            if let Some(track) = track {
-                return Some(track.id);
+            if track.is_some() {
+                return track;
             }
         }
         None
@@ -635,6 +706,7 @@ fn aliases(found: &Value) -> Vec<String> {
 fn credit(found: &Value) -> Credit {
     let mut credit = Credit {
         release: found["releases"][0]["title"].as_str().map(Into::into),
+        release_id: found["releases"][0]["id"].as_str().map(Into::into),
         ..Default::default()
     };
     for part in list(found, "artist-credit") {
@@ -805,6 +877,7 @@ mod tests {
             artist: artist.into(),
             album: None,
             duration_ms: Some((seconds * 1000.0) as u64),
+            ..Default::default()
         }
     }
 
@@ -890,14 +963,13 @@ mod tests {
         let titles: Vec<_> = last.songs.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(
             titles,
-            ["Bad Apple!!", "Night of Nights", "Lotus Love"],
-            "what nothing plays goes last"
+            ["Bad Apple!!", "Night of Nights"],
+            "a recording nothing plays isn't shown"
         );
         let grouped = &last.songs[0];
         assert_eq!(grouped.musicbrainz.as_deref(), Some("rec-1"));
         assert_eq!(grouped.isrc.as_deref(), Some("JPXX01"));
         assert_eq!(plays(grouped), ["direct:a1"]);
-        assert!(!grouped.looking);
         assert_eq!(plays(&last.songs[1]), ["direct:n1"]);
         assert!(
             !direct
@@ -908,6 +980,78 @@ mod tests {
                 .any(|q| q.contains("Bad Apple")),
             "a source that already has it isn't asked again"
         );
+    }
+
+    #[test]
+    fn a_shown_song_keeps_its_place_while_more_arrive() {
+        let mut bad_apple = song("a1", "Bad Apple!! (PV)", "Team Shanghai Alice", 220.0);
+        bad_apple.art = Some("https://img.example/a1.jpg".into());
+        let lotus = || vec![Item::Track(song("l1", "Lotus Love", "ZUN", 100.0))];
+        let direct = Arc::new(Fake {
+            id: "direct",
+            answers: HashMap::from([
+                answer(
+                    "bad apple",
+                    vec![
+                        Item::Track(song("n1", "Night of Nights", "COOL&CREATE", 300.0)),
+                        Item::Track(bad_apple),
+                    ],
+                ),
+                answer("ZUN Lotus Love", lotus()),
+                answer("ZUN & Team Shanghai Alice Lotus Love", lotus()),
+            ]),
+            ..Default::default()
+        });
+        let (key, mut found) = recordings();
+        let more = [
+            serde_json::json!({"id": "rec-2", "title": "Lotus Love", "length": 100_000,
+                "artist-credit": [{"name": "ZUN", "artist": {"id": "art-2", "name": "ZUN"}}],
+                "releases": [{"id": "rel-2", "title": "Lotus Land Story"}]}),
+            // Another recording on the same source's song: still one row.
+            serde_json::json!({"id": "rec-3", "title": "Lotus Love", "length": 100_000,
+                "artist-credit": [
+                    {"name": "ZUN", "joinphrase": " & ", "artist": {"id": "art-2", "name": "ZUN"}},
+                    {"name": "Team Shanghai Alice", "artist": {"id": "art-1", "name": "Team Shanghai Alice"}}]}),
+            // Nothing plays it: never shown.
+            serde_json::json!({"id": "rec-4", "title": "Unplayed", "length": 90_000,
+                "artist-credit": [{"name": "ZUN", "artist": {"id": "art-2", "name": "ZUN"}}]}),
+        ];
+        let list = found["recordings"].as_array_mut().unwrap();
+        for (at, recording) in more.into_iter().enumerate() {
+            list.insert(at, recording);
+        }
+        let (musicbrainz, _) = musicbrainz(&[(key, found)], 0, 1);
+        let sources = host(std::slice::from_ref(&direct), musicbrainz);
+        let seen = run(&sources, "bad apple");
+
+        // A row is the same row while it keeps what plays it.
+        for pair in seen.windows(2) {
+            let (was, now) = (&pair[0].songs, &pair[1].songs);
+            assert!(now.len() >= was.len(), "no shown song goes away");
+            for (at, song) in was.iter().enumerate() {
+                assert_eq!(song.plays[0], now[at].plays[0], "{} moved", song.title);
+            }
+        }
+        let last = seen.last().unwrap();
+        let titles: Vec<_> = last.songs.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Night of Nights", "Bad Apple!!", "Lotus Love"],
+            "MusicBrainz names the source's song in place; new ones go below"
+        );
+        assert_eq!(last.songs[1].musicbrainz.as_deref(), Some("rec-1"));
+        assert_eq!(last.songs[2].musicbrainz.as_deref(), Some("rec-2"));
+        assert_eq!(plays(&last.songs[2]), ["direct:l1"]);
+
+        // Art: the source's own picture, else the release's front cover.
+        let art = |at: usize| sources.online_art(last.songs[at].art.as_deref().unwrap());
+        assert_eq!(art(1).as_deref(), Some("https://img.example/a1.jpg"));
+        assert_eq!(
+            art(2).as_deref(),
+            Some("https://coverartarchive.org/release/rel-2/front-250")
+        );
+        assert_eq!(last.songs[0].art, None);
+        assert_eq!(sources.online_art("0123456789abcdef0123456789abcdef"), None);
     }
 
     #[test]
@@ -959,8 +1103,8 @@ mod tests {
         assert_eq!(*tube.asked.lock().unwrap(), ["bad apple", "\"JPXX01\""]);
         assert!(
             seen.iter()
-                .any(|r| r.songs.first().is_some_and(|s| s.looking)),
-            "shown while its sources are searched"
+                .all(|r| r.songs.iter().all(|s| !s.plays.is_empty())),
+            "shown only once something plays it"
         );
     }
 
@@ -1024,7 +1168,20 @@ mod tests {
     #[test]
     fn a_busy_musicbrainz_is_waited_out_not_taken_for_nothing_found() {
         let (musicbrainz, _) = musicbrainz(&[recordings()], 2, 1);
-        let seen = run(&host(&[], musicbrainz), "bad apple");
+        let source = Arc::new(Fake {
+            id: "plays",
+            answers: HashMap::from([answer(
+                "Team Shanghai Alice Bad Apple!!",
+                vec![Item::Track(song(
+                    "p1",
+                    "Bad Apple!!",
+                    "Team Shanghai Alice",
+                    219.0,
+                ))],
+            )]),
+            ..Default::default()
+        });
+        let seen = run(&host(&[source], musicbrainz), "bad apple");
         assert!(
             seen.iter()
                 .any(|r| matches!(r.musicbrainz, MusicBrainzStatus::Busy { .. }))

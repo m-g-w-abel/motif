@@ -442,7 +442,11 @@ async fn art(
         let key = match stand_in {
             Some(local) => local,
             None => {
-                if let Err(err) = state.remote.cover(&state.pairing, &library, &key).await {
+                if state.integrations.borrow().online_search
+                    && state.sources.online_art(&key).is_some()
+                {
+                    online_art(&state.sources, &library, &key).await;
+                } else if let Err(err) = state.remote.cover(&state.pairing, &library, &key).await {
                     tracing::debug!(key, %err, "can't fetch cover");
                 }
                 key
@@ -1185,6 +1189,26 @@ fn spawn_online_search(
             }
         }
     })
+}
+
+/// Fetches a picture search online showed and stores it like a linked
+/// engine's cover, so the art route sizes and serves it from then on.
+async fn online_art(sources: &sources::Sources, library: &Library, key: &str) {
+    let (sources, library, key) = (sources.clone(), library.clone(), key.to_owned());
+    let saved = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let Some(fetched) = sources.fetch_online_art(&key) else {
+            return Ok(());
+        };
+        library
+            .save_remote_art(&key, &fetched?)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .flatten();
+    if let Err(err) = saved {
+        tracing::debug!(%err, "can't fetch a picture found online");
+    }
 }
 
 /// Whether `peer` came over the LAN (not this machine, not a tunnel).

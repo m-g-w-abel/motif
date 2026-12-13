@@ -14,8 +14,10 @@ export type OnlineResults = {
  */
 search: string, 
 /**
- * MusicBrainz recordings, then the sources' songs that are none of them;
- * songs nothing plays last.
+ * What the sources play: their own results, then MusicBrainz's
+ * recordings as each is found on one (named and pictured as
+ * MusicBrainz has it). A song keeps its place once sent: a source's
+ * song found to be a recording becomes it there; new ones go below.
  */
 songs: Array<OnlineSong>, albums: Array<OnlineAlbum>, artists: Array<OnlineArtist>, musicbrainz: MusicBrainzStatus, 
 /**

@@ -17,7 +17,7 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   match or takes that back, on every linked device at once.
 - **Search online**: a button in search finds songs, albums and artists
   that aren't in your library, on MusicBrainz and your streaming sources,
-  and shows what would play each song. Turn it off in Settings → Sources,
+  and shows what would play each song, with its cover. Turn it off in Settings → Sources,
   and nothing is asked online.
 
 ## Phase 7: Jam

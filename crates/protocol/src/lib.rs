@@ -379,8 +379,10 @@ pub enum Event {
 pub struct OnlineResults {
     /// What was searched for.
     pub search: String,
-    /// MusicBrainz recordings, then the sources' songs that are none of them;
-    /// songs nothing plays last.
+    /// What the sources play: their own results, then MusicBrainz's
+    /// recordings as each is found on one (named and pictured as
+    /// MusicBrainz has it). A song keeps its place once sent: a source's
+    /// song found to be a recording becomes it there; new ones go below.
     pub songs: Vec<OnlineSong>,
     pub albums: Vec<OnlineAlbum>,
     pub artists: Vec<OnlineArtist>,
@@ -420,10 +422,11 @@ pub struct OnlineSong {
     /// The MusicBrainz recording, if it is one.
     pub musicbrainz: Option<String>,
     pub isrc: Option<String>,
-    /// What would play it, best first.
+    /// What would play it, best first; never empty.
     pub plays: Vec<OnlineAt>,
-    /// The sources are still being searched for it.
-    pub looking: bool,
+    /// Its picture, an art key the engine's art route fetches and serves:
+    /// a playing source's own, else the release's front cover.
+    pub art: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]

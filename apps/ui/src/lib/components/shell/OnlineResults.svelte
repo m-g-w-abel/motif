@@ -6,6 +6,7 @@
   import type { OnlineAt } from '../../protocol/OnlineAt';
   import type { OnlineSong } from '../../protocol/OnlineSong';
   import type { TrackRef } from '../../protocol/TrackRef';
+  import Artwork from '../player/Artwork.svelte';
 
   // Search online's results (#375): songs with what would play them, albums and artists, filling in as they come.
   const { engine } = getApp();
@@ -23,7 +24,6 @@
 
   function songMenu(song: OnlineSong): MenuItem[] {
     const best = song.plays[0];
-    if (!best) return [];
     const items: MenuItem[] = song.plays.map((at) => ({ label: `Play from ${at.name}`, run: () => playTracks(engine, [track(song, at)]) }));
     if (engine.canAdd) {
       items.push(
@@ -51,20 +51,21 @@
   {#if results?.songs.length}
     <h2 class="sub">Songs</h2>
     <ul>
-      {#each results.songs as song, i (`${song.musicbrainz ?? ''}|${song.plays[0]?.source}:${song.plays[0]?.id}|${i}`)}
+      <!-- A shown song keeps its place as more arrive (the engine sees to it), so its index is its key. -->
+      {#each results.songs as song, i (i)}
         <li>
-          <button class="row" disabled={!song.plays.length} use:menu={() => songMenu(song)} onclick={() => playTracks(engine, [track(song, song.plays[0])])}>
+          <button class="row" use:menu={() => songMenu(song)} onclick={() => playTracks(engine, [track(song, song.plays[0])])}>
+            <Artwork track={undefined} art={song.art} title={song.album ?? song.title} size={40} />
             <span class="lines">
               <span class="title">{song.title}</span>
               <span class="meta">{[song.artist, song.album, song.duration_ms ? formatTime(song.duration_ms) : null].filter(Boolean).join(' · ')}</span>
             </span>
-            <span class="plays" class:none={!song.plays.length}>
-              {#if song.plays.length}{names(song.plays)}{:else if song.looking}Looking…{:else}Nowhere to play{/if}
-            </span>
+            <span class="plays">{names(song.plays)}</span>
           </button>
         </li>
       {/each}
     </ul>
+    {#if !results.done}<p class="status">Finding more…</p>{/if}
   {/if}
 
   {#if results?.albums.length}
@@ -140,12 +141,8 @@
     cursor: pointer;
   }
 
-  button.row:hover:not(:disabled) {
+  button.row:hover {
     background: var(--hover);
-  }
-
-  button.row:disabled {
-    cursor: default;
   }
 
   .lines {
@@ -175,9 +172,5 @@
   .plays {
     max-width: 40%;
     flex: none;
-  }
-
-  .plays.none {
-    opacity: 0.7;
   }
 </style>

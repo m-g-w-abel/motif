@@ -7,10 +7,11 @@ export type OnlineSong = { title: string, artist: string, album: string | null, 
  */
 musicbrainz: string | null, isrc: string | null, 
 /**
- * What would play it, best first.
+ * What would play it, best first; never empty.
  */
 plays: Array<OnlineAt>, 
 /**
- * The sources are still being searched for it.
+ * Its picture, an art key the engine's art route fetches and serves:
+ * a playing source's own, else the release's front cover.
  */
-looking: boolean, };
+art: string | null, };

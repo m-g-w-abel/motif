@@ -82,6 +82,7 @@ impl Source for Tone {
                 artist: "Motif test tones".into(),
                 album: Some("Test tones".into()),
                 duration_ms: Some(u64::from(SECONDS) * 1000),
+                art: None,
             })
             .filter(|t| {
                 let text = format!("{} {}", t.title, t.artist).to_lowercase();
