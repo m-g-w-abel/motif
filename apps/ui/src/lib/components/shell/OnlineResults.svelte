@@ -20,6 +20,7 @@
     artist: song.artist,
     album: song.album,
     duration_ms: song.duration_ms,
+    art: song.art ?? undefined,
   });
 
   function songMenu(song: OnlineSong): MenuItem[] {

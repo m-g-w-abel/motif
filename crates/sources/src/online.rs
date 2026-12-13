@@ -349,7 +349,7 @@ impl Search<'_> {
                     .push(format!("{}: {err}", source.name())),
             }
         }
-        (self.results.albums, self.results.artists) = (albums.clone(), artists.clone());
+        (self.results.albums, self.results.artists) = (albums, artists.clone());
         self.show();
 
         if let Some(found) = self.musicbrainz(
@@ -368,8 +368,12 @@ impl Search<'_> {
             "release-group",
             &[("query", search), ("dismax", "true"), ("limit", "8")],
         ) {
-            self.results.albums = self.albums(&found, albums);
-            self.show();
+            for found in list(&found, "release-groups") {
+                self.find_album(found);
+                if !(self.wanted)() {
+                    return;
+                }
+            }
         }
         if let Some(found) = self.musicbrainz(
             "artist",
@@ -611,38 +615,72 @@ impl Search<'_> {
         overlaps(&credit.names, artist)
     }
 
-    /// MusicBrainz's release groups, with the sources' albums that are one of
-    /// them, then the rest of the sources'.
-    fn albums(&mut self, found: &Value, direct: Vec<OnlineAlbum>) -> Vec<OnlineAlbum> {
-        let mut albums = Vec::new();
-        let mut credits = Vec::new();
-        for found in list(found, "release-groups") {
-            let credit = credit(found);
-            albums.push(OnlineAlbum {
-                title: text(found, "title"),
-                artist: credit.shown.clone(),
-                musicbrainz: Some(text(found, "id")),
-                on: Vec::new(),
-            });
-            credits.push(credit);
+    /// Finds which sources have MusicBrainz release group `found` and shows
+    /// it there, as for songs: the shown album of a source's that it is,
+    /// named as MusicBrainz has it, in place, else a new row below. One no
+    /// source has isn't shown.
+    fn find_album(&mut self, found: &Value) {
+        let mut credit = credit(found);
+        let mut want = OnlineAlbum {
+            title: text(found, "title"),
+            artist: credit.shown.clone(),
+            musicbrainz: Some(text(found, "id")),
+            on: Vec::new(),
+        };
+        let mut mine = None;
+        for at in 0..self.results.albums.len() {
+            let shown = &self.results.albums[at];
+            if shown.musicbrainz.is_some() || !title_ok(&want.title, &shown.title) {
+                continue;
+            }
+            if self.credited(&mut credit, &shown.artist.clone()) {
+                mine = Some(at);
+                break;
+            }
         }
-        let mut rest = Vec::new();
-        for album in direct {
-            let mut into = None;
-            for (at, credit) in credits.iter_mut().enumerate() {
-                if title_ok(&albums[at].title, &album.title) && self.credited(credit, &album.artist)
+        let mut on = mine.map_or_else(Vec::new, |at| self.results.albums[at].on.clone());
+        let query = format!("{} {}", want.artist, want.title);
+        for source in self.ready() {
+            if on.iter().any(|p: &OnlineAt| p.source == source.id()) || !(self.wanted)() {
+                continue;
+            }
+            let found = self
+                .host
+                .call(source.id(), |s, secret| s.search(&query, secret))
+                .unwrap_or_default();
+            for item in found {
+                if let Item::Album(album) = item
+                    && title_ok(&want.title, &album.title)
+                    && self.credited(&mut credit, &album.artist)
                 {
-                    into = Some(at);
+                    on.push(OnlineAt {
+                        source: source.id().into(),
+                        name: source.name().into(),
+                        id: album.id,
+                    });
                     break;
                 }
             }
-            match into {
-                Some(at) => albums[at].on.extend(album.on),
-                None => rest.push(album),
-            }
         }
-        albums.extend(rest);
-        albums
+        if on.is_empty() || !(self.wanted)() {
+            return;
+        }
+        want.on = on;
+        // An album already shown from a source: this one names it, unless another did.
+        let row = mine.or_else(|| {
+            let albums = &self.results.albums;
+            albums
+                .iter()
+                .position(|a| a.on.iter().any(|p| want.on.contains(p)))
+        });
+        match row {
+            Some(at) if self.results.albums[at].musicbrainz.is_none() => {
+                self.results.albums[at] = want;
+            }
+            Some(_) => return,
+            None => self.results.albums.push(want),
+        }
+        self.show();
     }
 }
 
@@ -1271,6 +1309,79 @@ mod tests {
         assert_eq!(last.artists.len(), 1, "{:?}", last.artists);
         assert_eq!(last.artists[0].about.as_deref(), Some("doujin circle"));
         assert_eq!(last.artists[0].on[0].id, "ar1");
+    }
+
+    #[test]
+    fn a_shown_album_keeps_its_place_and_every_one_is_on_a_source() {
+        let album = |id: &str, title: &str, artist: &str| {
+            Item::Album(Album {
+                id: id.into(),
+                title: title.into(),
+                artist: artist.into(),
+                tracks: Vec::new(),
+            })
+        };
+        let lotus = || vec![album("l1", "Lotus Land Story", "ZUN")];
+        let source = Arc::new(Fake {
+            id: "jp",
+            answers: HashMap::from([
+                answer(
+                    "touhou",
+                    vec![
+                        album("x1", "Touhou Jazz", "Someone Else"),
+                        album("a1", "東方幻想郷", "上海アリス幻樂団"),
+                    ],
+                ),
+                answer("ZUN Lotus Land Story", lotus()),
+                answer("ZUN & Team Shanghai Alice Lotus Land Story", lotus()),
+            ]),
+            ..Default::default()
+        });
+        let credit = |name: &str, id: &str| serde_json::json!({"name": name, "artist": {"id": id, "name": name}});
+        let groups = (
+            "release-group?",
+            serde_json::json!({"release-groups": [
+                {"id": "rg-2", "title": "Lotus Land Story", "artist-credit": [credit("ZUN", "art-2")]},
+                // Another release group on the same source's album: still one row.
+                {"id": "rg-3", "title": "Lotus Land Story", "artist-credit": [
+                    {"name": "ZUN", "joinphrase": " & ", "artist": {"id": "art-2", "name": "ZUN"}},
+                    credit("Team Shanghai Alice", "art-1")]},
+                // No source has it: never shown.
+                {"id": "rg-4", "title": "Unheard", "artist-credit": [credit("ZUN", "art-2")]},
+                {"id": "rg-1", "title": "東方幻想郷", "artist-credit": [credit("Team Shanghai Alice", "art-1")]},
+            ]}),
+        );
+        let (musicbrainz, _) = musicbrainz(&[groups, aliases()], 0, 1);
+        let seen = run(&host(&[source], musicbrainz), "touhou");
+
+        for pair in seen.windows(2) {
+            let (was, now) = (&pair[0].albums, &pair[1].albums);
+            assert!(now.len() >= was.len(), "no shown album goes away");
+            for (at, album) in was.iter().enumerate() {
+                assert_eq!(album.on[0], now[at].on[0], "{} moved", album.title);
+            }
+        }
+        let last = seen.last().unwrap();
+        let shown: Vec<_> = last
+            .albums
+            .iter()
+            .map(|a| {
+                (
+                    a.title.as_str(),
+                    a.musicbrainz.as_deref(),
+                    a.on[0].id.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Touhou Jazz", None, "x1"),
+                ("東方幻想郷", Some("rg-1"), "a1"),
+                ("Lotus Land Story", Some("rg-2"), "l1"),
+            ],
+            "MusicBrainz names the source's album in place; new ones go below"
+        );
     }
 
     #[test]

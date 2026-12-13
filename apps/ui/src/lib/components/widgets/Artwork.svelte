@@ -92,7 +92,7 @@
     );
     return () => (current = false);
   });
-  const own = $derived(track ? (artOf.get(track.id) ?? library.details(track)?.art) : undefined);
+  const own = $derived(track ? (artOf.get(track.id) ?? library.details(track)?.art ?? track.art) : undefined);
   const cards = $derived.by(() => {
     const album = track?.album ?? '';
     // A cover all the album's tracks share is named after the album, else after its tracks.

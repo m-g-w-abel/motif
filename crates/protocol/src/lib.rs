@@ -932,6 +932,11 @@ pub struct TrackRef {
     pub album: Option<String>,
     #[ts(type = "number | null")]
     pub duration_ms: Option<u64>,
+    /// Its picture's art key (for `/art/<key>`) where it isn't in a library
+    /// to look up, such as a song played from search online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub art: Option<String>,
 }
 
 /// Identity keys for matching a [`TrackRef`] to a copy on another device.
@@ -2426,6 +2431,20 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(message, ClientMessage::SetRanking { id: 5, .. }));
+    }
+
+    #[test]
+    fn a_track_carries_its_art_only_when_it_has_one() {
+        let old = r#"{"source":"tone","id":"440","title":"Tone","artist":null,"album":null,"duration_ms":null}"#;
+        let track: TrackRef = serde_json::from_str(old).unwrap();
+        assert_eq!(track.art, None);
+        assert!(!serde_json::to_string(&track).unwrap().contains("\"art\""));
+        let art = TrackRef {
+            art: Some("0123456789abcdef0123456789abcdef".into()),
+            ..track
+        };
+        let back: TrackRef = serde_json::from_str(&serde_json::to_string(&art).unwrap()).unwrap();
+        assert_eq!(back, art);
     }
 
     #[test]

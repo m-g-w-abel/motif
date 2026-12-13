@@ -139,8 +139,8 @@ control isn't an add-on: it's the normal code path.
   the engine decodes the first time it plays through, without fetching it
   twice.
 - Search online finds songs, albums and artists that aren't in the library.
-  Every song shown is one a source plays: the sources answer first, then
-  MusicBrainz finds and names more, each of its recordings looked for on
+  Every song and album shown is one a source has: the sources answer first,
+  then MusicBrainz finds and names more, each of its recordings looked for on
   every source by ISRC where it can, else artist and title within
   3 s (5 s for video sites), with MusicBrainz's artist aliases and an
   album-first fallback for game music. One MusicBrainz client paces every
