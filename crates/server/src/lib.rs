@@ -615,6 +615,7 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::AlbumTracks { .. }
             | LibraryQuery::Waveform { .. }
             | LibraryQuery::Lyrics { .. }
+            | LibraryQuery::SongSources { .. }
             | LibraryQuery::Playlists
             | LibraryQuery::PlaylistTracks { .. }
             | LibraryQuery::Downloaded
@@ -630,6 +631,8 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::SaveLyrics { .. }
             | LibraryQuery::SetFavourite { .. }
             | LibraryQuery::SetRating { .. }
+            | LibraryQuery::PinSource { .. }
+            | LibraryQuery::WrongMatch { .. }
             | LibraryQuery::CreatePlaylist { .. }
             | LibraryQuery::RenamePlaylist { .. }
             | LibraryQuery::DeletePlaylist { .. }
@@ -642,9 +645,9 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
         },
         ClientMessage::Subscribe { .. } | ClientMessage::Clock { .. } => None,
         ClientMessage::Listen { .. } | ClientMessage::ListenAudio { .. } => None,
-        ClientMessage::SetIntegrations { .. } | ClientMessage::SetSource { .. } => {
-            Some(Scope::Settings)
-        }
+        ClientMessage::SetIntegrations { .. }
+        | ClientMessage::SetSource { .. }
+        | ClientMessage::SetRanking { .. } => Some(Scope::Settings),
         ClientMessage::Pairing { .. } | ClientMessage::Jam { .. } => Some(Scope::Pairing),
     }
 }
@@ -693,6 +696,7 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
         | ClientMessage::ListenAudio { .. } => true,
         ClientMessage::SetIntegrations { .. }
         | ClientMessage::SetSource { .. }
+        | ClientMessage::SetRanking { .. }
         | ClientMessage::Pairing { .. } => false,
     }
 }
@@ -904,6 +908,7 @@ async fn session(
                 | ClientMessage::Subscribe { id, .. }
                 | ClientMessage::SetIntegrations { id, .. }
                 | ClientMessage::SetSource { id, .. }
+                | ClientMessage::SetRanking { id, .. }
                 | ClientMessage::Pairing { id, .. }
                 | ClientMessage::Jam { id, .. }
                 | ClientMessage::Clock { id, .. }
@@ -986,6 +991,10 @@ async fn session(
                     .and_then(|done| done)
                     .err();
                 ServerMessage::Response { id, error }
+            }
+            Ok(ClientMessage::SetRanking { id, ranking }) => {
+                state.sources.set_ranking(ranking);
+                ServerMessage::Response { id, error: None }
             }
             Ok(ClientMessage::Jam { id, jam }) => ServerMessage::Response {
                 id,

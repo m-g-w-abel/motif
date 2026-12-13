@@ -5,6 +5,8 @@ export interface MenuItem {
   checked?: boolean;
   /** A menu of its own, which `run` opens where the context menu was; {@link runItem} opens it by the button pressed (centred on phones). */
   items?: MenuItem[];
+  /** Drawn as a line of text, not an item to pick (a heading, or a word on what is missing). */
+  note?: boolean;
 }
 
 /** The one open context menu, drawn by `ContextMenu.svelte`. */

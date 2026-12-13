@@ -14,6 +14,7 @@ import type { LibraryClient } from './library.svelte';
 import type { Playlists } from './playlists.svelte';
 import type { RatingStyle } from './ratings';
 import type { SongListData } from './sources.svelte';
+import { sourcesItem } from './songSources';
 import { toasts } from './toast.svelte';
 
 async function copy(text: string) {
@@ -150,6 +151,8 @@ export function trackMenu(
     items.push({ label: 'Go to album', run: () => (openAlbum ? openAlbum(key, track.album!) : (view.browse.focusAlbum = key)) });
   }
   if (track.source === 'local' && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
+  const sources = sourcesItem(engine, track);
+  if (sources) items.push(sources);
   return [...items, ...copyItems(track)];
 }
 
@@ -161,6 +164,8 @@ export function queueMenu(engine: EngineClient, item: QueueItem, queued: boolean
   else if (engine.owns(item.id)) items.push({ label: 'Remove my song', run: () => void engine.jam({ type: 'remove_own', item_id: item.id }) });
   else if (!engine.guest) items.push(...queueItems(engine, [track]));
   if (track.source === 'local' && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
+  const sources = sourcesItem(engine, track);
+  if (sources) items.push(sources);
   return [...items, ...copyItems(track)];
 }
 

@@ -43,6 +43,12 @@ pub enum ClientMessage {
         id: u32,
         set_source: SourceChange,
     },
+    /// Sets the order songs play from and the mobile-data cap, sent whole;
+    /// every client then gets [`Event::Sources`]. Needs [`Scope::Settings`].
+    SetRanking {
+        id: u32,
+        ranking: Ranking,
+    },
     /// Pairing and paired-device management; needs [`Scope::Pairing`].
     Pairing {
         id: u32,
@@ -443,6 +449,8 @@ pub struct IntegrationChanges {
 #[ts(export)]
 pub struct SourcesState {
     pub sources: Vec<SourceInfo>,
+    #[serde(default)]
+    pub ranking: Ranking,
     /// No OS keyring was found, so sign-ins are kept unencrypted in a file
     /// only this user can read.
     pub secrets_unencrypted: bool,
@@ -486,6 +494,141 @@ pub enum SourceStatus {
     Broken {
         reason: String,
     },
+}
+
+/// Where a song can play from, as the resolver ranks them (#372).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SourceKind {
+    /// A file on this device: its own, or a downloaded copy.
+    Here,
+    /// A linked engine reached on the same network.
+    LinkedLan,
+    /// A media server (Subsonic, Jellyfin).
+    MediaServer,
+    /// A linked engine reached over the internet.
+    LinkedInternet,
+    /// Web sources with lossless files (KHinsider FLAC, Bandcamp purchases, archive.org).
+    LosslessWeb,
+    #[serde(rename = "soundcloud")]
+    SoundCloud,
+    #[serde(rename = "youtube")]
+    YouTube,
+    /// Every other streaming source.
+    OtherWeb,
+}
+
+impl SourceKind {
+    /// The order songs play from until the user changes it.
+    pub const DEFAULT_ORDER: [SourceKind; 8] = [
+        SourceKind::Here,
+        SourceKind::LinkedLan,
+        SourceKind::MediaServer,
+        SourceKind::LinkedInternet,
+        SourceKind::LosslessWeb,
+        SourceKind::SoundCloud,
+        SourceKind::YouTube,
+        SourceKind::OtherWeb,
+    ];
+}
+
+/// What streaming does on a metered network ([`NetState::metered`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MobileData {
+    /// Streams as on any network.
+    #[default]
+    Stream,
+    /// The lowest-quality stream a song has, ahead of the order.
+    LowestQuality,
+    /// Only files on this device play.
+    NoStreaming,
+}
+
+/// How the resolver picks where a song plays from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Ranking {
+    /// Every [`SourceKind`] once, best first.
+    pub order: Vec<SourceKind>,
+    pub mobile_data: MobileData,
+}
+
+impl Default for Ranking {
+    fn default() -> Self {
+        Self {
+            order: SourceKind::DEFAULT_ORDER.to_vec(),
+            mobile_data: MobileData::default(),
+        }
+    }
+}
+
+impl Ranking {
+    /// Every kind once: repeats dropped, missing ones (kinds added since
+    /// it was saved) added at the end.
+    pub fn normalized(mut self) -> Self {
+        let mut seen = Vec::new();
+        self.order.retain(|kind| {
+            let new = !seen.contains(kind);
+            seen.push(*kind);
+            new
+        });
+        for kind in SourceKind::DEFAULT_ORDER {
+            if !self.order.contains(&kind) {
+                self.order.push(kind);
+            }
+        }
+        self
+    }
+}
+
+/// How good a source's stream of a song is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum StreamQuality {
+    Lossy { kbps: u32 },
+    Lossless,
+}
+
+impl StreamQuality {
+    /// Orders qualities by how much data they take: lossy by bitrate, then lossless.
+    pub fn rank(self) -> u32 {
+        match self {
+            StreamQuality::Lossy { kbps } => kbps,
+            StreamQuality::Lossless => u32::MAX,
+        }
+    }
+}
+
+/// A song on a streaming source: which, and its id there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SourceRef {
+    /// [`SourceInfo::id`].
+    pub source: String,
+    pub id: String,
+}
+
+/// A source a library song was found on ([`LibraryQuery::SongSources`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SongSource {
+    /// [`SourceInfo::id`].
+    pub source: String,
+    pub id: String,
+    pub quality: Option<StreamQuality>,
+    /// How sure the match is, 0 to 1.
+    pub score: f32,
+    /// When it was found or last checked (Unix seconds).
+    #[ts(type = "number")]
+    pub checked: u64,
+    /// Plays ahead of the order ("Pin this source").
+    pub pinned: bool,
+    /// Thrown out ("Wrong match"): it never plays, till marked not wrong.
+    pub wrong: bool,
 }
 
 /// What [`ClientMessage::SetSource`] changes on one source; fields left out
@@ -898,6 +1041,25 @@ pub enum LibraryQuery {
     Lyrics {
         path: String,
     },
+    /// The streaming sources `track` was found on, best match first.
+    SongSources {
+        track: TrackRef,
+    },
+    /// Makes `source` (one of [`LibraryQuery::SongSources`]) play `track`
+    /// whatever the order, or with `None` lets the order pick again.
+    /// Synced to linked engines. Safe to repeat.
+    PinSource {
+        track: TrackRef,
+        source: Option<SourceRef>,
+    },
+    /// Says `source` isn't `track` ("Wrong match"): it never plays it again,
+    /// here or on linked engines, and the next candidate does; with `wrong`
+    /// false, takes that back. Safe to repeat.
+    WrongMatch {
+        track: TrackRef,
+        source: SourceRef,
+        wrong: bool,
+    },
     /// Writes the lyrics [`LibraryQuery::Lyrics`] finds as `<track>.lrc`
     /// next to the file, every time moved by `offset_ms` (positive shows
     /// lines later). Never touches the audio file.
@@ -1106,6 +1268,9 @@ pub enum QueryResult {
     Heard {
         heard: Option<Heard>,
     },
+    SongSources {
+        sources: Vec<SongSource>,
+    },
     Done,
 }
 
@@ -1202,6 +1367,11 @@ pub struct LibraryStatus {
     /// Bumped whenever a favourite mark or rating changes.
     #[ts(type = "number")]
     pub ratings: u64,
+    /// Bumped whenever a song's sources change: a match found, thrown out
+    /// or pinned ([`LibraryQuery::SongSources`]).
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub sources: u64,
     pub error: Option<String>,
     #[serde(default)]
     pub downloads: DownloadStatus,
@@ -2119,6 +2289,35 @@ mod tests {
                 },
             }
         );
+    }
+
+    #[test]
+    fn a_ranking_holds_every_kind_once() {
+        use SourceKind::*;
+        let ranking = Ranking {
+            order: vec![YouTube, Here, YouTube, LinkedInternet],
+            mobile_data: MobileData::NoStreaming,
+        }
+        .normalized();
+        assert_eq!(
+            ranking.order,
+            [
+                YouTube,
+                Here,
+                LinkedInternet,
+                LinkedLan,
+                MediaServer,
+                LosslessWeb,
+                SoundCloud,
+                OtherWeb
+            ]
+        );
+        assert_eq!(Ranking::default().normalized(), Ranking::default());
+        let message: ClientMessage = serde_json::from_str(
+            r#"{"id":5,"ranking":{"order":["youtube"],"mobile_data":"lowest_quality"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(message, ClientMessage::SetRanking { id: 5, .. }));
     }
 
     #[test]

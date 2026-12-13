@@ -142,6 +142,89 @@ fn measure_one(shared: &Shared, path: &Path) {
     }
 }
 
+/// Measures what plays of a streamed song (#372): each decode from its
+/// start is metered on a thread of its own, and kept as `key` in `loudness`
+/// only if it ran to the end (the engine says when it was skipped, stopped
+/// or seeked). Nothing more once one is kept.
+pub(crate) fn observer(shared: &Arc<Shared>, key: &str) -> engine::Observer {
+    let (shared, key) = (shared.clone(), key.to_owned());
+    Arc::new(move || {
+        if shared.streams.lock().unwrap().contains(&key) {
+            return None;
+        }
+        let (send, blocks) = std::sync::mpsc::channel();
+        let (shared, key) = (shared.clone(), key.clone());
+        std::thread::Builder::new()
+            .name("loudness".into())
+            .spawn(move || meter(&shared, &key, blocks))
+            .ok()?;
+        // On the decode thread: a copy into an unbounded channel, never a wait.
+        Some(Box::new(move |seen: engine::Observed| {
+            let block = match seen {
+                engine::Observed::Samples {
+                    rate,
+                    channels,
+                    samples,
+                } => Block::Samples(rate, channels, samples.to_vec()),
+                engine::Observed::End { whole } => Block::End(whole),
+            };
+            let _ = send.send(block);
+        }) as engine::Watch)
+    })
+}
+
+enum Block {
+    Samples(u32, usize, Vec<f32>),
+    End(bool),
+}
+
+/// Meters `blocks` of one decode; keeps the result if it ends whole.
+fn meter(shared: &Shared, key: &str, blocks: std::sync::mpsc::Receiver<Block>) {
+    let mut meter: Option<(EbuR128, u32, usize)> = None;
+    for block in blocks {
+        match block {
+            Block::Samples(rate, channels, samples) => {
+                let meter = match &mut meter {
+                    Some(meter) => meter,
+                    None => {
+                        match EbuR128::new(channels as u32, rate, Mode::I | Mode::SAMPLE_PEAK) {
+                            Ok(new) => meter.insert((new, rate, channels)),
+                            Err(_) => return,
+                        }
+                    }
+                };
+                if (meter.1, meter.2) != (rate, channels) {
+                    return;
+                }
+                let _ = meter.0.add_frames_f32(&samples);
+            }
+            Block::End(false) => return,
+            Block::End(true) => break,
+        }
+    }
+    let Some((meter, ..)) = meter else { return };
+    let Ok(lufs) = meter.loudness_global() else {
+        return;
+    };
+    let peak = (0..meter.channels())
+        .filter_map(|c| meter.sample_peak(c).ok())
+        .fold(0.0, f64::max);
+    let kept = Connection::open(&shared.db_path).and_then(|conn| {
+        conn.busy_timeout(Duration::from_secs(30))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO loudness (hash, lufs, peak) VALUES (?1, ?2, ?3)",
+            params![key, lufs.is_finite().then_some(lufs), peak],
+        )
+    });
+    match kept {
+        Ok(_) => {
+            shared.streams.lock().unwrap().insert(key.to_owned());
+            shared.measured.store(true, Ordering::Relaxed);
+        }
+        Err(err) => tracing::warn!(%err, "can't cache loudness"),
+    }
+}
+
 /// Album gain and peak from its tracks' (loudness in LUFS, `None` if
 /// silent; peak; duration in ms). The album's loudness is the
 /// duration-weighted energy mean of its tracks'.

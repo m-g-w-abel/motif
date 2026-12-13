@@ -1,6 +1,7 @@
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use engine::{ByteSource, Opened};
+use protocol::SourceKind;
 
 use crate::{SignedIn, Source};
 
@@ -14,11 +15,31 @@ const SECONDS: u32 = 2;
 pub struct Tone {
     id: &'static str,
     signs_in: bool,
+    kind: SourceKind,
+    fails: bool,
 }
 
 impl Tone {
     pub fn new(id: &'static str, signs_in: bool) -> Self {
-        Self { id, signs_in }
+        Self {
+            id,
+            signs_in,
+            kind: SourceKind::OtherWeb,
+            fails: false,
+        }
+    }
+
+    /// The same, but every song fails to open, as a site refusing it would.
+    pub fn failing(self) -> Self {
+        Self {
+            fails: true,
+            ..self
+        }
+    }
+
+    /// The same, ranked as a source of `kind`: for testing the ranking.
+    pub fn ranked_as(self, kind: SourceKind) -> Self {
+        Self { kind, ..self }
     }
 }
 
@@ -35,6 +56,10 @@ impl Source for Tone {
         self.signs_in
     }
 
+    fn kind(&self) -> SourceKind {
+        self.kind
+    }
+
     fn sign_in(&self, credential: &str) -> Result<SignedIn, String> {
         match credential {
             "wrong" => Err("wrong password".into()),
@@ -46,6 +71,9 @@ impl Source for Tone {
     }
 
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
+        if self.fails {
+            return Err(io::Error::other("the site refused the stream"));
+        }
         if self.signs_in && secret.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

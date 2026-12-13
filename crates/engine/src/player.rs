@@ -1917,6 +1917,7 @@ mod tests {
                     name,
                     open,
                     streamed,
+                    observe: None,
                 };
                 Ok(Playable::File(source, ReplayGain::default()))
             }
@@ -1957,6 +1958,7 @@ mod tests {
                 name,
                 open,
                 streamed,
+                observe: None,
             }
         }
         let t0 = Instant::now();

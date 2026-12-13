@@ -124,10 +124,20 @@ control isn't an add-on: it's the normal code path.
   direct or relayed, updated as that changes. A song whose device can't be
   reached stops playback with Retry (or is skipped, counted, if set).
 - Streaming sources (phase 8, in progress) are built-in Rust sources behind
-  one trait outside the engine, which the resolver tries after the song's
-  own, downloaded and linked copies. Settings → Sources turns each on or off
+  one trait outside the engine. Settings → Sources turns each on or off
   and signs it in; sign-ins go to the OS keyring (the Android Keystore on
   phones), never a settings file.
+- A song keeps every place it was found: its own file, downloaded copies,
+  linked engines (on the LAN or over the internet) and each streaming source
+  it matched, with quality, match score and when it was checked. Each time it
+  plays, the resolver picks the best one reachable now, in an order set in
+  Settings → Playback, capped on mobile data (lowest quality, or no
+  streaming); a pinned source comes first, and a stream that fails to open
+  falls back to the next. Matches, pins and "Wrong match" marks (which can
+  be taken back, last word winning) are ops in the synced log, so no linked
+  device searches again. A streamed song's loudness is measured from what
+  the engine decodes the first time it plays through, without fetching it
+  twice.
 - A **Downloaded** group per device: playlists (following their edits),
   albums, artists (later albums too) and single songs from linked engines
   are downloaded to Music/Motif at the download quality (Opus 256 by

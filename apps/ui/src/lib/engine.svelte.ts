@@ -6,6 +6,7 @@ import type { IntegrationChanges } from './protocol/IntegrationChanges';
 import type { IntegrationSettings } from './protocol/IntegrationSettings';
 import type { SourceChange } from './protocol/SourceChange';
 import type { SourcesState } from './protocol/SourcesState';
+import type { Ranking } from './protocol/Ranking';
 import type { LibraryQuery } from './protocol/LibraryQuery';
 import type { LibraryStatus } from './protocol/LibraryStatus';
 import type { JamCommand } from './protocol/JamCommand';
@@ -506,6 +507,11 @@ export class EngineClient {
   /** Turns a host's source on or off, or signs it in or out; shows failures in the UI. */
   setSource(change: SourceChange): void {
     this.#setting((id) => ({ id, set_source: change }));
+  }
+
+  /** Sets the order songs play from and the mobile-data cap, sent whole; shows failures in the UI. */
+  setRanking(ranking: Ranking): void {
+    this.#setting((id) => ({ id, ranking }));
   }
 
   #setting(message: (id: number) => ClientMessage): void {

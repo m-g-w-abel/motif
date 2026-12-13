@@ -32,7 +32,7 @@ use bands::Analyser;
 use decoder::{Decoder, Plugin};
 use pipeline::{Playhead, Stream, Timeline};
 
-use crate::Source;
+use crate::{Observed, Source, Watch};
 
 /// Reported by the audio threads to the engine.
 #[derive(Debug)]
@@ -666,6 +666,39 @@ struct Loaded {
     item: u64,
     gain: f32,
     decoder: Box<dyn Decoder>,
+    /// Its source's observer, for a decode from the start not yet seeked.
+    watch: Option<Watching>,
+}
+
+/// A [`Watch`] on one decode; dropped before the end (skipped, stopped,
+/// seeked, failed), it hears that the decode wasn't whole.
+struct Watching(Option<Watch>);
+
+impl Watching {
+    fn samples(&mut self, rate: u32, channels: usize, samples: &[f32]) {
+        if let Some(watch) = &mut self.0 {
+            watch(Observed::Samples {
+                rate,
+                channels,
+                samples,
+            });
+        }
+    }
+
+    /// The song decoded to its end.
+    fn whole(mut self) {
+        if let Some(mut watch) = self.0.take() {
+            watch(Observed::End { whole: true });
+        }
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        if let Some(mut watch) = self.0.take() {
+            watch(Observed::End { whole: false });
+        }
+    }
 }
 
 /// A decoder and the position it was moved to, or why it couldn't open.
@@ -876,6 +909,8 @@ impl Feeder {
                         self.aim(aim, to);
                     }
                     if let Some(loaded) = &mut current {
+                        // Played in part, or parts twice: no longer the whole song.
+                        loaded.watch = None;
                         self.flush(&mut stream, &mut pending, &mut sent, at);
                         level.settle(loaded.gain);
                         match loaded.decoder.seek(to) {
@@ -917,9 +952,19 @@ impl Feeder {
                         .push(rate, channels, &decoded, &mut pending)
                         .map(|()| more)
                 });
+                if result.is_ok()
+                    && let Some(watch) = &mut loaded.watch
+                {
+                    let (rate, channels) =
+                        (loaded.decoder.sample_rate(), loaded.decoder.channels());
+                    watch.samples(rate, channels, &decoded);
+                }
                 match result {
                     Ok(true) => {}
                     Ok(false) => {
+                        if let Some(watch) = loaded.watch.take() {
+                            watch.whole();
+                        }
                         // Track done: the preloaded one starts on the very next frame.
                         if let Some((token, item, path, gain)) = next_request.take() {
                             let request = (token, item, path, gain);
@@ -1017,11 +1062,19 @@ impl Feeder {
     fn loaded(&self, open: &Opening, opened: Decoded) -> Option<(Loaded, Duration)> {
         opened
             .map(|(decoder, reached)| {
+                let watch = match &open.source {
+                    Source::Stream {
+                        observe: Some(observe),
+                        ..
+                    } if reached.is_zero() => observe().map(|w| Watching(Some(w))),
+                    _ => None,
+                };
                 let loaded = Loaded {
                     token: open.token,
                     item: open.item,
                     gain: open.gain,
                     decoder,
+                    watch,
                 };
                 (loaded, reached)
             })
@@ -1161,6 +1214,135 @@ mod tests {
         feeder.flush(&mut Stream::new(1000, 2), &mut Vec::new(), &mut 0, None);
         assert!(started.elapsed() < Duration::from_millis(100), "no waiting");
         assert_eq!(consumer.lock().unwrap().slots(), 0, "stale audio gone");
+    }
+
+    /// `blocks` blocks of 100 mono frames at 1 kHz.
+    struct Blocks(u32);
+
+    impl Decoder for Blocks {
+        fn sample_rate(&self) -> u32 {
+            1000
+        }
+        fn channels(&self) -> usize {
+            1
+        }
+        fn decode(&mut self, out: &mut Vec<f32>) -> Result<bool, String> {
+            if self.0 == 0 {
+                return Ok(false);
+            }
+            self.0 -= 1;
+            out.extend(std::iter::repeat_n(0.25, 100));
+            Ok(true)
+        }
+        fn seek(&mut self, _: Duration) -> Result<Duration, String> {
+            Ok(Duration::ZERO)
+        }
+    }
+
+    /// What a watch heard: frames, then how it ended.
+    #[derive(Debug, Default, PartialEq)]
+    struct Heard {
+        frames: usize,
+        whole: Option<bool>,
+    }
+
+    /// A feeder with no device, and a song of `blocks` blocks loaded,
+    /// watched. `drain` plays what the feeder buffered.
+    fn watched(blocks: u32) -> (mpsc::Sender<Command>, Arc<Mutex<Heard>>, impl Fn()) {
+        let (producer, consumer) = RingBuffer::new(512);
+        let consumer = Arc::new(Mutex::new(consumer));
+        let shared = Arc::new(Shared::new());
+        shared.playing.store(true, Ordering::Relaxed);
+        let (commands, receiver) = mpsc::channel();
+        let feeder = Feeder {
+            commands: receiver,
+            loader: opener("test-loader").unwrap(),
+            preloader: opener("test-preloader").unwrap(),
+            producer,
+            consumer: consumer.clone(),
+            shared,
+            timeline: Arc::new(Mutex::new(Timeline::new(1000))),
+            rate: 1000,
+            channels: 1,
+            events: tokio::sync::mpsc::unbounded_channel().0,
+            plugins: Arc::default(),
+            drift: 1.0,
+        };
+        thread::spawn(move || feeder.run());
+        let heard = Arc::new(Mutex::new(Heard::default()));
+        let into = heard.clone();
+        let source = Source::Stream {
+            name: "song".into(),
+            open: Arc::new(move || Ok(crate::Opened::Decoded(Box::new(Blocks(blocks))))),
+            streamed: tokio::sync::watch::channel(None).1,
+            observe: Some(Arc::new(move || {
+                let into = into.clone();
+                Some(Box::new(move |seen: Observed| {
+                    let mut heard = into.lock().unwrap();
+                    match seen {
+                        Observed::Samples {
+                            samples, channels, ..
+                        } => heard.frames += samples.len() / channels,
+                        Observed::End { whole } => heard.whole = Some(whole),
+                    }
+                }) as Watch)
+            })),
+        };
+        let load = Command::Load {
+            token: 1,
+            item: 1,
+            path: source,
+            start: Duration::ZERO,
+            gain: 1.0,
+            at: None,
+        };
+        commands.send(load).unwrap();
+        let drain = move || {
+            let mut consumer = consumer.lock().unwrap();
+            let slots = consumer.slots();
+            if let Ok(chunk) = consumer.read_chunk(slots) {
+                chunk.commit_all();
+            }
+        };
+        (commands, heard, drain)
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool, drain: &impl Fn()) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(5), "{what}");
+            drain();
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_watched_song_played_to_its_end_is_heard_whole() {
+        let (_commands, heard, drain) = watched(20);
+        until("the end", || heard.lock().unwrap().whole.is_some(), &drain);
+        let heard = heard.lock().unwrap();
+        assert_eq!(
+            *heard,
+            Heard {
+                frames: 2000,
+                whole: Some(true)
+            }
+        );
+    }
+
+    #[test]
+    fn a_watched_song_stopped_or_seeked_is_not_whole() {
+        for command in [
+            Command::Stop,
+            Command::Seek(Duration::from_millis(500), None),
+        ] {
+            // Too long to finish before the command: the buffer holds 512 frames.
+            let (commands, heard, drain) = watched(1_000);
+            until("decoding", || heard.lock().unwrap().frames > 0, &|| {});
+            commands.send(command).unwrap();
+            until("the end", || heard.lock().unwrap().whole.is_some(), &drain);
+            assert_eq!(heard.lock().unwrap().whole, Some(false));
+        }
     }
 
     #[test]

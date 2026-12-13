@@ -14,7 +14,9 @@ use std::{
 
 use engine::Opened;
 use integrations::settings::{Secrets, replace};
-use protocol::{SourceChange, SourceInfo, SourceStatus, SourcesState, TrackRef};
+use protocol::{
+    Ranking, SourceChange, SourceInfo, SourceKind, SourceStatus, SourcesState, TrackRef,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -84,6 +86,11 @@ pub trait Source: Send + Sync + 'static {
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
 
+    /// Where it goes in the order songs play from ([`Ranking`]).
+    fn kind(&self) -> SourceKind {
+        SourceKind::OtherWeb
+    }
+
     /// Whether it plays only once signed in.
     fn needs_sign_in(&self) -> bool {
         false
@@ -133,6 +140,7 @@ struct Saved {
     /// Sources are on until turned off.
     off: BTreeSet<String>,
     users: BTreeMap<String, String>,
+    ranking: Ranking,
     #[serde(skip)]
     errors: BTreeMap<String, String>,
 }
@@ -164,11 +172,12 @@ impl Sources {
     }
 
     fn new(store: Option<(PathBuf, Secrets)>, sources: Vec<Arc<dyn Source>>) -> Self {
-        let saved = store
+        let mut saved: Saved = store
             .as_ref()
             .and_then(|(file, _)| std::fs::read(file).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        saved.ranking = saved.ranking.normalized();
         let unencrypted = store
             .as_ref()
             .is_some_and(|(_, secrets)| !secrets.keyring_available());
@@ -178,6 +187,7 @@ impl Sources {
             saved: Mutex::new(saved),
             state: watch::Sender::new(SourcesState {
                 sources: Vec::new(),
+                ranking: Ranking::default(),
                 secrets_unencrypted: unencrypted,
             }),
         };
@@ -234,17 +244,41 @@ impl Sources {
                 }
                 None => {}
             }
-            if let Some((file, _)) = &self.0.store {
-                let kept = serde_json::to_vec_pretty(&*saved)
-                    .map_err(io::Error::other)
-                    .and_then(|json| replace(file, &json));
-                if let Err(err) = kept {
-                    tracing::warn!(%err, "can't save source settings");
-                }
-            }
+            self.save(&saved);
         }
         self.publish();
         signed.transpose().map(|_| ())
+    }
+
+    /// Sets the order songs play from and the mobile-data cap. Safe to repeat.
+    pub fn set_ranking(&self, ranking: Ranking) {
+        {
+            let mut saved = self.lock();
+            saved.ranking = ranking.normalized();
+            self.save(&saved);
+        }
+        self.publish();
+    }
+
+    /// The order songs play from, and the mobile-data cap.
+    pub fn ranking(&self) -> Ranking {
+        self.lock().ranking.clone()
+    }
+
+    /// Where source `id` goes in the order, if it is one of these.
+    pub fn kind(&self, id: &str) -> Option<SourceKind> {
+        self.find(id).map(|s| s.kind())
+    }
+
+    fn save(&self, saved: &Saved) {
+        if let Some((file, _)) = &self.0.store {
+            let kept = serde_json::to_vec_pretty(saved)
+                .map_err(io::Error::other)
+                .and_then(|json| replace(file, &json));
+            if let Err(err) = kept {
+                tracing::warn!(%err, "can't save source settings");
+            }
+        }
     }
 
     /// What plays `track`, if it is a song of one of these sources: its
@@ -262,6 +296,7 @@ impl Sources {
                 }),
                 // Sources say nothing of how they stream yet.
                 streamed: watch::channel(None).1,
+                observe: None,
             }
         }))
     }
@@ -319,9 +354,11 @@ impl Sources {
     }
 
     fn publish(&self) {
-        let sources = {
+        let (sources, ranking) = {
             let saved = self.lock();
-            self.0
+            let ranking = saved.ranking.clone();
+            let sources = self
+                .0
                 .sources
                 .iter()
                 .map(|source| {
@@ -342,10 +379,13 @@ impl Sources {
                         error: saved.errors.get(id).cloned(),
                     }
                 })
-                .collect()
+                .collect();
+            (sources, ranking)
         };
         self.0.state.send_if_modified(|state| {
-            std::mem::replace(&mut state.sources, sources) != state.sources
+            let changed = state.sources != sources || state.ranking != ranking;
+            (state.sources, state.ranking) = (sources, ranking);
+            changed
         });
     }
 }
@@ -488,6 +528,24 @@ mod tests {
         let sources = Sources::new(None, vec![Arc::new(Needs)]);
         let refused = sources.stream(&song("needs")).unwrap().unwrap_err();
         assert!(refused.contains("JavaScript runtime"), "{refused}");
+    }
+
+    #[test]
+    fn the_ranking_is_kept_and_shown() {
+        let list = [Tone::new("ranked", false)];
+        let (dir, sources) = sources("ranked", &list);
+        let ranking = Ranking {
+            order: vec![SourceKind::YouTube],
+            mobile_data: protocol::MobileData::NoStreaming,
+        };
+        sources.set_ranking(ranking.clone());
+        let sources = reopen(&dir, &list);
+        assert_eq!(sources.ranking(), ranking.clone().normalized());
+        assert_eq!(
+            sources.subscribe().borrow().ranking.order[0],
+            SourceKind::YouTube
+        );
+        assert_eq!(sources.kind("ranked"), Some(SourceKind::OtherWeb));
     }
 
     #[test]
