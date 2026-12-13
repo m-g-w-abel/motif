@@ -25,6 +25,12 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   that aren't in your library, on MusicBrainz and your streaming sources,
   and shows what would play each song, with its cover. Turn it off in Settings → Sources,
   and nothing is asked online.
+- **Streamed songs in your library**: Add to library on a song found online
+  makes it one of your songs, marked with where it streams from, on every
+  linked device: put it in playlists, love or rate it, and it scrobbles. A
+  button then offers to add its whole album. Turn on Missing songs in
+  Settings → Library and an album you have part of shows the rest too,
+  dimmed, to play or add.
 
 ## Phase 7: Jam
 

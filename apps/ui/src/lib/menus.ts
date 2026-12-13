@@ -15,6 +15,7 @@ import type { Playlists } from './playlists.svelte';
 import type { RatingStyle } from './ratings';
 import type { SongListData } from './sources.svelte';
 import { sourcesItem } from './songSources';
+import { addStreamed, streamedFrom } from './streamed';
 import { toasts } from './toast.svelte';
 
 async function copy(text: string) {
@@ -40,7 +41,7 @@ function copyItems(track: TrackRef): MenuItem[] {
   const items: MenuItem[] = [];
   if (title) items.push({ label: 'Copy title', run: () => copy(title) });
   if (title && track.artist) items.push({ label: 'Copy artist – title', run: () => copy(`${track.artist} – ${title}`) });
-  if (track.source === 'local') items.push({ label: 'Copy path', run: () => copy(track.id) });
+  if (track.source === 'local' && !streamedFrom(track)) items.push({ label: 'Copy path', run: () => copy(track.id) });
   return items;
 }
 
@@ -138,19 +139,30 @@ export function trackMenu(
       ...markItems(engine, library, style, tracks),
     ];
   }
+  // A song its album lacks, which a source streams (#376): not the library's till added.
+  const online = data.streamed?.(i);
+  if (online) {
+    const add = engine.can('library') ? [{ label: 'Add to library', run: () => addStreamed(engine, [online]) }] : [];
+    return [...playItem(engine, () => data.play(i)), ...queueItems(engine, [track]), ...add, ...copyItems(track)];
+  }
+  const streamed = streamedFrom(track) !== null;
   const items: MenuItem[] = [
     ...playItem(engine, () => data.play(i)),
     ...queueItems(engine, [track]),
     ...playlists.addItems([track]),
-    ...downloads.songItems([track]),
+    // Streamed songs have no file to copy.
+    ...(streamed ? [] : downloads.songItems([track])),
     ...markItems(engine, library, style, [track], data.details?.(i)),
   ];
+  if (streamed && engine.can('library')) {
+    items.push({ label: 'Remove from library', run: () => engine.query({ type: 'remove_streamed', paths: [track.id] }).catch((e: Error) => (engine.error = e.message)) });
+  }
   if (track.album) {
     const artist = data.details?.(i)?.album_artist ?? track.artist ?? '';
     const key = albumKey({ ...track, artist });
     items.push({ label: 'Go to album', run: () => (openAlbum ? openAlbum(key, track.album!) : (view.browse.focusAlbum = key)) });
   }
-  if (track.source === 'local' && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
+  if (track.source === 'local' && !streamed && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
   const sources = sourcesItem(engine, track);
   if (sources) items.push(sources);
   return [...items, ...copyItems(track)];
@@ -163,7 +175,7 @@ export function queueMenu(engine: EngineClient, item: QueueItem, queued: boolean
   if (queued && engine.can('queue')) items.push({ label: 'Remove from queue', run: () => engine.run({ type: 'remove_item', item_id: item.id }) });
   else if (engine.owns(item.id)) items.push({ label: 'Remove my song', run: () => void engine.jam({ type: 'remove_own', item_id: item.id }) });
   else if (!engine.guest) items.push(...queueItems(engine, [track]));
-  if (track.source === 'local' && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
+  if (track.source === 'local' && !streamedFrom(track) && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
   const sources = sourcesItem(engine, track);
   if (sources) items.push(sources);
   return [...items, ...copyItems(track)];

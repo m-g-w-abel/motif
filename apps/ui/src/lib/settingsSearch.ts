@@ -24,6 +24,7 @@ const SETTINGS: { group: SettingsGroup; label: string }[] = [
   { group: 'interface', label: 'Accent' },
   { group: 'library', label: 'All files access' },
   { group: 'library', label: 'Music folders' },
+  { group: 'library', label: 'Missing songs' },
   { group: 'library', label: 'Downloads' },
   { group: 'playback', label: 'Output' },
   { group: 'playback', label: 'ReplayGain' },

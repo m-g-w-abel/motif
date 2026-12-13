@@ -662,7 +662,7 @@
               {@const key = data.key(i)}
               {@const error = data.error?.(i)}
               {@const details = data.details?.(i)}
-              {@const mark = deviceMark(details, engine.linked)}
+              {@const mark = deviceMark(details, engine.linked, engine.sources?.sources)}
               {@const song = track ? downloads.song(track) : null}
               <tr
                 class="track"

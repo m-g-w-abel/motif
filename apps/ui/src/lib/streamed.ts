@@ -1,0 +1,80 @@
+import type { EngineClient } from './engine.svelte';
+import { trackTitle } from './format';
+import type { LibraryTrack } from './protocol/LibraryTrack';
+import type { StreamedSong } from './protocol/StreamedSong';
+import type { TrackRef } from './protocol/TrackRef';
+import { toasts } from './toast.svelte';
+
+/** The source a library song streams from (#376): its row is `stream:<source>:<id>`; null for any other song. */
+export function streamedFrom(track: Pick<TrackRef, 'id'>): string | null {
+  return track.id.startsWith('stream:') ? track.id.split(':')[1] : null;
+}
+
+/** A song a source streams, as the library adds it. */
+export const streamedSong = (track: TrackRef): StreamedSong => ({ track, album_artist: null, track_no: null });
+
+// shortcut: lowercase letters and digits only, so "Three!" is "Three"; a version in brackets ("(Remastered)") still differs.
+const plain = (title: string | null | undefined) => (title ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+/** The songs of an album online whose titles none of the library's `owned` songs has. */
+export function missingTracks(online: StreamedSong[], owned: Pick<TrackRef, 'title'>[]): StreamedSong[] {
+  const have = new Set(owned.map((t) => plain(t.title)));
+  return online.filter((s) => !have.has(plain(s.track.title)));
+}
+
+/** An album page's row: a library song, or a `streamed` one it lacks. */
+export interface AlbumRow {
+  track: TrackRef;
+  details?: LibraryTrack;
+  item?: string;
+  streamed?: StreamedSong;
+}
+
+/**
+ * The album's `rows` with the songs of it `online` (as a source streams it) that they lack, in track order; a row
+ * without a number takes its song's there. With several discs, whose numbers the source's flat list doesn't have,
+ * the missing songs come after.
+ */
+export function withMissing(rows: AlbumRow[], online: StreamedSong[]): AlbumRow[] {
+  const all = [...rows, ...missingTracks(online, rows.map((r) => r.track)).map((streamed) => ({ track: streamed.track, streamed }))];
+  if (rows.some((r) => (r.details?.disc_no ?? 1) > 1)) return all;
+  const numbers = new Map(online.map((s) => [plain(s.track.title), s.track_no]));
+  const no = (r: AlbumRow) => r.streamed?.track_no ?? r.details?.track_no ?? numbers.get(plain(r.track.title)) ?? Infinity;
+  return all.sort((a, b) => no(a) - no(b));
+}
+
+/** Adds `songs` to the library and says so; a single song offers its album as well. */
+export async function addStreamed(engine: EngineClient, songs: StreamedSong[]) {
+  if (!songs.length) return;
+  try {
+    await engine.query({ type: 'add_streamed', songs });
+  } catch (e) {
+    toasts.show(`Couldn’t add: ${(e as Error).message}`, 'error');
+    return;
+  }
+  const one = songs.length === 1 ? songs[0].track : null;
+  const artist = one && (songs[0].album_artist ?? one.artist);
+  const what = one ? trackTitle(one) : `${songs.length} songs`;
+  if (!one?.album || !artist) {
+    toasts.show(`Added to library: ${what}`);
+    return;
+  }
+  const album = one.album;
+  toasts.show(`Added to library: ${what}`, 'info', { label: 'Add album', run: () => addAlbum(engine, artist, album) });
+}
+
+/** Adds album `title` by `artist` as a source streams it; the engine leaves out songs the library has. */
+export async function addAlbum(engine: EngineClient, artist: string, title: string) {
+  try {
+    const found = await engine.query({ type: 'album_online', artist, title });
+    const songs = found.type === 'album_online' ? found.songs : [];
+    if (!songs.length) {
+      toasts.show(`No source has “${title}”`);
+      return;
+    }
+    await engine.query({ type: 'add_streamed', songs });
+    toasts.show(`Added to library: ${title}`);
+  } catch (e) {
+    toasts.show(`Couldn’t add “${title}”: ${(e as Error).message}`, 'error');
+  }
+}

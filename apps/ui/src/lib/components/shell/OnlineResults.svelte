@@ -6,6 +6,7 @@
   import type { OnlineAt } from '../../protocol/OnlineAt';
   import type { OnlineSong } from '../../protocol/OnlineSong';
   import type { TrackRef } from '../../protocol/TrackRef';
+  import { addStreamed, streamedSong } from '../../streamed';
   import Artwork from '../player/Artwork.svelte';
 
   // Search online's results (#375): songs with what would play them, albums and artists, filling in as they come.
@@ -32,6 +33,7 @@
         { label: 'Add to queue', run: () => queueTracks(engine, [track(song, best)]) },
       );
     }
+    if (engine.can('library')) items.push({ label: 'Add to library', run: () => addStreamed(engine, [streamedSong(track(song, best))]) });
     return items;
   }
 

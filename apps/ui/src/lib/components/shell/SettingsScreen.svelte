@@ -750,6 +750,21 @@
             </label>
           </div>
           <div class="row">
+            <span class="label">Missing songs</span>
+            <p class="status">
+              An album you have some songs of also shows the rest, dimmed, as a streaming source plays them. Play them, or
+              add them to your library from their menu. Needs Search online.
+            </p>
+            <div class="actions">
+              <span>Show missing songs of albums</span>
+              <div class="segmented" role="radiogroup" aria-label="Show missing songs of albums">
+                {#each [[true, 'On'], [false, 'Off']] as const as [value, text] (text)}
+                  <button role="radio" aria-checked={settings.current.missingSongs === value} class:active={settings.current.missingSongs === value} onclick={() => settings.set('missingSongs', value)}>{text}</button>
+                {/each}
+              </div>
+            </div>
+          </div>
+          <div class="row">
             <span class="label">Downloads</span>
             <p class="status">
               Songs, albums, artists and playlists you download from linked devices are kept here to play offline. Choose
