@@ -656,6 +656,11 @@ impl Player {
             Some(since) => self.base + now.saturating_duration_since(since),
             None => self.base,
         };
+        // Real audio may run past its listed duration (streams, wrong tags):
+        // the output hears where it is and says when it ends.
+        if matches!(self.playable(), Some(Playable::File(..))) {
+            return position;
+        }
         match self.current_duration() {
             Some(duration) => position.min(duration),
             None => position,
@@ -1186,6 +1191,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.position(t0 + ms(800)), ms(10_000), "clamped to duration");
+    }
+
+    #[test]
+    fn audio_longer_than_its_listed_duration_keeps_the_clock_going() {
+        struct Files;
+        impl Resolver for Files {
+            fn resolve(&self, _: &TrackRef) -> Result<Playable, String> {
+                let source = crate::Source::File("/a.flac".into());
+                Ok(Playable::File(source, ReplayGain::default()))
+            }
+        }
+        let t0 = Instant::now();
+        let mut p = playing(&["a"], t0);
+        p.resolve_current(&Files, t0);
+        // The output heard 1.5 s of a track listed as 1 s.
+        p.sync_position(ms(1500), t0 + ms(1500));
+        assert_eq!(p.position(t0 + ms(1600)), ms(1600));
     }
 
     #[test]
