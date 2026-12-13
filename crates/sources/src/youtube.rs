@@ -6,7 +6,7 @@
 //! paused, the next song is already here.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
     io,
     ops::Range,
@@ -42,6 +42,10 @@ pub struct YouTube {
     /// Songs being fetched, shared by every stream of each, and the parts
     /// of it to skip.
     songs: Mutex<HashMap<String, (Weak<Download>, Skip)>>,
+    /// The songs opened last, kept a while with no stream open: the engine
+    /// opens a song, drops it and opens it again to find its decoder, and
+    /// going back a song or two should not fetch it again.
+    kept: Mutex<VecDeque<Arc<Download>>>,
     /// One fetch starting per song at a time: a second open (a preload and
     /// a play, a retry) waits for it and shares it.
     starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -68,6 +72,7 @@ impl YouTube {
             client: OnceLock::new(),
             songs: Mutex::default(),
             starting: Mutex::default(),
+            kept: Mutex::default(),
             fetches: AtomicU64::new(0),
             skip_off_topic: AtomicBool::new(true),
         }
@@ -132,6 +137,7 @@ impl YouTube {
                 && let Some(download) = download.upgrade()
                 && !matches!(download.ended(), Some(Err(_)))
             {
+                self.keep(&download);
                 return Ok((download, skip.clone()));
             }
         }
@@ -152,7 +158,19 @@ impl YouTube {
         let mut songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
         songs.retain(|_, (d, _)| d.strong_count() > 0);
         songs.insert(id.to_owned(), (Arc::downgrade(&download), skip.clone()));
+        drop(songs);
+        self.keep(&download);
         Ok((download, skip))
+    }
+
+    /// Keeps `download` as the newest of the last three songs opened.
+    fn keep(&self, download: &Arc<Download>) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|d| !Arc::ptr_eq(d, download));
+        kept.push_back(download.clone());
+        if kept.len() > 3 {
+            kept.pop_front();
+        }
     }
 
     /// Asks SponsorBlock where video `id` isn't music; none if it can't say.
@@ -702,5 +720,56 @@ mod tests {
         assert!(first.artist.contains("Daft Punk"), "{first:?}");
         let looked_up = source.track(&first.id, None).unwrap();
         assert_eq!(looked_up.id, first.id);
+    }
+
+    /// Plays a music video for real, through yt-dlp on PATH: SponsorBlock
+    /// marks its first 21.8 s and last 32.1 s of 282 s as not music.
+    #[test]
+    #[ignore = "reaches YouTube; needs a recent yt-dlp"]
+    fn a_music_videos_intro_and_outro_are_skipped_and_it_seeks() {
+        let dir = std::env::temp_dir().join(format!("motif-yt-play-{}", std::process::id()));
+        let source = YouTube::new(dir.clone());
+        let open = || match source.open("kJQP7kiw5Fk", None).unwrap() {
+            Opened::Decoded(song) => song,
+            Opened::Bytes(_) => panic!("nothing to skip?"),
+        };
+        let mut song = open();
+        let (rate, channels) = (song.sample_rate() as usize, song.channels());
+        let mut out = Vec::new();
+        while song.decode(&mut out).unwrap() {}
+        let seconds = out.len() as f64 / (rate * channels) as f64;
+        assert!((225.0..231.0).contains(&seconds), "228 s heard: {seconds}");
+
+        let mut song = open();
+        let reached = song.seek(Duration::from_secs(120)).unwrap();
+        assert!(reached.abs_diff(Duration::from_secs(120)) < Duration::from_millis(100));
+        out.clear();
+        while song.decode(&mut out).unwrap() {}
+        let seconds = out.len() as f64 / (rate * channels) as f64;
+        assert!(
+            (126.0..131.0).contains(&seconds),
+            "120 s to 249 s: {seconds}"
+        );
+        assert_eq!(source.fetches.load(Ordering::Relaxed), 1, "fetched once");
+        drop(song);
+
+        // A song with nothing to skip, opened as the engine does: it asks
+        // once for a decoder, then each decoder plugin opens it again.
+        let source = Arc::new(source);
+        let opener = source.clone();
+        let stream = engine::Source::Stream {
+            name: "youtube:dQw4w9WgXcQ".into(),
+            open: Arc::new(move || opener.open("dQw4w9WgXcQ", None)),
+            streamed: watch::channel(None).1,
+            observe: None,
+        };
+        let song = engine::audio::decoder::open(&stream, &engine::audio::decoder::all()).unwrap();
+        assert_eq!(
+            source.fetches.load(Ordering::Relaxed),
+            2,
+            "fetched once more"
+        );
+        drop((song, stream, source));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
