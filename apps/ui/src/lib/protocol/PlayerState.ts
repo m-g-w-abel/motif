@@ -12,7 +12,12 @@ import type { Unreachable } from "./Unreachable";
  * Snapshot of the transport. The queue and context entries come separately
  * in [`Event::Queue`] and [`Event::Context`].
  */
-export type PlayerState = { status: PlaybackStatus, volume: number, repeat: RepeatMode, shuffle: boolean, 
+export type PlayerState = { status: PlaybackStatus, 
+/**
+ * Playing, but the song (or where it was sought to) isn't heard yet,
+ * e.g. while a stream opens: `position_ms` holds still meanwhile.
+ */
+loading: boolean, volume: number, repeat: RepeatMode, shuffle: boolean, 
 /**
  * Position at the moment this snapshot was taken.
  */

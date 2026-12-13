@@ -80,8 +80,11 @@ cargo test --workspace
 
 Android (needs the SDK, NDK and the Rust Android targets; `ANDROID_HOME`,
 `NDK_HOME` and `JAVA_HOME` set; libopus's CMake build also needs
-`ANDROID_NDK_ROOT`). Debug APK for a 64-bit phone, then install it over USB
-(USB debugging on):
+`ANDROID_NDK_ROOT`). The YouTube source's rquickjs also generates bindings with
+the NDK's libclang, so prefix both `tauri android` commands below with these too
+(`T=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64`):
+`LIBCLANG_PATH=$T/lib BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android26 -I$T/lib/clang/21/include --sysroot=$T/sysroot"`.
+Debug APK for a 64-bit phone, then install it over USB (USB debugging on):
 
 ```bash
 ANDROID_NDK_ROOT=$NDK_HOME npm run tauri android build -- --debug --apk --target aarch64

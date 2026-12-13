@@ -11,6 +11,8 @@
   const here = $derived(pausesHere(engine.guest, listenAlong.state, !!engine.jamRules?.options.guest_transport));
   const pausedHere = $derived(listenAlong.state?.status.type === 'along' && listenAlong.state.status.sync === 'paused_here');
   const playing = $derived(engine.player?.status === 'playing' && !(here && pausedHere));
+  /** Playing, but not heard yet (a stream opening): a ring turns around Play. */
+  const loading = $derived(playing && !!engine.player?.loading);
   /** Stopped on a song whose device couldn't be reached: play becomes Retry. */
   const retry = $derived(!!engine.player?.unreachable?.stopped);
   // A jam guest: play, pause and next only where the host allows them, and a vote to skip where that's on.
@@ -46,11 +48,13 @@
     data-move="play:now"
     data-fit="even"
     aria-label={retry ? 'Retry' : playing ? 'Pause' : 'Play'}
+    aria-busy={loading}
     title={retry ? 'Retry' : undefined}
     disabled={!engine.current && !engine.queue.length && !engine.context.items.length}
     onclick={() => (here ? void listenAlong.pauseHere(playing).catch(() => {}) : engine.run({ type: retry ? 'retry' : 'toggle_playback' }))}
   >
     <Icon name={retry ? 'retry' : playing ? 'pause' : 'play'} size={size * (retry ? 1.1 : 1.35)} />
+    {#if loading}<span class="loading" aria-hidden="true"></span>{/if}
   </button>
   {#if !compact && here && options?.vote_skip}
     {@render vote()}
@@ -101,8 +105,42 @@
 
   /* Play is marked by size alone, not a filled box. */
   .play {
+    position: relative;
     width: calc(var(--size) * 2);
     height: calc(var(--size) * 2);
+  }
+
+  /* Only while a song opens (seconds at most), in steps: few repaints. Shown
+     after 300 ms, so a local file's instant start doesn't flash it. */
+  .loading {
+    position: absolute;
+    inset: 1px;
+    border: 2px solid transparent;
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    opacity: 0;
+    pointer-events: none;
+    animation:
+      loading-in 150ms 300ms forwards,
+      loading-turn 1s steps(12) infinite;
+  }
+
+  @keyframes loading-in {
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes loading-turn {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .loading {
+      animation: loading-in 150ms 300ms forwards;
+    }
   }
 
   .icon-button:hover:not(:disabled) {

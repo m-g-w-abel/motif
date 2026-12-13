@@ -126,7 +126,15 @@ control isn't an add-on: it's the normal code path.
 - Streaming sources (phase 8, in progress) are built-in Rust sources behind
   one trait outside the engine. Settings → Sources turns each on or off
   and signs it in; sign-ins go to the OS keyring (the Android Keystore on
-  phones), never a settings file.
+  phones), never a settings file. The first, a large video site's music
+  catalogue, searches and looks up songs, albums and artists in Rust and
+  plays through a recent yt-dlp on the desktop (a managed copy and the phone
+  come next). A stream's address expires within hours, so it is found only
+  when the song opens: the engine opens the next song while this one plays,
+  and the song is fetched whole into a file at once, so after a long pause
+  the next one still starts without a gap. Seeking reads from that file.
+  Parts of music videos that aren't music (crowd-sourced segments) are
+  skipped, a setting that is on by default.
 - A song keeps every place it was found: its own file, downloaded copies,
   linked engines (on the LAN or over the internet) and each streaming source
   it matched, with quality, match score and when it was checked. Each time it
@@ -295,6 +303,8 @@ in [docs/PLAN.md](docs/PLAN.md).
 Prerequisites:
 - Rust (stable, 1.90+) via [rustup](https://rustup.rs)
 - Node.js 24+
+- To play from the video-site source: a recent [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+  (2025.11.12 or newer) on `PATH`, and Deno or Node 22+
 - Linux: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev`
   (see the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for other platforms)
 

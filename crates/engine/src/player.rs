@@ -99,6 +99,9 @@ pub struct Player {
     base: Duration,
     /// Set while playing: the instant `base` was recorded.
     since: Option<Instant>,
+    /// The song, or where it was sought to, isn't heard yet: the clock holds
+    /// (for songs the audio output plays) until [`Player::started`].
+    loading: bool,
     /// The current entry's id and what it resolved to, once resolved.
     resolved: Option<(u64, Playable)>,
     /// Counts seeks, so the audio output can tell when to follow one.
@@ -133,6 +136,7 @@ impl Default for Player {
             repeat: RepeatMode::Off,
             base: Duration::ZERO,
             since: None,
+            loading: false,
             resolved: None,
             seeks: 0,
             decoders: decoder::all().iter().map(|p| p.name.to_string()).collect(),
@@ -277,6 +281,7 @@ impl Player {
     pub fn snapshot(&self, now: Instant, wall_ms: u64) -> PlayerState {
         PlayerState {
             status: self.status,
+            loading: self.status == PlaybackStatus::Playing && self.waits(),
             volume: self.volume,
             repeat: self.repeat,
             shuffle: self.unshuffled.is_some(),
@@ -373,6 +378,7 @@ impl Player {
         self.current = current;
         self.base = Duration::from_millis(position_ms);
         self.since = None;
+        self.loading = true;
         self.resolved = None;
     }
 
@@ -457,6 +463,27 @@ impl Player {
         }
     }
 
+    /// The output first heard the current song, or where it was sought to,
+    /// `position` into it. Returns whether that changed anything.
+    pub fn started(&mut self, position: Duration, now: Instant) -> bool {
+        if !self.loading {
+            return false;
+        }
+        self.loading = false;
+        self.sync_position(position, now);
+        true
+    }
+
+    /// Whether the output is to report the current song heard.
+    pub fn loading(&self) -> bool {
+        self.loading
+    }
+
+    /// The clock holds: the output plays this song and hasn't started it.
+    fn waits(&self) -> bool {
+        self.loading && matches!(self.playable(), Some(Playable::File(..)))
+    }
+
     /// Corrects the position to what the listener actually hears.
     pub fn sync_position(&mut self, position: Duration, now: Instant) {
         self.base = position;
@@ -478,6 +505,8 @@ impl Player {
         } else if self.jump_to(item, now).is_err() {
             return false;
         }
+        // Already heard: the output went on to it by itself.
+        self.loading = false;
         self.resolved = Some((item, playable));
         true
     }
@@ -653,8 +682,8 @@ impl Player {
 
     pub fn position(&self, now: Instant) -> Duration {
         let position = match self.since {
-            Some(since) => self.base + now.saturating_duration_since(since),
-            None => self.base,
+            Some(since) if !self.waits() => self.base + now.saturating_duration_since(since),
+            _ => self.base,
         };
         // Real audio may run past its listed duration (streams, wrong tags):
         // the output hears where it is and says when it ends.
@@ -997,10 +1026,12 @@ impl Player {
         self.status = PlaybackStatus::Stopped;
         self.base = Duration::ZERO;
         self.since = None;
+        self.loading = false;
     }
 
     fn seek(&mut self, position: Duration, now: Instant) {
         self.seeks += 1;
+        self.loading = true;
         self.base = position;
         if self.since.is_some() {
             self.since = Some(now);
@@ -1010,6 +1041,7 @@ impl Player {
 
     /// Back to the start of the current entry, keeping the play/pause status.
     fn restart(&mut self, now: Instant) {
+        self.loading = true;
         self.base = Duration::ZERO;
         if self.since.is_some() {
             self.since = Some(now);
@@ -1205,6 +1237,7 @@ mod tests {
         let t0 = Instant::now();
         let mut p = playing(&["a"], t0);
         p.resolve_current(&Files, t0);
+        p.started(ms(0), t0);
         // The output heard 1.5 s of a track listed as 1 s.
         p.sync_position(ms(1500), t0 + ms(1500));
         assert_eq!(p.position(t0 + ms(1600)), ms(1600));
@@ -2215,5 +2248,89 @@ mod tests {
         assert_eq!(gain_db(&settings, &ReplayGain::default(), true), Some(-3.0));
         settings.mode = ReplayGainMode::Off;
         assert_eq!(gain_db(&settings, &TAGS, true), None);
+    }
+
+    /// Plays every track from a file, as the audio output does.
+    struct Files;
+    impl Resolver for Files {
+        fn resolve(&self, track: &TrackRef) -> Result<Playable, String> {
+            let path = crate::Source::File(track.id.clone().into());
+            Ok(Playable::File(path, ReplayGain::default()))
+        }
+    }
+
+    #[test]
+    fn the_clock_waits_until_the_song_is_heard() {
+        let t0 = Instant::now();
+        let mut p = player_with(&[("a", 10_000), ("b", 10_000)], t0);
+        p.apply(Command::Play, t0).unwrap();
+        p.resolve_current(&Files, t0);
+        let state = p.snapshot(t0 + ms(3000), 0);
+        assert!(state.loading, "opening the stream");
+        assert_eq!(state.position_ms, 0, "held at the start");
+
+        assert!(p.started(ms(20), t0 + ms(3000)));
+        assert!(!p.snapshot(t0 + ms(3000), 0).loading);
+        assert_eq!(p.position(t0 + ms(4000)), ms(1020));
+        assert!(!p.started(ms(1020), t0 + ms(4000)), "only once");
+
+        p.apply(Command::Next, t0 + ms(5000)).unwrap();
+        p.resolve_current(&Files, t0 + ms(5000));
+        assert!(p.snapshot(t0 + ms(6000), 0).loading, "the next song opens");
+        assert_eq!(p.position(t0 + ms(6000)), ms(0));
+    }
+
+    #[test]
+    fn a_seek_waits_until_it_is_heard() {
+        let t0 = Instant::now();
+        let mut p = player_with(&[("a", 100_000)], t0);
+        p.apply(Command::Play, t0).unwrap();
+        p.resolve_current(&Files, t0);
+        p.started(ms(0), t0);
+        p.apply(
+            Command::Seek {
+                position_ms: 60_000,
+            },
+            t0 + ms(1000),
+        )
+        .unwrap();
+        assert!(p.snapshot(t0 + ms(4000), 0).loading);
+        assert_eq!(p.position(t0 + ms(4000)), ms(60_000));
+        p.started(ms(60_010), t0 + ms(4000));
+        assert_eq!(p.position(t0 + ms(5000)), ms(61_010));
+    }
+
+    #[test]
+    fn a_paused_or_stopped_song_is_not_shown_loading() {
+        let t0 = Instant::now();
+        let mut p = player_with(&[("a", 10_000)], t0);
+        p.apply(Command::Play, t0).unwrap();
+        p.resolve_current(&Files, t0);
+        p.apply(Command::Pause, t0 + ms(500)).unwrap();
+        assert!(!p.snapshot(t0 + ms(900), 0).loading);
+        assert_eq!(p.position(t0 + ms(900)), ms(0));
+        p.apply(Command::Play, t0 + ms(1000)).unwrap();
+        assert!(p.snapshot(t0 + ms(2000), 0).loading, "still not heard");
+        p.apply(Command::Stop, t0 + ms(2000)).unwrap();
+        assert!(!p.snapshot(t0 + ms(2000), 0).loading);
+    }
+
+    #[test]
+    fn simulated_and_gapless_songs_never_wait() {
+        let t0 = Instant::now();
+        let mut p = playing(&["a", "b"], t0);
+        p.resolve_current(&FakeResolver, t0);
+        assert!(!p.snapshot(t0, 0).loading, "nothing to hear: the demo");
+        assert_eq!(p.position(t0 + ms(500)), ms(500));
+
+        let mut p = player_with(&[("a", 10_000), ("b", 10_000)], t0);
+        p.apply(Command::Play, t0).unwrap();
+        p.resolve_current(&Files, t0);
+        p.started(ms(0), t0);
+        let b = p.upcoming().unwrap().id;
+        let file = Playable::File(crate::Source::File("b".into()), ReplayGain::default());
+        assert!(p.moved_to(b, file, t0 + ms(10_000)));
+        assert!(!p.snapshot(t0 + ms(10_000), 0).loading, "already heard");
+        assert_eq!(p.position(t0 + ms(10_500)), ms(500));
     }
 }

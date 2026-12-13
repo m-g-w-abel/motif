@@ -282,7 +282,7 @@
       case 'needs_sign_in':
         return 'Sign in to play from it.';
       case 'needs_add_on':
-        return `Needs the ${status.add_on} add-on.`;
+        return `Plays once ${status.add_on} is on this computer (a recent one); search works without it.`;
       case 'needs_js_runtime':
         return 'Needs a JavaScript runtime (Deno or Node) on this computer.';
       case 'blocked':
@@ -1090,6 +1090,16 @@
                 {/each}
               </div>
               <p class="status" class:error={source.status.kind !== 'working' && source.status.kind !== 'needs_sign_in'}>{sourceStatus(source.status)}</p>
+              {#each source.switches as sw (sw.id)}
+                <div class="actions">
+                  <span>{sw.label}</span>
+                  <div class="segmented" role="radiogroup" aria-label={sw.label}>
+                    {#each [[true, 'On'], [false, 'Off']] as const as [value, text] (text)}
+                      <button role="radio" aria-checked={sw.on === value} class:active={sw.on === value} onclick={() => engine.setSource({ source: source.id, switch: { id: sw.id, on: value } })}>{text}</button>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
               {#if source.signs_in}
                 {#if source.user}
                   <div class="actions">

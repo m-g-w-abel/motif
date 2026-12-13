@@ -195,7 +195,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn client() -> Result<&'static reqwest::blocking::Client, String> {
+pub(crate) fn client() -> Result<&'static reqwest::blocking::Client, String> {
     use std::sync::OnceLock;
     static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     CLIENT

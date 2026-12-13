@@ -9,6 +9,12 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   signed in to, each with whether it works or what it needs. Sign-ins are
   kept in your system's keyring, never in a settings file. The sources
   themselves come in the next updates.
+- **The first streaming source**: a large video site's music catalogue.
+  Its songs, albums and artists are searched and looked up by Motif itself;
+  on a computer they play once a recent yt-dlp is installed (with Deno or
+  Node). The next song is fetched while this one plays, so it starts
+  without a gap even after a long pause. The parts of music videos that
+  aren't music are skipped (a setting in Settings → Sources, on by default).
 - **Several sources per song**: a song plays from the best place that has
   it and can be reached now: this device, a linked device, then streaming
   sources. Change the order in Settings → Playback, and choose what mobile

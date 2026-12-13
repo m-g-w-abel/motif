@@ -313,6 +313,10 @@ impl Output {
                 return true;
             }
         }
+        if player.loading() && head.cut == audio.cut() {
+            // The song, or where it was sought to, is heard: the clock starts.
+            return player.started(head.position, now);
+        }
         if head.ended {
             self.loaded = None;
             player.track_ended(now);

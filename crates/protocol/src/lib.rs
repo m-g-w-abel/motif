@@ -579,6 +579,19 @@ pub struct SourceInfo {
     /// Why signing in last failed.
     pub error: Option<String>,
     pub status: SourceStatus,
+    /// What it lets the user turn on and off.
+    #[serde(default)]
+    pub switches: Vec<SourceSwitch>,
+}
+
+/// A setting of one source, on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SourceSwitch {
+    /// Stable, for [`SourceChange::switch`].
+    pub id: String,
+    pub label: String,
+    pub on: bool,
 }
 
 /// Whether a source can play now, and what it needs if not.
@@ -755,6 +768,18 @@ pub struct SourceChange {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sign_in: Option<String>,
+    /// Turns one of its [`SourceInfo::switches`] on or off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub switch: Option<SwitchChange>,
+}
+
+/// Sets [`SourceSwitch::on`] of switch `id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SwitchChange {
+    pub id: String,
+    pub on: bool,
 }
 
 /// A scrobbling service in [`IntegrationSettings`].
@@ -829,6 +854,10 @@ pub struct PlayContext {
 #[ts(export)]
 pub struct PlayerState {
     pub status: PlaybackStatus,
+    /// Playing, but the song (or where it was sought to) isn't heard yet,
+    /// e.g. while a stream opens: `position_ms` holds still meanwhile.
+    #[serde(default)]
+    pub loading: bool,
     pub volume: f32,
     pub repeat: RepeatMode,
     pub shuffle: bool,
@@ -882,6 +911,7 @@ impl Default for PlayerState {
     fn default() -> Self {
         Self {
             status: PlaybackStatus::Stopped,
+            loading: false,
             volume: 1.0,
             repeat: RepeatMode::Off,
             shuffle: false,
@@ -2399,6 +2429,7 @@ mod tests {
                     source: "tone".into(),
                     enabled: Some(false),
                     sign_in: None,
+                    switch: None,
                 },
             }
         );
