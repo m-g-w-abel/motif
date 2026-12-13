@@ -141,6 +141,8 @@ enum Command {
         gain: f32,
         /// When `start` is to be heard, if it matters.
         at: Option<Instant>,
+        /// Numbers this load ([`Timeline::cut`]).
+        cut: u64,
     },
     Preload {
         token: u64,
@@ -154,7 +156,9 @@ enum Command {
         gain: f32,
     },
     ClearPreload,
-    Seek(Duration, Option<Instant>),
+    /// Where to, when it is to be heard if that matters, and its number
+    /// ([`Timeline::cut`]).
+    Seek(Duration, Option<Instant>, u64),
     /// Plays at this speed from now on, `None` as the files are ([`Stream::set_speed`]).
     Speed(Option<f64>),
     Stop,
@@ -168,6 +172,8 @@ pub struct Audio {
     shared: Arc<Shared>,
     timeline: Arc<Mutex<Timeline>>,
     next_token: u64,
+    /// The latest load or seek's number.
+    cuts: AtomicU64,
     tap: Consumer<f32>,
     channels: usize,
     analyser: Analyser,
@@ -276,6 +282,7 @@ impl Audio {
             shared,
             timeline,
             next_token: 1,
+            cuts: AtomicU64::new(0),
             tap,
             channels,
             analyser: Analyser::new(rate),
@@ -305,6 +312,7 @@ impl Audio {
             start,
             gain,
             at,
+            cut: self.cuts.fetch_add(1, Ordering::Relaxed) + 1,
         });
         token
     }
@@ -334,7 +342,14 @@ impl Audio {
     /// Moves to `to`, heard at `at` if given.
     pub fn seek(&self, to: Duration, at: Option<Instant>) {
         cut(&self.shared, self.playing);
-        let _ = self.commands.send(Command::Seek(to, at));
+        let cut = self.cuts.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.commands.send(Command::Seek(to, at, cut));
+    }
+
+    /// The latest load or seek's number: a [`Playhead`] with it is heard
+    /// after it.
+    pub fn cut(&self) -> u64 {
+        self.cuts.load(Ordering::Relaxed)
     }
 
     /// Plays at `speed` (seconds of the track a second) from what is decoded
@@ -850,7 +865,9 @@ impl Feeder {
                     start,
                     gain,
                     at,
+                    cut,
                 }) => {
+                    self.lock().cut = cut;
                     self.flush(&mut stream, &mut pending, &mut sent, at);
                     aim = at.map(|at| (at, start));
                     current = None;
@@ -900,7 +917,8 @@ impl Feeder {
                     stream.set_speed(speed.map(|s| s * self.drift));
                     self.lock().pace(stream.next_frame(), stream.speed());
                 }
-                Some(Command::Seek(to, at)) => {
+                Some(Command::Seek(to, at, cut)) => {
+                    self.lock().cut = cut;
                     aim = at.map(|at| (at, to));
                     // Still opening: opened again, to start there.
                     if let Some(open) = loading.take() {
@@ -1295,6 +1313,7 @@ mod tests {
             start: Duration::ZERO,
             gain: 1.0,
             at: None,
+            cut: 1,
         };
         commands.send(load).unwrap();
         let drain = move || {
@@ -1334,7 +1353,7 @@ mod tests {
     fn a_watched_song_stopped_or_seeked_is_not_whole() {
         for command in [
             Command::Stop,
-            Command::Seek(Duration::from_millis(500), None),
+            Command::Seek(Duration::from_millis(500), None, 2),
         ] {
             // Too long to finish before the command: the buffer holds 512 frames.
             let (commands, heard, drain) = watched(1_000);

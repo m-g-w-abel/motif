@@ -3,9 +3,10 @@ import { PlaybackPosition, type EngineClient } from './engine.svelte';
 import type { PlayerState } from './protocol/PlayerState';
 
 describe('PlaybackPosition', () => {
-  const state = (status: PlayerState['status'], sampledAgoMs: number, clockOffset: number) => {
+  const state = (status: PlayerState['status'], sampledAgoMs: number, clockOffset: number, loading = false) => {
     const player: PlayerState = {
       status,
+      loading,
       volume: 1,
       repeat: 'off',
       shuffle: false,
@@ -36,5 +37,9 @@ describe('PlaybackPosition', () => {
 
   it('holds still while paused', () => {
     expect(state('paused', 60_000, 0)).toBe(10_000);
+  });
+
+  it('holds still while the song is loading', () => {
+    expect(state('playing', 60_000, 0, true)).toBe(10_000);
   });
 });

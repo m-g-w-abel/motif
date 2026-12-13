@@ -42,7 +42,7 @@
     valueText="{formatTime(shown)} of {formatTime(duration)}"
     disabled={!duration || !engine.can('playback')}
     variant={variant === 'strip' ? 'strip' : 'normal'}
-    running={engine.player?.status === 'playing'}
+    running={position.running}
     {levels}
     preview
     move="seek:now"

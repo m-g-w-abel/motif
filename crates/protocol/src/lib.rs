@@ -746,6 +746,10 @@ pub struct PlayContext {
 #[ts(export)]
 pub struct PlayerState {
     pub status: PlaybackStatus,
+    /// Playing, but the song (or where it was sought to) isn't heard yet,
+    /// e.g. while a stream opens: `position_ms` holds still meanwhile.
+    #[serde(default)]
+    pub loading: bool,
     pub volume: f32,
     pub repeat: RepeatMode,
     pub shuffle: bool,
@@ -799,6 +803,7 @@ impl Default for PlayerState {
     fn default() -> Self {
         Self {
             status: PlaybackStatus::Stopped,
+            loading: false,
             volume: 1.0,
             repeat: RepeatMode::Off,
             shuffle: false,

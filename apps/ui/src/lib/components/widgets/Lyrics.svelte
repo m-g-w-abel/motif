@@ -39,7 +39,7 @@
     const lines = synced;
     const shift = offset;
     if (!lines) return;
-    const playing = engine.player?.status === 'playing';
+    const playing = position.running;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = () => {
       const ms = position.at(Date.now());

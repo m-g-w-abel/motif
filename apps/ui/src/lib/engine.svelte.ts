@@ -979,11 +979,17 @@ export class PlaybackPosition {
     return this.at(this.#now);
   }
 
+  /** Whether the position moves: playing, and the song (or where it was sought to) is heard. */
+  get running(): boolean {
+    const player = this.engine.player;
+    return player?.status === 'playing' && !player.loading;
+  }
+
   /** The position at wall clock time `now`, for timers that need it to the millisecond, not the second. */
   at(now: number): number {
     const player = this.engine.player;
     if (!player) return 0;
-    if (player.status !== 'playing') return player.position_ms;
+    if (!this.running) return player.position_ms;
     // Snapshots are taken when something changes, so one can be old: a client
     // that connects mid-track gets the one from when the track started.
     const position = player.position_ms + Math.max(0, now + this.engine.clockOffset - player.sampled_at_ms);
@@ -992,7 +998,7 @@ export class PlaybackPosition {
 
   /** Call from an `$effect`; ticks on each whole second of playback while playing. */
   track(): (() => void) | undefined {
-    if (this.engine.player?.status !== 'playing') return;
+    if (!this.running) return;
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
       const now = Date.now();

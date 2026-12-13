@@ -313,6 +313,8 @@ pub struct Playhead {
     pub position: Duration,
     /// Everything queued has been heard and nothing follows.
     pub ended: bool,
+    /// The load or seek this is heard after ([`Timeline::cut`]).
+    pub cut: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -323,6 +325,7 @@ enum Mark {
         position: Duration,
         /// Seconds of the track a second of output plays.
         speed: f64,
+        cut: u64,
     },
     End,
 }
@@ -335,6 +338,8 @@ pub struct Timeline {
     marks: VecDeque<(u64, Mark)>,
     /// The speed of what is pushed now.
     speed: f64,
+    /// Numbers the latest load or seek: starts from now on follow it.
+    pub cut: u64,
 }
 
 impl Timeline {
@@ -343,6 +348,7 @@ impl Timeline {
             rate,
             marks: VecDeque::new(),
             speed: 1.0,
+            cut: 0,
         }
     }
 
@@ -356,6 +362,7 @@ impl Timeline {
                 item,
                 position,
                 speed: was,
+                cut,
             },
         )) = self.marks.back()
         else {
@@ -370,6 +377,7 @@ impl Timeline {
                 item,
                 position,
                 speed,
+                cut,
             },
         ));
     }
@@ -388,6 +396,7 @@ impl Timeline {
                 item,
                 position,
                 speed: self.speed,
+                cut: self.cut,
             },
         ));
     }
@@ -413,6 +422,7 @@ impl Timeline {
                 item,
                 position,
                 speed,
+                cut,
             },
         ) = *self.marks.front()?
         else {
@@ -430,6 +440,7 @@ impl Timeline {
             position: position
                 + Duration::from_secs_f64(heard as f64 / f64::from(self.rate) * speed),
             ended: end.is_some_and(|end| played >= end),
+            cut,
         })
     }
 }
@@ -615,5 +626,22 @@ mod tests {
         let end = at(&mut t, 900);
         assert!(end.ended);
         assert_eq!(end.position, Duration::from_millis(300));
+    }
+
+    #[test]
+    fn the_playhead_says_which_load_or_seek_it_follows() {
+        let mut t = Timeline::new(1000);
+        t.start(0, 1, 10, Duration::ZERO);
+        assert_eq!(t.playhead(100).unwrap().cut, 0);
+        t.cut = 3;
+        assert_eq!(t.playhead(100).unwrap().cut, 0, "not started there yet");
+        t.start(200, 1, 10, Duration::from_secs(60));
+        assert_eq!(t.playhead(300).unwrap().cut, 3);
+        t.pace(400, 2.0);
+        let head = t.playhead(500).unwrap();
+        assert_eq!(
+            (head.cut, head.position),
+            (3, Duration::from_millis(60_400))
+        );
     }
 }
