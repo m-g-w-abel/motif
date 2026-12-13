@@ -114,10 +114,13 @@ pub enum Op {
         track: Track,
         found: crate::Match,
     },
-    /// "Wrong match": that source isn't the song.
+    /// "Wrong match": that source isn't the song, or with `wrong` false,
+    /// it is after all ("Not wrong"). Last writer wins.
     WrongMatch {
         track: Track,
         at: crate::Where,
+        #[serde(default = "yes")]
+        wrong: bool,
     },
     /// "Pin this source", or unpinned with `None`.
     Pin {
@@ -142,6 +145,10 @@ pub struct Logged {
     pub seq: u64,
     pub at: u64,
     pub op: Op,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The last op seen from each engine, by key.

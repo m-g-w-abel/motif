@@ -627,6 +627,8 @@ pub struct SongSource {
     pub checked: u64,
     /// Plays ahead of the order ("Pin this source").
     pub pinned: bool,
+    /// Thrown out ("Wrong match"): it never plays, till marked not wrong.
+    pub wrong: bool,
 }
 
 /// What [`ClientMessage::SetSource`] changes on one source; fields left out
@@ -1051,10 +1053,12 @@ pub enum LibraryQuery {
         source: Option<SourceRef>,
     },
     /// Says `source` isn't `track` ("Wrong match"): it never plays it again,
-    /// here or on linked engines, and the next candidate does. Safe to repeat.
+    /// here or on linked engines, and the next candidate does; with `wrong`
+    /// false, takes that back. Safe to repeat.
     WrongMatch {
         track: TrackRef,
         source: SourceRef,
+        wrong: bool,
     },
     /// Writes the lyrics [`LibraryQuery::Lyrics`] finds as `<track>.lrc`
     /// next to the file, every time moved by `offset_ms` (positive shows

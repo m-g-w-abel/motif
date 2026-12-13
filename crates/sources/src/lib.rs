@@ -296,6 +296,7 @@ impl Sources {
                 }),
                 // Sources say nothing of how they stream yet.
                 streamed: watch::channel(None).1,
+                observe: None,
             }
         }))
     }

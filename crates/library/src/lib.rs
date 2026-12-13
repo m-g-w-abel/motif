@@ -73,8 +73,7 @@ struct Shared {
     /// Files the library's decoders can't measure (those only FFmpeg
     /// plays), so they aren't tried again on every engine change.
     unmeasurable: Mutex<HashSet<PathBuf>>,
-    /// Streamed songs measured, being measured or unmeasurable since start
-    /// (see [`loudness::request_stream`]), by their key.
+    /// Streamed songs measured since start ([`loudness::observer`]), by their key.
     streams: Mutex<HashSet<String>>,
     /// Set when a measurement is cached, until [`Library::take_measured`].
     measured: AtomicBool,
@@ -476,9 +475,13 @@ impl Library {
                 self.pin_source(&track, at)?;
                 QueryResult::Done
             }
-            LibraryQuery::WrongMatch { track, source } => {
+            LibraryQuery::WrongMatch {
+                track,
+                source,
+                wrong,
+            } => {
                 drop(conn);
-                self.wrong_match(&track, Where::try_from(&source)?)?;
+                self.wrong_match(&track, Where::try_from(&source)?, wrong)?;
                 QueryResult::Done
             }
             LibraryQuery::Waveform { .. }
@@ -731,7 +734,7 @@ impl Library {
     }
 
     /// The track gain measured for the streamed song kept as `key`
-    /// ([`Self::measure_stream`]), if it was.
+    /// ([`Self::loudness_observer`]), if it was.
     pub fn stream_gain(&self, key: &str) -> protocol::ReplayGain {
         let measured: Option<(Option<f64>, f64)> = self
             .db()
@@ -753,11 +756,12 @@ impl Library {
         }
     }
 
-    /// Measures the loudness of a streamed song from `source` on a thread of
-    /// its own, kept as `key` for [`Self::stream_gain`], unless it is
-    /// measured or being measured. [`Self::take_measured`] says when.
-    pub fn measure_stream(&self, key: &str, source: engine::Source) {
-        loudness::request_stream(&self.shared, key, source);
+    /// Watches the decodes of a streamed song for the engine
+    /// ([`engine::Source::Stream`]'s `observe`): one played whole is
+    /// measured and kept as `key` for [`Self::stream_gain`];
+    /// [`Self::take_measured`] then says so.
+    pub fn loudness_observer(&self, key: &str) -> engine::Observer {
+        loudness::observer(&self.shared, key)
     }
 
     /// Whether a measurement was cached since the last call, which can

@@ -136,8 +136,9 @@ impl LibraryResolver {
         let own = (track.source.as_str(), track.id.as_str());
         let mut own_listed = false;
         for found in matches {
+            // Thrown out ("Wrong match"): never plays, its own source's song neither.
             own_listed |= (found.source.as_str(), found.id.as_str()) == own;
-            let Some(kind) = self.sources.kind(&found.source) else {
+            let Some(kind) = self.sources.kind(&found.source).filter(|_| !found.wrong) else {
                 continue;
             };
             let song = TrackRef {
@@ -159,30 +160,34 @@ impl LibraryResolver {
         (found, unreachable)
     }
 
-    /// What plays `candidate` here: its audio and gain, and for a source's
-    /// stream the key its loudness is kept under; `None` if it can't here,
-    /// `Some(Err)` with why if it can't now.
+    /// What plays `candidate` here, with its gain; `None` if it can't here,
+    /// `Some(Err)` with why if it can't now. A source's stream not measured
+    /// yet is measured as it plays.
     fn open(&self, candidate: Candidate) -> Option<Result<Opened, String>> {
         match candidate.way {
             Way::File(path) => {
                 let gain = self.library.as_ref().map(|l| l.replay_gain(&path));
-                Some(Ok((path.into(), gain.unwrap_or_default(), None)))
+                Some(Ok((path.into(), gain.unwrap_or_default())))
             }
             Way::Linked(copies) => {
                 let (library, pairing) = (self.library.as_ref()?, self.pairing.as_ref()?);
                 let runtime = tokio::runtime::Handle::try_current().ok()?;
                 let (key, id) = &copies[0];
                 let gain = library.replay_gain(Path::new(&format!("remote:{key}:{id}")));
-                Some(Ok((
-                    files::source(pairing.clone(), copies, runtime),
-                    gain,
-                    None,
-                )))
+                Some(Ok((files::source(pairing.clone(), copies, runtime), gain)))
             }
-            Way::Stream(song) => Some(self.sources.stream(&song)?.map(|source| {
+            Way::Stream(song) => Some(self.sources.stream(&song)?.map(|mut source| {
                 let key = stream_key(&song);
-                let gain = self.library.as_ref().map(|l| l.stream_gain(&key));
-                (source, gain.unwrap_or_default(), Some(key))
+                let Some(library) = &self.library else {
+                    return (source, Default::default());
+                };
+                let gain = library.stream_gain(&key);
+                if gain.track_gain.is_none()
+                    && let Source::Stream { observe, .. } = &mut source
+                {
+                    *observe = Some(library.loudness_observer(&key));
+                }
+                (source, gain)
             })),
         }
     }
@@ -190,8 +195,8 @@ impl LibraryResolver {
     /// The best way to play `track` that can play now. A stream (a source's,
     /// or a linked engine's) may still fail when the decode thread opens it,
     /// so the streams ranked after it, up to the next file, are tried in turn
-    /// then. Also the first one's key and stream, to measure its loudness.
-    fn pick(&self, track: &TrackRef) -> Result<(Playable, Option<(String, Source)>), String> {
+    /// then.
+    fn pick(&self, track: &TrackRef) -> Result<Playable, String> {
         let (candidates, unreachable) = self.candidates(track);
         let metered = self.pairing.as_ref().is_some_and(Pairing::metered);
         let mut ranked = rank(candidates, &self.sources.ranking(), metered);
@@ -214,7 +219,7 @@ impl LibraryResolver {
                 .collect(),
             _ => Vec::new(),
         };
-        let Some((source, gain, key)) = first else {
+        let Some((source, gain)) = first else {
             // Reported, and the song stays in the queue.
             return Err(match (why.is_empty(), track.source.as_str()) {
                 (false, _) => why.join("; "),
@@ -222,51 +227,48 @@ impl LibraryResolver {
                 (true, other) => format!("no {other} source on this device"),
             });
         };
-        let measure = key.map(|key| (key, source.clone()));
-        Ok((Playable::File(in_turn(source, rest), gain), measure))
+        Ok(Playable::File(in_turn(source, rest), gain))
     }
 }
 
-/// What plays a song here: its audio, gain, and the key a source's stream
-/// keeps its loudness under.
-type Opened = (Source, protocol::ReplayGain, Option<String>);
+/// What plays a song here: its audio and gain.
+type Opened = (Source, protocol::ReplayGain);
 
 /// `first`, or where it doesn't open, the first of `rest` that does: one
 /// stream for the engine, named as `first`. Once one opens, it is tried
-/// first again (each decoder tried opens it anew).
+/// first again (each decoder tried opens it anew), and its own observer
+/// watches what plays.
 fn in_turn(first: Source, rest: Vec<Source>) -> Source {
-    let Source::Stream {
-        name,
-        open,
-        streamed,
-    } = first
-    else {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    if rest.is_empty() || matches!(first, Source::File(_)) {
+        return first;
+    }
+    let Source::Stream { name, streamed, .. } = &first else {
         return first;
     };
-    if rest.is_empty() {
-        return Source::Stream {
-            name,
-            open,
-            streamed,
-        };
-    }
-    let openers: Vec<_> = std::iter::once(open)
-        .chain(rest.into_iter().filter_map(|source| match source {
-            Source::Stream { open, .. } => Some(open),
+    let (name, streamed) = (name.clone(), streamed.clone());
+    let (openers, observers): (Vec<_>, Vec<_>) = std::iter::once(first)
+        .chain(rest)
+        .filter_map(|source| match source {
+            Source::Stream { open, observe, .. } => Some((open, observe)),
             Source::File(_) => None,
-        }))
-        .collect();
-    let worked = std::sync::atomic::AtomicUsize::new(0);
+        })
+        .unzip();
+    let worked = Arc::new(AtomicUsize::new(0));
+    let opened = worked.clone();
     Source::Stream {
         name,
         streamed,
-        open: std::sync::Arc::new(move || {
-            let from = worked.load(std::sync::atomic::Ordering::Relaxed);
+        open: Arc::new(move || {
+            let from = worked.load(Ordering::Relaxed);
             let mut last = None;
             for (i, open) in openers.iter().enumerate().skip(from) {
                 match open() {
                     Ok(opened) => {
-                        worked.store(i, std::sync::atomic::Ordering::Relaxed);
+                        worked.store(i, Ordering::Relaxed);
                         return Ok(opened);
                     }
                     Err(err) => {
@@ -277,6 +279,10 @@ fn in_turn(first: Source, rest: Vec<Source>) -> Source {
             }
             Err(last.unwrap_or_else(|| std::io::ErrorKind::NotFound.into()))
         }),
+        // Asked once a decode has opened, so it is the one that did.
+        observe: Some(Arc::new(move || {
+            observers[opened.load(Ordering::Relaxed)].as_ref()?()
+        })),
     }
 }
 
@@ -295,28 +301,13 @@ impl Resolver for LibraryResolver {
             let source = files::source(pairing.clone(), vec![(key.to_owned(), id)], runtime);
             return Ok(Playable::File(source, Default::default()));
         }
-        self.pick(track).map(|(playable, _)| playable)
+        self.pick(track)
     }
 
     fn measure(&self, tracks: &[TrackRef]) {
-        let Some(library) = &self.library else {
-            return;
-        };
-        library.measure(tracks.iter().filter_map(|t| self.path(t)).collect());
-        // Streamed songs are fetched again to measure them: not on mobile data.
-        if self.pairing.as_ref().is_some_and(Pairing::metered) {
-            return;
-        }
-        for track in tracks
-            .iter()
-            .filter(|t| t.source != "demo" && t.source != "jam")
-        {
-            // The best source's own stream: what it measures is kept under its key.
-            if let Ok((Playable::File(_, gain), Some((key, source)))) = self.pick(track)
-                && gain.track_gain.is_none()
-            {
-                library.measure_stream(&key, source);
-            }
+        // Streamed songs are measured as they play (Self::open).
+        if let Some(library) = &self.library {
+            library.measure(tracks.iter().filter_map(|t| self.path(t)).collect());
         }
     }
 
@@ -519,8 +510,16 @@ mod tests {
         resolver.sources.change(turn("sc", true)).unwrap();
         assert_eq!(plays_from(&resolver), "sc:220");
 
-        library.wrong_match(&song(), at("sc", "220")).unwrap();
+        library.wrong_match(&song(), at("sc", "220"), true).unwrap();
         assert_eq!(plays_from(&resolver), "yt:440", "a wrong match never plays");
+        library
+            .wrong_match(&song(), at("sc", "220"), false)
+            .unwrap();
+        assert_eq!(
+            plays_from(&resolver),
+            "sc:220",
+            "taken back, it plays again"
+        );
     }
 
     #[test]
@@ -572,32 +571,76 @@ mod tests {
     #[test]
     fn a_song_nothing_can_play_says_why() {
         let (resolver, library) = resolver("none");
-        library.wrong_match(&song(), at("sc", "220")).unwrap();
+        library.wrong_match(&song(), at("sc", "220"), true).unwrap();
         resolver.sources.change(turn("yt", false)).unwrap();
         let why = resolver.resolve(&song()).unwrap_err();
         assert!(why.contains("off in Settings"), "{why}");
     }
 
-    #[test]
-    fn a_streamed_song_is_measured_on_first_play() {
-        let (resolver, _library) = resolver("loud");
+    /// Decodes what `resolver` plays of `song()` as the engine would, its
+    /// observer watching: to the end, or stopped after `blocks` blocks.
+    fn play(resolver: &LibraryResolver, blocks: Option<usize>) {
+        let Ok(Playable::File(source, _)) = resolver.resolve(&song()) else {
+            panic!("resolved")
+        };
+        let mut decoder = decoder::open(&source, &decoder::all()).unwrap();
+        let Source::Stream {
+            observe: Some(observe),
+            ..
+        } = &source
+        else {
+            panic!("watched")
+        };
+        let mut watch = observe().expect("not measured yet");
+        let mut samples = Vec::new();
+        for _ in 0..blocks.unwrap_or(usize::MAX) {
+            samples.clear();
+            let more = decoder.decode(&mut samples).unwrap();
+            let (rate, channels) = (decoder.sample_rate(), decoder.channels());
+            watch(engine::Observed::Samples {
+                rate,
+                channels,
+                samples: &samples,
+            });
+            if !more {
+                watch(engine::Observed::End { whole: true });
+                return;
+            }
+        }
+        watch(engine::Observed::End { whole: false });
+    }
+
+    fn gain(resolver: &LibraryResolver) -> protocol::ReplayGain {
         let Ok(Playable::File(_, gain)) = resolver.resolve(&song()) else {
             panic!()
         };
-        assert_eq!(gain.track_gain, None);
-        resolver.measure(&[song()]);
+        gain
+    }
+
+    #[test]
+    fn a_streamed_song_played_through_keeps_its_loudness_and_one_stopped_halfway_none() {
+        let (resolver, _library) = resolver("loud");
+        play(&resolver, Some(3));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!resolver.measured(), "stopped halfway");
+        assert_eq!(gain(&resolver).track_gain, None);
+
+        play(&resolver, None);
         let start = std::time::Instant::now();
         while !resolver.measured() {
             assert!(start.elapsed().as_secs() < 10, "measured");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let Ok(Playable::File(_, gain)) = resolver.resolve(&song()) else {
-            panic!()
-        };
+        let gain = gain(&resolver);
         assert!(
             gain.track_gain.is_some() && gain.track_peak.is_some(),
             "{gain:?}"
         );
+        let Ok(Playable::File(Source::Stream { observe, .. }, _)) = resolver.resolve(&song())
+        else {
+            panic!()
+        };
+        assert!(observe.is_none_or(|o| o().is_none()), "measured once");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -658,7 +701,9 @@ mod tests {
             mobile_data: MobileData::Stream,
         });
         assert_eq!(plays_from(&resolver), "sc:220");
-        library_a.wrong_match(&track, at("sc", "220")).unwrap();
+        library_a
+            .wrong_match(&track, at("sc", "220"), true)
+            .unwrap();
         until("the fix on B", || plays_from(&resolver) == "yt:440").await;
         let _ = std::fs::remove_dir_all(dir_a);
     }

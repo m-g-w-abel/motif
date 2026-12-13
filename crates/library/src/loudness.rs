@@ -142,67 +142,87 @@ fn measure_one(shared: &Shared, path: &Path) {
     }
 }
 
-/// Integrated loudness in LUFS (`None` if silent) and sample peak of
-/// `source`, decoded as the engine plays it.
-pub fn measure_source(source: &engine::Source) -> Result<(Option<f64>, f64), String> {
-    use engine::audio::decoder;
-    let mut decoder = decoder::open(source, &decoder::all())?;
-    let mut meter = EbuR128::new(
-        decoder.channels() as u32,
-        decoder.sample_rate(),
-        Mode::I | Mode::SAMPLE_PEAK,
-    )
-    .map_err(|e| e.to_string())?;
-    let mut samples = Vec::new();
-    while decoder.decode(&mut samples)? {
-        let _ = meter.add_frames_f32(&samples);
-        samples.clear();
+/// Measures what plays of a streamed song (#372): each decode from its
+/// start is metered on a thread of its own, and kept as `key` in `loudness`
+/// only if it ran to the end (the engine says when it was skipped, stopped
+/// or seeked). Nothing more once one is kept.
+pub(crate) fn observer(shared: &Arc<Shared>, key: &str) -> engine::Observer {
+    let (shared, key) = (shared.clone(), key.to_owned());
+    Arc::new(move || {
+        if shared.streams.lock().unwrap().contains(&key) {
+            return None;
+        }
+        let (send, blocks) = std::sync::mpsc::channel();
+        let (shared, key) = (shared.clone(), key.clone());
+        std::thread::Builder::new()
+            .name("loudness".into())
+            .spawn(move || meter(&shared, &key, blocks))
+            .ok()?;
+        // On the decode thread: a copy into an unbounded channel, never a wait.
+        Some(Box::new(move |seen: engine::Observed| {
+            let block = match seen {
+                engine::Observed::Samples {
+                    rate,
+                    channels,
+                    samples,
+                } => Block::Samples(rate, channels, samples.to_vec()),
+                engine::Observed::End { whole } => Block::End(whole),
+            };
+            let _ = send.send(block);
+        }) as engine::Watch)
+    })
+}
+
+enum Block {
+    Samples(u32, usize, Vec<f32>),
+    End(bool),
+}
+
+/// Meters `blocks` of one decode; keeps the result if it ends whole.
+fn meter(shared: &Shared, key: &str, blocks: std::sync::mpsc::Receiver<Block>) {
+    let mut meter: Option<(EbuR128, u32, usize)> = None;
+    for block in blocks {
+        match block {
+            Block::Samples(rate, channels, samples) => {
+                let meter = match &mut meter {
+                    Some(meter) => meter,
+                    None => {
+                        match EbuR128::new(channels as u32, rate, Mode::I | Mode::SAMPLE_PEAK) {
+                            Ok(new) => meter.insert((new, rate, channels)),
+                            Err(_) => return,
+                        }
+                    }
+                };
+                if (meter.1, meter.2) != (rate, channels) {
+                    return;
+                }
+                let _ = meter.0.add_frames_f32(&samples);
+            }
+            Block::End(false) => return,
+            Block::End(true) => break,
+        }
     }
-    let _ = meter.add_frames_f32(&samples);
-    let lufs = meter.loudness_global().map_err(|e| e.to_string())?;
+    let Some((meter, ..)) = meter else { return };
+    let Ok(lufs) = meter.loudness_global() else {
+        return;
+    };
     let peak = (0..meter.channels())
         .filter_map(|c| meter.sample_peak(c).ok())
         .fold(0.0, f64::max);
-    Ok((lufs.is_finite().then_some(lufs), peak))
-}
-
-/// Measures a streamed song on a thread of its own and keeps it as `key`
-/// in `loudness`, once per start: it fetches the stream a second time.
-// shortcut: measures a second copy of the stream; measure what playback decodes if the extra data matters.
-pub(crate) fn request_stream(shared: &Arc<Shared>, key: &str, source: engine::Source) {
-    if !shared.streams.lock().unwrap().insert(key.to_owned()) {
-        return;
-    }
-    let (shared, key) = (shared.clone(), key.to_owned());
-    let run = move || -> rusqlite::Result<()> {
-        let conn = Connection::open(&shared.db_path)?;
+    let kept = Connection::open(&shared.db_path).and_then(|conn| {
         conn.busy_timeout(Duration::from_secs(30))?;
-        let known = conn
-            .query_row("SELECT 1 FROM loudness WHERE hash = ?1", [&key], |_| Ok(()))
-            .optional()?;
-        if known.is_some() {
-            return Ok(());
+        conn.execute(
+            "INSERT OR REPLACE INTO loudness (hash, lufs, peak) VALUES (?1, ?2, ?3)",
+            params![key, lufs.is_finite().then_some(lufs), peak],
+        )
+    });
+    match kept {
+        Ok(_) => {
+            shared.streams.lock().unwrap().insert(key.to_owned());
+            shared.measured.store(true, Ordering::Relaxed);
         }
-        match measure_source(&source) {
-            Ok((lufs, peak)) => {
-                conn.execute(
-                    "INSERT OR REPLACE INTO loudness (hash, lufs, peak) VALUES (?1, ?2, ?3)",
-                    params![key, lufs, peak],
-                )?;
-                shared.measured.store(true, Ordering::Relaxed);
-            }
-            Err(err) => tracing::debug!(%err, key, "can't measure a stream's loudness"),
-        }
-        Ok(())
-    };
-    std::thread::Builder::new()
-        .name("loudness".into())
-        .spawn(move || {
-            if let Err(err) = run() {
-                tracing::warn!(%err, "can't cache loudness");
-            }
-        })
-        .ok();
+        Err(err) => tracing::warn!(%err, "can't cache loudness"),
+    }
 }
 
 /// Album gain and peak from its tracks' (loudness in LUFS, `None` if

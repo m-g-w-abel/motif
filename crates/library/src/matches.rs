@@ -168,7 +168,8 @@ fn wrong(conn: &Connection, song: &Song, at: &Where) -> Result<bool> {
     Ok(found.is_some())
 }
 
-/// The sources `song` was found on and not thrown out, best first, each once.
+/// The sources `song` was found on, best first, each once; those thrown
+/// out last.
 fn listed(conn: &Connection, song: &Song) -> Result<Vec<SongSource>> {
     let [h, m, i, t] = song.keys();
     let pinned: Option<(String, String)> = conn
@@ -183,10 +184,9 @@ fn listed(conn: &Connection, song: &Song) -> Result<Vec<SongSource>> {
         )
         .optional()?;
     let mut stmt = conn.prepare(&format!(
-        "SELECT source, id, quality, max(score), max(checked) FROM matches m WHERE {is}
-         GROUP BY source, id
-         HAVING max(wrong) = 0
-         ORDER BY max(score) DESC, max(checked) DESC, source, id",
+        "SELECT source, id, quality, max(score), max(checked), max(wrong) FROM matches m
+         WHERE {is} GROUP BY source, id
+         ORDER BY max(wrong), max(score) DESC, max(checked) DESC, source, id",
         is = Song::IS
     ))?;
     let rows = stmt
@@ -197,13 +197,15 @@ fn listed(conn: &Connection, song: &Song) -> Result<Vec<SongSource>> {
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, f64>(3)?,
                 r.get::<_, i64>(4)?,
+                r.get::<_, bool>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows
         .into_iter()
-        .map(|(source, id, quality, score, checked)| SongSource {
-            pinned: pinned.as_ref() == Some(&(source.clone(), id.clone())),
+        .map(|(source, id, quality, score, checked, wrong)| SongSource {
+            pinned: !wrong && pinned.as_ref() == Some(&(source.clone(), id.clone())),
+            wrong,
             source,
             id,
             quality: quality.and_then(|q| serde_json::from_str(&q).ok()),
@@ -233,13 +235,14 @@ pub(crate) fn apply(conn: &Connection, op: &Op, stamp: &sync::Stamp) -> Result<b
                 found.at.source.as_str(),
                 found.at.id.as_str()
             );
-            if wrong(conn, &song, &found.at)? || !sync::wins(conn, &key, stamp)? {
+            if !sync::wins(conn, &key, stamp)? {
                 return Ok(false);
             }
             sync::set_stamp(conn, &key, stamp)?;
+            // A match thrown out stays out (its `wrong`) till marked not wrong.
             conn.execute(
-                "INSERT INTO matches (song, hash, mb, isrc, tag, source, id, quality, score, checked, track)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "INSERT INTO matches (song, hash, mb, isrc, tag, source, id, quality, score, checked, track, wrong)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT (song, source, id) DO UPDATE
                  SET quality = ?8, score = ?9, checked = ?10, track = ?11",
                 params![
@@ -253,24 +256,27 @@ pub(crate) fn apply(conn: &Connection, op: &Op, stamp: &sync::Stamp) -> Result<b
                     found.quality.as_ref().map(json).transpose()?,
                     found.score.clamp(0.0, 1.0) as f64,
                     found.checked as i64,
-                    track
+                    track,
+                    wrong(conn, &song, &found.at)?
                 ],
             )?;
             true
         }
-        Op::WrongMatch { at, .. } => {
-            if wrong(conn, &song, at)? {
+        Op::WrongMatch { at, wrong, .. } => {
+            let (source, id) = (at.source.as_str(), at.id.as_str());
+            let key = format!("wrong/{}/{source}/{id}", song.key);
+            if !sync::wins(conn, &key, stamp)? {
                 return Ok(false);
             }
-            let (source, id) = (at.source.as_str(), at.id.as_str());
+            sync::set_stamp(conn, &key, stamp)?;
             let marked = conn.execute(
                 &format!(
-                    "UPDATE matches SET wrong = 1 WHERE {} AND source = ?5 AND id = ?6",
+                    "UPDATE matches SET wrong = ?7 WHERE {} AND source = ?5 AND id = ?6",
                     Song::IS
                 ),
-                params![h, m, i, t, source, id],
+                params![h, m, i, t, source, id, wrong],
             )?;
-            if marked == 0 {
+            if marked == 0 && *wrong {
                 // Thrown out before it came here: kept so it never does.
                 conn.execute(
                     "INSERT OR REPLACE INTO matches (song, hash, mb, isrc, tag, source, id, score, checked, track, wrong)
@@ -340,16 +346,25 @@ pub(crate) fn seed(conn: &Connection) -> Result<Vec<Op>> {
                 id: named(id)?,
             },
         );
-        if wrong {
-            ops.push(Op::WrongMatch { track, at });
-        } else {
+        // A match thrown out before it was found (checked 0) is only that.
+        if !wrong || checked > 0 {
             let found = Match {
-                at,
+                at: at.clone(),
                 quality: quality.and_then(|q| serde_json::from_str(&q).ok()),
                 score: score as f32,
                 checked: checked as u64,
             };
-            ops.push(Op::Matched { track, found });
+            ops.push(Op::Matched {
+                track: track.clone(),
+                found,
+            });
+        }
+        if wrong {
+            ops.push(Op::WrongMatch {
+                track,
+                at,
+                wrong: true,
+            });
         }
     }
     let mut stmt = conn.prepare("SELECT track, source, id FROM pins")?;
@@ -384,7 +399,7 @@ impl Library {
     }
 
     /// The sources `track` was found on, best match first, the pinned one
-    /// marked. Thrown-out matches are left out.
+    /// marked; thrown-out matches last, marked.
     pub fn song_sources(&self, track: &TrackRef) -> Result<Vec<SongSource>> {
         match Song::of(&track.into()) {
             Some(song) => listed(&self.db(), &song),
@@ -393,8 +408,8 @@ impl Library {
     }
 
     /// Keeps that `track` was found as `found`, or that it was checked
-    /// again. Whether that was news: a match thrown out stays out, and one
-    /// already kept as it is logs nothing.
+    /// again. Whether that was news: a match thrown out stays out (till
+    /// marked not wrong), and one already kept as it is logs nothing.
     pub fn add_match(&self, track: &TrackRef, found: Match) -> Result<bool> {
         let track = Track::from(track);
         let Some(song) = Song::of(&track) else {
@@ -420,16 +435,21 @@ impl Library {
     }
 
     /// "Wrong match": `at` never plays `track` again, here or on linked
-    /// engines. Safe to repeat.
-    pub fn wrong_match(&self, track: &TrackRef, at: Where) -> Result<bool> {
+    /// engines; with `wrong` false ("Not wrong"), it may again. Safe to repeat.
+    pub fn wrong_match(&self, track: &TrackRef, at: Where, wrong: bool) -> Result<bool> {
         let track = Track::from(track);
         let Some(song) = Song::of(&track) else {
             return Ok(false);
         };
         let conn = self.db();
         let tx = crate::db::write_tx(&conn)?;
-        let done = !wrong(&tx, &song, &at)?
-            && sync::record(&tx, &self.device(), Op::WrongMatch { track, at }, None)?;
+        let op = Op::WrongMatch { track, at, wrong };
+        let Op::WrongMatch { at, .. } = &op else {
+            unreachable!()
+        };
+        // Taking back what isn't thrown out changes nothing, so logs nothing.
+        let done =
+            self::wrong(&tx, &song, at)? != wrong && sync::record(&tx, &self.device(), op, None)?;
         tx.commit()?;
         drop(conn);
         self.changed(done);
@@ -450,7 +470,7 @@ impl Library {
             (s.source.as_str(), s.id.as_str()) == (at.source.as_str(), at.id.as_str())
         };
         if let Some(at) = &at
-            && !sources.iter().any(|s| is(s, at))
+            && !sources.iter().any(|s| is(s, at) && !s.wrong)
         {
             return Err(Error::Other(format!(
                 "{} isn't one of this song's sources",
@@ -509,8 +529,23 @@ mod tests {
         }
     }
 
-    fn ids(sources: &[SongSource]) -> Vec<(&str, bool)> {
-        sources.iter().map(|s| (s.id.as_str(), s.pinned)).collect()
+    /// Each source's id, and `p` pinned, `w` wrong or ` `.
+    fn ids(sources: &[SongSource]) -> Vec<(&str, char)> {
+        sources
+            .iter()
+            .map(|s| {
+                (
+                    s.id.as_str(),
+                    if s.pinned {
+                        'p'
+                    } else if s.wrong {
+                        'w'
+                    } else {
+                        ' '
+                    },
+                )
+            })
+            .collect()
     }
 
     #[test]
@@ -558,7 +593,7 @@ mod tests {
         );
         assert_eq!(
             ids(&phone.library.song_sources(&a).unwrap()),
-            [("high", false), ("low", false)]
+            [("high", ' '), ("low", ' ')]
         );
         // The same song known by its MusicBrainz recording alone finds them too.
         let by_mb = TrackRef {
@@ -587,13 +622,21 @@ mod tests {
         meet(&phone, &desktop);
         assert_eq!(
             ids(&desktop.library.song_sources(&a).unwrap()),
-            [("one", false), ("two", false)]
+            [("one", ' '), ("two", ' ')]
         );
 
         // Fixed on the desktop: "one" was the wrong song, "two" is pinned.
-        assert!(desktop.library.wrong_match(&a, at("yt", "one")).unwrap());
         assert!(
-            !desktop.library.wrong_match(&a, at("yt", "one")).unwrap(),
+            desktop
+                .library
+                .wrong_match(&a, at("yt", "one"), true)
+                .unwrap()
+        );
+        assert!(
+            !desktop
+                .library
+                .wrong_match(&a, at("yt", "one"), true)
+                .unwrap(),
             "safe to repeat"
         );
         assert!(
@@ -626,7 +669,7 @@ mod tests {
         for engine in [&phone, &desktop, &laptop] {
             assert_eq!(
                 ids(&engine.library.song_sources(&a).unwrap()),
-                [("two", true)],
+                [("two", 'p'), ("one", 'w')],
                 "{}",
                 engine.name
             );
@@ -645,7 +688,7 @@ mod tests {
         meet(&desktop, &phone);
         assert_eq!(
             ids(&phone.library.song_sources(&a).unwrap()),
-            [("two", false)]
+            [("two", ' '), ("one", 'w')]
         );
     }
 
@@ -661,13 +704,90 @@ mod tests {
             .library
             .add_match(&a, found("yt", "two", 0.8))
             .unwrap();
-        phone.library.wrong_match(&a, at("yt", "one")).unwrap();
+        phone
+            .library
+            .wrong_match(&a, at("yt", "one"), true)
+            .unwrap();
         phone.library.pin_source(&a, Some(at("yt", "two"))).unwrap();
         phone.library.set_device("phone").unwrap();
         meet(&phone, &desktop);
         assert_eq!(
             ids(&desktop.library.song_sources(&a).unwrap()),
-            [("two", true)]
+            [("two", 'p'), ("one", 'w')]
         );
+    }
+
+    /// Whether `engine` has "one" thrown out for `song("h1")`.
+    fn one_is_wrong(engine: &crate::sync::tests::Engine) -> bool {
+        let sources = engine.library.song_sources(&song("h1")).unwrap();
+        sources.iter().any(|s| s.id == "one" && s.wrong)
+    }
+
+    #[test]
+    fn a_wrong_match_taken_back_syncs_and_the_last_word_wins() {
+        let (phone, desktop) = (engine("phone"), engine("desktop"));
+        let a = song("h1");
+        phone
+            .library
+            .add_match(&a, found("yt", "one", 0.9))
+            .unwrap();
+        meet(&phone, &desktop);
+        // Wrong on the desktop, taken back on the phone, wrong again on the desktop.
+        for (engine, wrong) in [(&desktop, true), (&phone, false), (&desktop, true)] {
+            assert!(
+                engine
+                    .library
+                    .wrong_match(&a, at("yt", "one"), wrong)
+                    .unwrap()
+            );
+            meet(&phone, &desktop);
+            assert_eq!(
+                (one_is_wrong(&phone), one_is_wrong(&desktop)),
+                (wrong, wrong)
+            );
+        }
+        assert!(
+            !phone
+                .library
+                .wrong_match(&a, at("yt", "one"), true)
+                .unwrap(),
+            "no news"
+        );
+
+        // Apart, both change it: the later word wins on both, whichever hears first.
+        for (first, then) in [(&phone, &desktop), (&desktop, &phone)] {
+            first
+                .library
+                .wrong_match(&a, at("yt", "one"), false)
+                .unwrap();
+            meet(&phone, &desktop);
+            first
+                .library
+                .wrong_match(&a, at("yt", "one"), true)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            then.library.wrong_match(&a, at("yt", "one"), true).unwrap();
+            then.library
+                .wrong_match(&a, at("yt", "one"), false)
+                .unwrap();
+            meet(then, first);
+            assert!(!one_is_wrong(&phone) && !one_is_wrong(&desktop));
+        }
+
+        // Taken back, a later search may bring it back, and it plays again.
+        desktop
+            .library
+            .wrong_match(&a, at("yt", "one"), false)
+            .unwrap();
+        assert!(
+            desktop
+                .library
+                .add_match(&a, found("yt", "one", 0.97))
+                .unwrap()
+        );
+        meet(&desktop, &phone);
+        let sources = phone.library.song_sources(&a).unwrap();
+        assert_eq!(ids(&sources), [("one", ' ')]);
+        assert_eq!(sources[0].score, 0.97);
     }
 }

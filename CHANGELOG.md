@@ -13,8 +13,8 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   it and can be reached now: this device, a linked device, then streaming
   sources. Change the order in Settings → Playback, and choose what mobile
   data streams (as usual, the lowest quality, or nothing). Sources… in a
-  song's menu pins a source to it or throws out a wrong match, on every
-  linked device at once.
+  song's menu picks the source it always plays from, throws out a wrong
+  match or takes that back, on every linked device at once.
 
 ## Phase 7: Jam
 

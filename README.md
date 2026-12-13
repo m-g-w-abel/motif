@@ -132,9 +132,12 @@ control isn't an add-on: it's the normal code path.
   it matched, with quality, match score and when it was checked. Each time it
   plays, the resolver picks the best one reachable now, in an order set in
   Settings → Playback, capped on mobile data (lowest quality, or no
-  streaming); a pinned source comes first. Matches, pins and "Wrong match"
-  fixes are ops in the synced log, so no linked device searches again.
-  Streamed songs get their loudness measured on first play.
+  streaming); a pinned source comes first, and a stream that fails to open
+  falls back to the next. Matches, pins and "Wrong match" marks (which can
+  be taken back, last word winning) are ops in the synced log, so no linked
+  device searches again. A streamed song's loudness is measured from what
+  the engine decodes the first time it plays through, without fetching it
+  twice.
 - A **Downloaded** group per device: playlists (following their edits),
   albums, artists (later albums too) and single songs from linked engines
   are downloaded to Music/Motif at the download quality (Opus 256 by

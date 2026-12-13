@@ -24,7 +24,8 @@ use output::Output;
 
 pub use player::{Playback, Player};
 pub use resolve::{
-    ByteSource, LocalFiles, Opened, Opener, Playable, Resolver, Source, StreamState,
+    ByteSource, LocalFiles, Observed, Observer, Opened, Opener, Playable, Resolver, Source,
+    StreamState, Watch,
 };
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

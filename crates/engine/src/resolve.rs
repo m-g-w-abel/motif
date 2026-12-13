@@ -27,13 +27,36 @@ pub enum Source {
     /// audio decoded already. `name` tells streams apart; `open` starts it at
     /// the beginning and is called on the decode thread, so it may block on
     /// the network. `streamed` says how it comes once opened, or that its
-    /// device couldn't be reached.
+    /// device couldn't be reached. `observe`, if any, watches each decode of
+    /// it that starts at the beginning.
     Stream {
         name: String,
         open: Opener,
         streamed: watch::Receiver<Option<StreamState>>,
+        observe: Option<Observer>,
     },
 }
+
+/// What one decode of a song shows its [`Watch`].
+#[derive(Debug)]
+pub enum Observed<'a> {
+    /// The next block decoded: interleaved samples, before gain and resampling.
+    Samples {
+        rate: u32,
+        channels: usize,
+        samples: &'a [f32],
+    },
+    /// The decode is over: `whole` if it ran from the start to the end of
+    /// the song with no seek; not when it was skipped, stopped, seeked or failed.
+    End { whole: bool },
+}
+
+/// Watches one decode of a song. Called on the decode thread, so it must be
+/// quick and never block (send the samples elsewhere to work on them).
+pub type Watch = Box<dyn FnMut(Observed<'_>) + Send>;
+
+/// Starts watching a decode of a song from its start; `None` leaves it be.
+pub type Observer = Arc<dyn Fn() -> Option<Watch> + Send + Sync>;
 
 /// What a [`Source::Stream`] says of itself.
 #[derive(Debug, Clone, PartialEq)]

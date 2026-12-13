@@ -20,4 +20,8 @@ checked: number,
 /**
  * Plays ahead of the order ("Pin this source").
  */
-pinned: boolean, };
+pinned: boolean, 
+/**
+ * Thrown out ("Wrong match"): it never plays, till marked not wrong.
+ */
+wrong: boolean, };

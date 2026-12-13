@@ -56,6 +56,9 @@
     <div class="context-menu" class:centred={contextMenu.centred} role="menu" tabindex="-1" use:place in:appear|global onkeydown={onMenuKey}>
       <!-- By position: playlists in an Add to playlist menu may share a name. -->
       {#each contextMenu.items as item, i (i)}
+        {#if item.note}
+          <p class="note" role="none">{item.label}</p>
+        {:else}
         <button
           role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
           aria-checked={item.checked}
@@ -66,6 +69,7 @@
         >
           {item.checked === undefined ? '' : item.checked ? '✓ ' : '\u2003 '}{item.label}
         </button>
+        {/if}
       {/each}
     </div>
   {/key}
@@ -91,6 +95,14 @@
     background: none;
     text-align: left;
     cursor: pointer;
+  }
+
+  .note {
+    max-width: 320px;
+    margin: 0;
+    padding: var(--space-2) var(--space-3) var(--space-1);
+    color: var(--text-muted);
+    font-size: 0.85em;
   }
 
   .context-menu button:hover,

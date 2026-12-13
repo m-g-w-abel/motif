@@ -473,6 +473,7 @@ fn passed_on(remote: Arc<Remote>) -> Source {
     Source::Stream {
         name,
         streamed: watch::channel(None).1,
+        observe: None,
         open: Arc::new(move || {
             let mut reader = Reader::new(remote.clone(), remote.len);
             reader.passed_on = true;
@@ -517,6 +518,7 @@ pub(crate) fn source(pairing: Pairing, copies: Vec<(String, i64)>, runtime: Hand
     Source::Stream {
         name,
         streamed,
+        observe: None,
         open: Arc::new(move || {
             let mut open = open.lock().unwrap_or_else(|e| e.into_inner());
             // Being fetched for another stream of it, or a download.
@@ -3109,6 +3111,7 @@ pub(crate) mod tests {
             name: "measured".into(),
             open: Arc::new(move || Ok(Opened::Bytes(Box::new(Reader::new(remote.clone(), len))))),
             streamed: watch::channel(None).1,
+            observe: None,
         }
     }
 
