@@ -163,7 +163,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
              musicbrainz_album TEXT,
              -- '' for this engine's files, else the key of the linked engine
              -- whose catalog the row is (catalog.rs), with its audio on
-             -- another row that wins (`shadowed`).
+             -- another row that wins (`shadowed`); 'stream' for a song a
+             -- source streams, added to the library (streamed.rs).
              device TEXT NOT NULL DEFAULT '',
              shadowed INTEGER NOT NULL DEFAULT 0,
              -- The catalog change that last touched this engine's row.

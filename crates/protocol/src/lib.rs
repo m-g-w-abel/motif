@@ -733,6 +733,17 @@ pub struct SourceRef {
     pub id: String,
 }
 
+/// A song a source streams, as added to the library
+/// ([`LibraryQuery::AddStreamed`]) or found on an album online
+/// ([`LibraryQuery::AlbumOnline`]): `track` names the source and its id there.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct StreamedSong {
+    pub track: TrackRef,
+    pub album_artist: Option<String>,
+    pub track_no: Option<u32>,
+}
+
 /// A source a library song was found on ([`LibraryQuery::SongSources`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1203,6 +1214,25 @@ pub enum LibraryQuery {
         source: SourceRef,
         wrong: bool,
     },
+    /// Adds songs a source streams to the library (#376): each becomes a
+    /// library song without a file (path `stream:<source>:<id>`), synced
+    /// to linked engines. Songs the library has already are left out, so
+    /// it is safe to repeat.
+    AddStreamed {
+        songs: Vec<StreamedSong>,
+    },
+    /// Takes the streamed songs at `paths` out of the library, here and on
+    /// linked engines. Other paths are left alone. Safe to repeat.
+    RemoveStreamed {
+        paths: Vec<String>,
+    },
+    /// The songs of album `title` by `artist` as a source streams them, in
+    /// album order; empty if no source has it. Refused while
+    /// [`IntegrationSettings::online_search`] is off.
+    AlbumOnline {
+        artist: String,
+        title: String,
+    },
     /// Writes the lyrics [`LibraryQuery::Lyrics`] finds as `<track>.lrc`
     /// next to the file, every time moved by `offset_ms` (positive shows
     /// lines later). Never touches the audio file.
@@ -1413,6 +1443,9 @@ pub enum QueryResult {
     },
     SongSources {
         sources: Vec<SongSource>,
+    },
+    AlbumOnline {
+        songs: Vec<StreamedSong>,
     },
     Done,
 }

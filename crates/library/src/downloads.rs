@@ -535,7 +535,12 @@ impl Library {
         let mut plan = Plan::default();
         let mut taken = std::collections::HashSet::new();
         for track in &all {
-            if track.device.is_empty() || track.missing || !taken.insert(key(track)) {
+            // Streamed songs aren't another engine's to copy.
+            if track.device.is_empty()
+                || track.device == crate::streamed::STREAM
+                || track.missing
+                || !taken.insert(key(track))
+            {
                 continue;
             }
             let quality = effective(track, asked[&key(track)]);
