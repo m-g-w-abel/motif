@@ -252,7 +252,12 @@ impl Sources {
     /// showed it. One that can't be fetched (no cover) is forgotten, so it
     /// isn't asked for again. Blocks on the network.
     pub fn fetch_online_art(&self, key: &str) -> Option<Result<Vec<u8>, String>> {
-        let fetched = fetch(&self.online_art(key)?);
+        let url = self.online_art(key)?;
+        let mut fetched = fetch(&url);
+        // Not every release has a 1200 px cover; most have a 500 px one.
+        if let (Err(_), Some(base)) = (&fetched, url.strip_suffix("/front-1200")) {
+            fetched = fetch(&format!("{base}/front-500"));
+        }
         if fetched.is_err() {
             self.0.online_art.lock().unwrap().remove(key);
         }
@@ -443,7 +448,7 @@ impl Search<'_> {
                 plays: Vec::new(),
                 art: credit.release_id.as_ref().map(|id| {
                     self.host
-                        .art_key(format!("{COVER_ART}release/{id}/front-250"))
+                        .art_key(format!("{COVER_ART}release/{id}/front-1200"))
                 }),
             };
             // The same song on other releases: shown once.
@@ -1086,7 +1091,7 @@ mod tests {
         assert_eq!(art(1).as_deref(), Some("https://img.example/a1.jpg"));
         assert_eq!(
             art(2).as_deref(),
-            Some("https://coverartarchive.org/release/rel-2/front-250")
+            Some("https://coverartarchive.org/release/rel-2/front-1200")
         );
         assert_eq!(last.songs[0].art, None);
         assert_eq!(sources.online_art("0123456789abcdef0123456789abcdef"), None);
