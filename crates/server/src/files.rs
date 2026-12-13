@@ -16,6 +16,11 @@
 //! would lose more than they save come as they are
 //! ([`library::transcode::plan`]), as ranges.
 //!
+//! A streaming source's song this engine can't play (no yt-dlp here, #382)
+//! is asked for the same way, as Opus, naming the song ([`SourceSong`]):
+//! the owner plays it from its own sources and encodes it. A link pasted
+//! into search is looked up there too ([`LookUp`]).
+//!
 //! Either way the reader fetches the whole track into a file of the
 //! [`Store`] (#282): playback rides out a lost link once the bytes are here,
 //! and a seek into them asks for nothing. Downloads (#245) fetch through it
@@ -49,11 +54,36 @@ use crate::{
 };
 
 /// What a stream asks for.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Ask {
+    LookUp(LookUp),
     Range(Range),
     Opus(Opus),
+}
+
+/// A request for the songs at a link, as the owner's search online finds
+/// them; answered `{"Ok": OnlineResults}` or `{"Err": why}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LookUp {
+    look_up: String,
+}
+
+/// A song of a streaming source, by the source's id and its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SourceSong {
+    source: String,
+    id: String,
+}
+
+impl SourceSong {
+    /// The id it goes by here, apart from every library track's (those
+    /// count up from 1): what keys the copy fetched into the [`Store`].
+    fn local_id(&self) -> i64 {
+        let hash = blake3::hash(format!("{}\0{}", self.source, self.id).as_bytes());
+        let bits = u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default());
+        -((bits >> 1) as i64) - 1
+    }
 }
 
 /// A request for bytes `offset..offset + len` of the owner's track `id`.
@@ -65,12 +95,15 @@ struct Range {
 }
 
 /// A request for the owner's track `id` from `from_ms` on, as Opus at
-/// `quality` where that is worth it.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// `quality` where that is worth it; or for a source's `song`, always as
+/// Opus (`id` then is [`SourceSong::local_id`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Opus {
     id: i64,
     from_ms: u64,
     quality: Quality,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    song: Option<SourceSong>,
 }
 
 /// What the owner sends for an [`Opus`] request.
@@ -105,6 +138,8 @@ const DIAL: Duration = Duration::from_secs(5);
 /// is chosen: on the same network it takes over a moment after the
 /// handshake, which often runs through the relay.
 const DIRECT: Duration = Duration::from_secs(1);
+/// How long the owner may take to look up a link (yt-dlp takes seconds).
+const LOOK_UP: Duration = Duration::from_secs(90);
 /// How often a download tells how far it is.
 const TELL: Duration = Duration::from_millis(250);
 
@@ -149,6 +184,12 @@ pub(crate) async fn serve(
             let mut recv = recv;
             let asked = tokio::time::timeout(STALL, read::<Ask>(&mut recv)).await;
             let done = match asked {
+                // Takes seconds: it holds no slot.
+                Ok(Ok(Ask::LookUp(look_up))) => {
+                    drop(slot);
+                    let allowed = may(&peer, 0);
+                    answer_look_up(&store, allowed, look_up.look_up, send).await
+                }
                 Ok(Ok(Ask::Range(range))) => {
                     let allowed = may(&peer, range.id);
                     if let Some(pace) = &pace {
@@ -176,6 +217,33 @@ pub(crate) async fn serve(
             }
         });
     }
+}
+
+/// Answers a [`LookUp`] with what this engine's search online finds at
+/// the link, if a source here takes links.
+async fn answer_look_up(
+    store: &Store,
+    allowed: bool,
+    link: String,
+    mut send: SendStream,
+) -> Result<(), String> {
+    let sources = store.sources();
+    let found = tokio::task::spawn_blocking(move || {
+        if !allowed {
+            return Err("not linked".to_owned());
+        }
+        let sources = sources.ok_or("no streaming sources here")?;
+        if !sources.takes_links_here() {
+            return Err("no yt-dlp on this engine either".into());
+        }
+        let mut found = protocol::OnlineResults::default();
+        sources.search_online(&link, &|| true, &mut |r| found = r.clone());
+        Ok(found)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    write(&mut send, &found).await?;
+    send.finish().map_err(|e| e.to_string())
 }
 
 async fn answer(
@@ -276,6 +344,28 @@ async fn encode(
         if !allowed {
             return refuse(&mut send, "not linked");
         }
+        let from = Duration::from_millis(opus.from_ms);
+        if let Some(song) = &opus.song {
+            let track = protocol::TrackRef {
+                source: song.source.clone(),
+                id: song.id.clone(),
+                ..Default::default()
+            };
+            let streamed = store.sources().and_then(|s| s.stream(&track));
+            let source = match streamed {
+                Some(Ok(source)) => source,
+                Some(Err(why)) => return refuse(&mut send, &why),
+                None => return refuse(&mut send, "no such source on this engine"),
+            };
+            // Asked for the original on the LAN: Opus at its best, as streams are lossy anyway.
+            let kbps = opus.quality.kbps().unwrap_or(256);
+            let encode = Encode::from_source(&source, from, kbps);
+            let encode = match encode {
+                Ok(encode) => Outgoing::Encoded(Box::new(encode)),
+                Err(err) => return refuse(&mut send, &err),
+            };
+            return send_opus(&runtime, &store, encode, None, send);
+        }
         let Some(song) = Song::find(&library, &store, opus.id) else {
             return refuse(&mut send, "not on this engine");
         };
@@ -292,41 +382,52 @@ async fn encode(
                 return send.finish().map_err(|e| e.to_string());
             }
         };
-        let from = Duration::from_millis(opus.from_ms);
         let audio_hash = song.file.audio_hash.clone();
-        let mut encode = match Outgoing::open(song, from, kbps) {
+        let encode = match Outgoing::open(song, from, kbps) {
             Ok(encode) => encode,
             Err(err) => return refuse(&mut send, &err),
         };
-        let sent = Sent::Opus {
-            channels: encode.channels() as u8,
-            pre_skip: encode.pre_skip(),
-            from_ms: encode.reached().as_millis() as u64,
-            audio_hash,
-        };
-        runtime.block_on(write(&mut send, &Ok::<_, String>(sent)))?;
-        let mut batch = Vec::with_capacity(BATCH);
-        loop {
-            batch.clear();
-            let ended = match fill(&mut encode, &mut batch) {
-                Ok(ended) => ended,
-                // Reset, so the reader can't take it for the end.
-                Err(err) => {
-                    let _ = send.reset(0u32.into());
-                    return Err(err);
-                }
-            };
-            runtime
-                .block_on(send.write_all(&batch))
-                .map_err(|e| e.to_string())?;
-            store.0.transfers.sent(batch.len());
-            if ended {
-                return send.finish().map_err(|e| e.to_string());
-            }
-        }
+        send_opus(&runtime, &store, encode, audio_hash, send)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Sends `encode`'s packets as the reader takes them, after saying what
+/// comes. Blocks.
+fn send_opus(
+    runtime: &Handle,
+    store: &Store,
+    mut encode: Outgoing,
+    audio_hash: Option<String>,
+    mut send: SendStream,
+) -> Result<(), String> {
+    let sent = Sent::Opus {
+        channels: encode.channels() as u8,
+        pre_skip: encode.pre_skip(),
+        from_ms: encode.reached().as_millis() as u64,
+        audio_hash,
+    };
+    runtime.block_on(write(&mut send, &Ok::<_, String>(sent)))?;
+    let mut batch = Vec::with_capacity(BATCH);
+    loop {
+        batch.clear();
+        let ended = match fill(&mut encode, &mut batch) {
+            Ok(ended) => ended,
+            // Reset, so the reader can't take it for the end.
+            Err(err) => {
+                let _ = send.reset(0u32.into());
+                return Err(err);
+            }
+        };
+        runtime
+            .block_on(send.write_all(&batch))
+            .map_err(|e| e.to_string())?;
+        store.0.transfers.sent(batch.len());
+        if ended {
+            return send.finish().map_err(|e| e.to_string());
+        }
+    }
 }
 
 /// A song this engine sends a jam guest playing along, or a linked engine:
@@ -509,6 +610,34 @@ async fn fetch(
 /// The source playing a track the linked engines in `copies` (key, their
 /// id for it) hold, tried reachable ones first. Opening it dials.
 pub(crate) fn source(pairing: Pairing, copies: Vec<(String, i64)>, runtime: Handle) -> Source {
+    source_of(pairing, copies, runtime, None)
+}
+
+/// The source playing streaming source song `track` through a linked
+/// engine that syncs with this one (#382), for when this one can't (it has
+/// no yt-dlp); `None` if it syncs with none.
+pub(crate) fn stream_source(
+    pairing: &Pairing,
+    track: &protocol::TrackRef,
+    runtime: Handle,
+) -> Option<Source> {
+    let song = SourceSong {
+        source: track.source.clone(),
+        id: track.id.clone(),
+    };
+    let id = song.local_id();
+    let copies: Vec<_> = (pairing.syncing().into_iter())
+        .map(|(key, _)| (key, id))
+        .collect();
+    (!copies.is_empty()).then(|| source_of(pairing.clone(), copies, runtime, Some(song)))
+}
+
+fn source_of(
+    pairing: Pairing,
+    copies: Vec<(String, i64)>,
+    runtime: Handle,
+    song: Option<SourceSong>,
+) -> Source {
     let (key, id) = &copies[0];
     let name = format!("remote:{key}:{id}");
     // Opened again for each decoder tried: they share the connection and
@@ -542,7 +671,7 @@ pub(crate) fn source(pairing: Pairing, copies: Vec<(String, i64)>, runtime: Hand
                     return Err(io::Error::other(err.clone()));
                 }
                 _ => {
-                    let dialled = dial(&pairing, &copies, tell.clone(), None);
+                    let dialled = dial(&pairing, &copies, tell.clone(), None, song.as_ref());
                     let dialled = runtime.block_on(dialled);
                     if dialled.is_err() {
                         let from = pairing.linked_name(&copies[0].0).unwrap_or_default();
@@ -593,6 +722,7 @@ async fn dial(
     copies: &[(String, i64)],
     tell: watch::Sender<Option<StreamState>>,
     download: Option<Quality>,
+    song: Option<&SourceSong>,
 ) -> Result<Dialled, String> {
     let net = pairing
         .net()
@@ -622,7 +752,7 @@ async fn dial(
         let from = (pairing.linked_name(&key).unwrap_or_default(), tell.clone());
         let store = pairing.store();
         let want = (&quality as _, download.is_some());
-        let connected = connect(&store, &net, (&key, &addr), id, locate, want, from);
+        let connected = connect(&store, &net, (&key, &addr), (id, song), locate, want, from);
         match tokio::time::timeout(DIAL, connected).await {
             Ok(Ok(opened)) => return Ok(opened),
             Ok(Err(err)) => reasons.push(err),
@@ -655,7 +785,7 @@ pub(crate) async fn fetch_whole(
         (Quality::Original, Some(remote)) => Dialled::Original(remote),
         _ => match store.live_encoded(copies, quality) {
             Some(packets) => Dialled::Opus(packets.link.clone(), quality, packets),
-            None => dial(pairing, copies, watch::channel(None).0, Some(quality)).await?,
+            None => dial(pairing, copies, watch::channel(None).0, Some(quality), None).await?,
         },
     };
     match dialled {
@@ -698,6 +828,52 @@ pub(crate) async fn fetch_whole(
     }
 }
 
+/// What a linked engine that syncs with this one finds at `link` (#382),
+/// for when no source here looks links up: the first that finds anything.
+pub(crate) async fn look_up(
+    pairing: &Pairing,
+    link: &str,
+) -> Result<protocol::OnlineResults, String> {
+    let net = pairing
+        .net()
+        .ok_or("no yt-dlp here, and not connected to a linked engine")?;
+    let mut engines = pairing.syncing();
+    engines.sort_by_key(|(key, _)| pairing.reach(key) == Reach::Unreachable);
+    let mut reasons = Vec::new();
+    for (key, addr) in engines {
+        let asked = async {
+            let (conn, _) = net.reuse(&key, &addr, Alpn::Files).await?;
+            let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+            write(
+                &mut send,
+                &LookUp {
+                    look_up: link.to_owned(),
+                },
+            )
+            .await?;
+            send.finish().map_err(|e| e.to_string())?;
+            read::<Result<protocol::OnlineResults, String>>(&mut recv).await?
+        };
+        let name = pairing.linked_name(&key).unwrap_or_default();
+        match tokio::time::timeout(LOOK_UP, asked).await {
+            Ok(Ok(mut found)) if !found.songs.is_empty() || !found.albums.is_empty() => {
+                // shortcut: its pictures are that engine's art keys, which this one can't serve; fetched through it if they're missed.
+                for song in &mut found.songs {
+                    song.art = None;
+                }
+                return Ok(found);
+            }
+            Ok(Ok(_)) => reasons.push(format!("{name} found nothing there")),
+            Ok(Err(err)) => reasons.push(format!("{name}: {err}")),
+            Err(_) => reasons.push(format!("{name}: no answer")),
+        }
+    }
+    match reasons.is_empty() {
+        true => Err("no yt-dlp here, and no linked engine to look it up".into()),
+        false => Err(reasons.join("; ")),
+    }
+}
+
 /// Where a linked engine can be dialled now: this engine's endpoint (it
 /// changes when it restarts) and its address, or why not (it was unlinked).
 type Locate = Arc<dyn Fn() -> Result<(Net, net::PeerAddr), String> + Send + Sync>;
@@ -722,7 +898,7 @@ async fn connect(
     store: &Store,
     net: &Net,
     (key, addr): (&str, &net::PeerAddr),
-    id: i64,
+    (id, song): (i64, Option<&SourceSong>),
     locate: Locate,
     (quality, download): (&(dyn Fn(&Connection) -> Quality + Sync), bool),
     (from, tell): (String, watch::Sender<Option<StreamState>>),
@@ -731,18 +907,23 @@ async fn connect(
     if new {
         net::direct_within(&conn, DIRECT).await;
     }
-    let quality = quality(&conn);
+    let quality = match quality(&conn) {
+        // A source's song comes only as Opus.
+        Quality::Original if song.is_some() => Quality::Opus256,
+        quality => quality,
+    };
     tracing::info!(id, ?quality, route = ?net::route(&conn), "streaming a linked track");
     // Asked even for the original: a jam host may have only Opus to pass on
     // (#360), which it sends whatever was asked.
     // shortcut: that then shows as the original; add its bitrate to `Sent::Opus` if that misleads.
-    let started = ask(&conn, id, Duration::ZERO, quality).await?;
+    let started = ask(&conn, (id, song.cloned()), Duration::ZERO, quality).await?;
     let link = Link {
         conn: Mutex::new(conn.clone()),
         redial: tokio::sync::Mutex::new(None),
         key: key.into(),
         locate,
         id,
+        song: song.cloned(),
         runtime: Handle::current(),
         from,
         sent: match started {
@@ -753,6 +934,9 @@ async fn connect(
         store: store.clone(),
     };
     link.follow(&conn);
+    if started.is_none() && song.is_some() {
+        return Err("the linked engine sent no stream".into());
+    }
     if let Some(started) = started {
         let link = Arc::new(link);
         let packets = Packets::fetch(link.clone(), started, !download);
@@ -773,6 +957,8 @@ struct Link {
     key: String,
     locate: Locate,
     id: i64,
+    /// The source's song it is, if not a library track.
+    song: Option<SourceSong>,
     runtime: Handle,
     /// The owner's name, what it sends and where to say so.
     from: String,
@@ -804,6 +990,9 @@ struct Stored {
     encoding: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
     /// Bytes of songs moved to and from linked engines (#310).
     transfers: Arc<Transfers>,
+    /// This engine's streaming sources, which play their songs for linked
+    /// engines that can't (#382).
+    sources: std::sync::OnceLock<sources::Sources>,
 }
 
 impl Store {
@@ -815,7 +1004,17 @@ impl Store {
             encoded: Mutex::default(),
             encoding: Mutex::default(),
             transfers: Arc::default(),
+            sources: std::sync::OnceLock::new(),
         }))
+    }
+
+    /// Plays this engine's streaming sources' songs for linked engines.
+    pub(crate) fn set_sources(&self, sources: sources::Sources) {
+        let _ = self.0.sources.set(sources);
+    }
+
+    fn sources(&self) -> Option<sources::Sources> {
+        self.0.sources.get().cloned()
     }
 
     pub(crate) fn transfers(&self) -> Arc<Transfers> {
@@ -1428,11 +1627,11 @@ struct Started {
     conn: Connection,
 }
 
-/// Asks for track `id` over `conn` as Opus from `from`: `None` if the owner
-/// sends this one as it is.
+/// Asks for track `id` (or a source's `song`) over `conn` as Opus from
+/// `from`: `None` if the owner sends this one as it is.
 async fn ask(
     conn: &Connection,
-    id: i64,
+    (id, song): (i64, Option<SourceSong>),
     from: Duration,
     quality: Quality,
 ) -> Result<Option<Started>, String> {
@@ -1445,6 +1644,7 @@ async fn ask(
                 id,
                 from_ms,
                 quality,
+                song,
             },
         )
         .await?;
@@ -1748,8 +1948,11 @@ struct Live {
 impl Live {
     /// The track from `from`.
     fn open(link: Arc<Link>, quality: Quality, from: Duration) -> io::Result<Self> {
-        let id = link.id;
-        let asked = |conn: Connection| async move { ask(&conn, id, from, quality).await };
+        let (id, song) = (link.id, link.song.clone());
+        let asked = |conn: Connection| {
+            let song = song.clone();
+            async move { ask(&conn, (id, song), from, quality).await }
+        };
         let started = link.runtime.block_on(link.retry(asked));
         match started.map_err(io::Error::other)? {
             Some(started) => {
@@ -2090,7 +2293,7 @@ pub(crate) mod tests {
             store,
             &net,
             (&owner.key(), &at),
-            id,
+            (id, None),
             locate,
             (&|_| quality, false),
             from,
@@ -2614,6 +2817,82 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_and_its_song_this_engine_cant_play_come_from_a_linked_engine() {
+        use engine::{Playable, Resolver, audio::decoder};
+        use sources::{Sources, Tone};
+
+        let (a, b) = (Pairing::in_memory(), Pairing::in_memory());
+        for p in [&a, &b] {
+            p.command(protocol::PairingCommand::SetInternet { allowed: false })
+                .unwrap();
+        }
+        // A, a computer with yt-dlp; B, a phone without it.
+        let plays = Arc::new(Tone::new("links", false).taking_links()) as Arc<dyn sources::Source>;
+        a.store().set_sources(Sources::offline(vec![plays]));
+        let lacking = Tone::new("links", false).needing_add_on().taking_links();
+        let here = Sources::offline(vec![Arc::new(lacking)]);
+        let (library_a, dir_a) = library("linkowner", &[("a.wav", wav(1))]).await;
+        let dir_b = std::env::temp_dir().join(format!("motif-files-lb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir_b);
+        let library_b = Library::open(&dir_b).unwrap();
+        library_a.set_device(a.engine_key()).unwrap();
+        library_b.set_device(b.engine_key()).unwrap();
+        b.link("A", a.engine_key(), &[]).unwrap();
+        tokio::spawn(crate::links::run(
+            b.clone(),
+            0,
+            Some(library_b.clone()),
+            None,
+        ));
+        until("B bound", || b.iroh_port().is_some()).await;
+        let at_b = format!("127.0.0.1:{}", b.iroh_port().unwrap());
+        a.link("B", b.engine_key(), &[at_b]).unwrap();
+        tokio::spawn(crate::links::run(
+            a.clone(),
+            0,
+            Some(library_a.clone()),
+            None,
+        ));
+        until("A's catalog on B", || tracks(&library_b).len() == 1).await;
+
+        let found = look_up(&b, "https://tone.test/440").await.unwrap();
+        assert!(found.done);
+        let plays: Vec<_> = found.songs.iter().flat_map(|s| &s.plays).collect();
+        let [at] = plays[..] else {
+            panic!("one song: {found:?}");
+        };
+        assert_eq!((at.source.as_str(), at.id.as_str()), ("links", "440"));
+
+        let resolver = crate::LibraryResolver {
+            library: Some(library_b.clone()),
+            pairing: Some(b.clone()),
+            sources: here,
+        };
+        let song = protocol::TrackRef {
+            source: "links".into(),
+            id: "440".into(),
+            ..Default::default()
+        };
+        let Ok(Playable::File(source, _)) = resolver.resolve(&song) else {
+            panic!("not resolved");
+        };
+        let frames = tokio::task::spawn_blocking(move || {
+            let mut decoder = decoder::open(&source, &decoder::all())?;
+            let mut samples = Vec::new();
+            while decoder.decode(&mut samples)? {}
+            Ok::<_, String>(samples.len() / decoder.channels())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        // Two seconds, as Opus at 48 kHz.
+        assert!(frames.abs_diff(96_000) < 1_000, "{frames} frames");
+        for dir in [dir_a, dir_b] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// Frames in a browser guest's audio messages ([`crate::listen::audio`]).
     async fn browser_frames(mut messages: tokio::sync::mpsc::Receiver<Vec<u8>>) -> u32 {
         let mut frames = 0;
@@ -2728,7 +3007,7 @@ pub(crate) mod tests {
                     &store,
                     &net,
                     (&key, &at),
-                    file,
+                    (file, None),
                     locate,
                     (&quality, false),
                     from,
@@ -2995,7 +3274,15 @@ pub(crate) mod tests {
         let (key, addr) = (owner.key(), loopback(&owner));
         let want: (&(dyn Fn(&Connection) -> Quality + Sync), _) = (&|_| Quality::Opus256, true);
         let from = ("Owner".into(), watch::channel(None).0);
-        let downloading = connect(&store, &reader, (&key, &addr), then, locate, want, from);
+        let downloading = connect(
+            &store,
+            &reader,
+            (&key, &addr),
+            (then, None),
+            locate,
+            want,
+            from,
+        );
         let Ok(Dialled::Opus(_, _, download)) = downloading.await else {
             panic!("not encoded");
         };
@@ -3093,6 +3380,7 @@ pub(crate) mod tests {
                 id,
                 from_ms: 0,
                 quality,
+                song: None,
             },
         )
         .await
@@ -3227,7 +3515,7 @@ pub(crate) mod tests {
                         &test_store(),
                         &reader,
                         (&key, &addr),
-                        id,
+                        (id, None),
                         locate,
                         (&|_| Quality::Original, false),
                         ("Owner".into(), watch::channel(None).0),

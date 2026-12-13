@@ -269,6 +269,14 @@ async fn start_engine(
         Some(dir) => server::Pairing::open(dir)?,
         None => server::Pairing::in_memory(),
     };
+    #[cfg(target_os = "android")]
+    sources::set_companion(|| {
+        let [lib, version, files, tmp] = android_jni::ytdlp_add_on().ok()??;
+        let path = std::path::Path::new;
+        sources::Companion::unpacked(path(&lib), &version, path(&files), path(&tmp))
+            .inspect_err(|err| tracing::warn!(%err, "can't unpack the yt-dlp add-on"))
+            .ok()
+    });
     let sources = match &data_dir {
         Some(dir) => sources::Sources::open(dir, sources::built_in(dir)),
         None => sources::Sources::default(),

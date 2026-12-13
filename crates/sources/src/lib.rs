@@ -28,7 +28,7 @@ use tokio::sync::watch;
 
 pub use addon::{COMPANION_PAGE, Companion, set_companion};
 pub use links::Links;
-pub use online::MusicBrainz;
+pub use online::{MusicBrainz, is_link};
 pub use tone::Tone;
 pub use youtube::YouTube;
 
@@ -400,6 +400,26 @@ impl Sources {
         }))
     }
 
+    /// Whether `track` is a song of a source here that is on (and signed
+    /// in) but can't play for want of its add-on (yt-dlp, a JS runtime) or
+    /// as that is broken: a linked engine may play it instead (#382).
+    pub fn lacks_add_on(&self, track: &TrackRef) -> bool {
+        self.find(&track.source).is_some_and(|source| {
+            self.usable(source.as_ref()).is_ok()
+                && matches!(
+                    source.status(),
+                    SourceStatus::NeedsAddOn { .. }
+                        | SourceStatus::NeedsJsRuntime
+                        | SourceStatus::Broken { .. }
+                )
+        })
+    }
+
+    /// Whether a source that can play here looks up pasted links.
+    pub fn takes_links_here(&self) -> bool {
+        (self.0.sources.iter()).any(|s| s.takes_links() && self.ready(s.as_ref()).is_ok())
+    }
+
     /// Runs `call` on source `id` with its sign-in, if it is on and signed
     /// in: searching and looking up go through here. Its status isn't
     /// asked: one that can't play now (lacking an add-on) may still search.
@@ -729,6 +749,31 @@ mod tests {
         let sources = open(&again);
         assert_eq!(*again.0.lock().unwrap(), [false], "told at start");
         assert!(!info(&sources, "switched").switches[0].on);
+    }
+
+    #[test]
+    fn a_song_whose_add_on_is_missing_may_play_elsewhere() {
+        let lacking = Tone::new("lacking", false).needing_add_on().taking_links();
+        let sources = Sources::new(
+            None,
+            vec![
+                Arc::new(lacking),
+                Arc::new(Tone::new("plays", false).taking_links()),
+            ],
+        );
+        assert!(sources.lacks_add_on(&song("lacking")));
+        assert!(!sources.lacks_add_on(&song("plays")), "it plays here");
+        assert!(!sources.lacks_add_on(&song("elsewhere")), "no such source");
+        assert!(sources.takes_links_here());
+        sources
+            .change(change("lacking", Some(false), None))
+            .unwrap();
+        assert!(
+            !sources.lacks_add_on(&song("lacking")),
+            "off: plays nowhere"
+        );
+        sources.change(change("plays", Some(false), None)).unwrap();
+        assert!(!sources.takes_links_here());
     }
 
     #[test]

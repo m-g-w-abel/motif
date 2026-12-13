@@ -6,7 +6,9 @@
 //! Keep every `unsafe` block here, each with its SAFETY comment.
 
 #[cfg(target_os = "android")]
-pub use imp::{Error, secret, set_media_volume, set_secret, show_downloads, show_media};
+pub use imp::{
+    Error, secret, set_media_volume, set_secret, show_downloads, show_media, ytdlp_add_on,
+};
 
 #[cfg(target_os = "android")]
 mod imp {
@@ -99,6 +101,27 @@ mod imp {
                 &[JValue::Object(context), JValue::Int(index)],
             )
             .map(drop)
+        })
+    }
+
+    /// Calls `YtDlpAddOn.find(context)` (`YtDlpAddOn.kt`): the add-on app's native library
+    /// folder, its version, Motif's files folder and its cache folder, if it is installed.
+    pub fn ytdlp_add_on() -> Result<Option<[String; 4]>> {
+        with_class("YtDlpAddOn", |env, class, context| {
+            let found = env
+                .call_static_method(
+                    class,
+                    "find",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[JValue::Object(context)],
+                )?
+                .l()?;
+            if found.is_null() {
+                return Ok(None);
+            }
+            let found: String = env.get_string(&JString::from(found))?.into();
+            let parts: Vec<String> = found.split('\n').map(str::to_owned).collect();
+            Ok(parts.try_into().ok())
         })
     }
 

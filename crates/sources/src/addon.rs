@@ -91,6 +91,89 @@ pub struct Companion {
     pub tmp: PathBuf,
 }
 
+impl Companion {
+    /// The companion app whose native libraries are in `lib`, its Python
+    /// unpacked into `files` (once per `version` of the app), with `tmp`
+    /// for temporary files.
+    pub fn unpacked(lib: &Path, version: &str, files: &Path, tmp: &Path) -> Result<Self, String> {
+        let into = files.join("ytdlp-python");
+        let stamp = into.join(".version");
+        if std::fs::read_to_string(&stamp).ok().as_deref() != Some(version) {
+            let _ = std::fs::remove_dir_all(&into);
+            unpack(&lib.join("libpython.zip.so"), &into)?;
+            std::fs::write(&stamp, version).map_err(|e| e.to_string())?;
+        }
+        Ok(Self {
+            python: lib.join("libpython.so"),
+            home: into.join("usr"),
+            quickjs: lib.join("libqjs.so"),
+            tmp: tmp.to_owned(),
+        })
+    }
+}
+
+/// Unpacks zip file `zip` into `into`, its symlinks as symlinks. Nothing
+/// may land outside `into`, nor point out of it.
+fn unpack(zip: &Path, into: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(zip).map_err(|e| format!("{}: {e}", zip.display()))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(into).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let shown = entry.name().map(|n| n.into_owned()).unwrap_or_default();
+        let name = entry
+            .enclosed_name()
+            .ok_or_else(|| format!("{shown} would land outside"))?;
+        let path = into.join(&name);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if entry.is_symlink() {
+            let mut target = String::new();
+            entry
+                .read_to_string(&mut target)
+                .map_err(|e| e.to_string())?;
+            let inside = name.parent().unwrap_or(Path::new("")).join(&target);
+            if Path::new(&target).is_absolute() || !stays_inside(&inside) {
+                return Err(format!("{shown} points outside"));
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &path).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let mut out = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(mode & 0o755);
+            std::fs::set_permissions(&path, mode).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether relative path `path` stays in its folder, `..` and all.
+fn stays_inside(path: &Path) -> bool {
+    let mut depth = 0i32;
+    for part in path.components() {
+        match part {
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::ParentDir => depth -= 1,
+            std::path::Component::CurDir => {}
+            _ => return false,
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    true
+}
+
 type FindCompanion = Box<dyn Fn() -> Option<Companion> + Send + Sync>;
 static COMPANION: OnceLock<FindCompanion> = OnceLock::new();
 
@@ -456,6 +539,81 @@ mod tests {
         assert!(err.contains("checksum"), "{err}");
         assert!(add_on.program().is_none());
         assert!(!add_on.dir.join(STAMP).exists(), "not counted as checked");
+    }
+
+    /// A zip of `entries`: (name, contents, a symlink).
+    fn zipped(name: &str, entries: &[(&str, &str, bool)]) -> PathBuf {
+        use std::io::Write;
+        let path = scratch(name).with_extension("zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, contents, link) in entries {
+            if *link {
+                zip.add_symlink(*name, *contents, options).unwrap();
+            } else {
+                zip.start_file(*name, options.unix_permissions(0o755))
+                    .unwrap();
+                zip.write_all(contents.as_bytes()).unwrap();
+            }
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn the_companions_python_unpacks_with_its_symlinks_once_per_version() {
+        let lib = scratch("companion-lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let zip = zipped(
+            "python",
+            &[
+                ("usr/lib/libz.so.1", "z", false),
+                ("usr/lib/libz.so", "libz.so.1", true),
+                ("usr/bin/python3", "#!", false),
+            ],
+        );
+        std::fs::rename(&zip, lib.join("libpython.zip.so")).unwrap();
+        let files = scratch("companion-files");
+        let companion = Companion::unpacked(&lib, "7-1", &files, Path::new("/tmp")).unwrap();
+        assert_eq!(companion.python, lib.join("libpython.so"));
+        assert_eq!(companion.home, files.join("ytdlp-python/usr"));
+        let home = &companion.home;
+        assert_eq!(
+            std::fs::read_to_string(home.join("lib/libz.so")).unwrap(),
+            "z"
+        );
+        assert!(home.join("lib/libz.so").is_symlink());
+        std::fs::write(home.join("lib/libz.so.1"), "changed").unwrap();
+        Companion::unpacked(&lib, "7-1", &files, Path::new("/tmp")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("lib/libz.so.1")).unwrap(),
+            "changed",
+            "kept"
+        );
+        Companion::unpacked(&lib, "8-2", &files, Path::new("/tmp")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("lib/libz.so.1")).unwrap(),
+            "z",
+            "a new version"
+        );
+    }
+
+    #[test]
+    fn nothing_unpacks_outside_its_folder() {
+        for (name, entries) in [
+            ("escape", vec![("../evil", "x", false)]),
+            ("absolute-link", vec![("usr/lib/x", "/etc/passwd", true)]),
+            ("climbing-link", vec![("usr/x", "../../x", true)]),
+        ] {
+            let into = scratch(&format!("unpack-{name}"));
+            let err = unpack(&zipped(name, &entries), &into).unwrap_err();
+            assert!(err.contains("outside"), "{name}: {err}");
+            assert!(!into.join("../evil").exists());
+        }
+        let into = scratch("unpack-inside");
+        unpack(&zipped("inside", &[("usr/lib/x", "../bin/y", true)]), &into).unwrap();
+        assert!(into.join("usr/lib/x").is_symlink(), "a link within stays");
     }
 
     /// Fetches the real release and QuickJS: `cargo test -p sources -- --ignored`.

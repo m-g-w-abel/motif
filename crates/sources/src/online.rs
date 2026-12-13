@@ -733,7 +733,7 @@ fn artists_of(found: &Value, direct: Vec<OnlineArtist>) -> Vec<OnlineArtist> {
 }
 
 /// Whether `search` is a web link rather than words.
-pub(crate) fn is_link(search: &str) -> bool {
+pub fn is_link(search: &str) -> bool {
     (search.starts_with("https://") || search.starts_with("http://"))
         && !search.contains(char::is_whitespace)
 }

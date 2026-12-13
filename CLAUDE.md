@@ -63,6 +63,7 @@ directory (`MOTIF_DATA_DIR` overrides it, handy for tests).
 | `crates/weblink` | The internet jam page's iroh client (wasm only); `scripts/build-web.sh` builds the page into `apps/ui/dist-web` |
 | `apps/desktop` | Tauri 2 shell embedding engine + server (binary `motif`) |
 | `apps/headless` | Engine without a window on `127.0.0.1:7700` (binary `motif-headless`) |
+| `apps/ytdlp-addon` | Android companion app with Python + QuickJS for the yt-dlp add-on (#382); `./gradlew assembleDebug` there |
 | `apps/ui` | Svelte 5 + Vite SPA (no SvelteKit). `lib/layout/` parser, presets and store; `lib/themes.ts` (built-ins), `lib/themeFile.ts` + `lib/userThemes.svelte.ts` (user themes); `lib/sort.svelte.ts`; `lib/settings.svelte.ts` |
 
 ## Commands

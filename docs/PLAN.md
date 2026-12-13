@@ -408,6 +408,12 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
     the add-on as it stands.
   - A phone without it streams those songs, and looks up pasted links,
     through a linked desktop (a P2P request for a source's song).
+  - Measured (2026-12-13, desktop): yt-dlp 2026.12.12 finds a YouTube song
+    in about 13 s with QuickJS-NG 0.18 against 4 s with Node 24 (three
+    songs each), so a system Deno or Node is still used first. Most other
+    sites (Niconico, Mixcloud, SoundCloud) need no JS runtime; their HLS
+    streams have no known size and are fetched whole before playing (a
+    one-hour mix took about 20 s).
 
 ## UI rework decisions (2026-11-08)
 

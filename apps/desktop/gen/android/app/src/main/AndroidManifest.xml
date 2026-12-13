@@ -18,6 +18,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- The yt-dlp add-on app (#382), found to run its Python (YtDlpAddOn.kt). -->
+    <queries>
+        <package android:name="io.github.mgwabel.motif.ytdlp" />
+    </queries>
+
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
