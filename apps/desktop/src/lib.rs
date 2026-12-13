@@ -270,7 +270,7 @@ async fn start_engine(
         None => server::Pairing::in_memory(),
     };
     let sources = match &data_dir {
-        Some(dir) => sources::Sources::open(dir, sources::built_in()),
+        Some(dir) => sources::Sources::open(dir, sources::built_in(dir)),
         None => sources::Sources::default(),
     };
     let engine = Engine::spawn(server::LibraryResolver {

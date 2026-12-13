@@ -11,10 +11,19 @@ engine.workspace = true
 # For `Secrets`: sign-ins go to the OS keyring as integrations' do.
 integrations.workspace = true
 protocol.workspace = true
+# YouTube Music search and lookups (#374); its own streams need a PO token, so yt-dlp plays.
+rustypipe = { version = "=0.11.4", default-features = false, features = ["rustls-tls-webpki-roots"] }
+# The one rustypipe brings: asks SponsorBlock what to skip.
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-webpki-roots"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+# rquickjs (rustypipe's player JS) ships no prebuilt bindings for Android:
+# generated there with the NDK's libclang.
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { version = "=0.9.0", features = ["bindgen"] }
 
 [lints]
 workspace = true

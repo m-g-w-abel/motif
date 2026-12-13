@@ -475,6 +475,7 @@ mod tests {
             source: source.into(),
             enabled: Some(on),
             sign_in: None,
+            switch: None,
         }
     }
 

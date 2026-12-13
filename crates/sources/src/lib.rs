@@ -4,6 +4,8 @@
 //! engine knows none of this: the server's resolver asks [`Sources::stream`].
 
 mod tone;
+mod youtube;
+mod ytdlp;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,23 +17,28 @@ use std::{
 use engine::Opened;
 use integrations::settings::{Secrets, replace};
 use protocol::{
-    Ranking, SourceChange, SourceInfo, SourceKind, SourceStatus, SourcesState, TrackRef,
+    Ranking, SourceChange, SourceInfo, SourceKind, SourceStatus, SourceSwitch, SourcesState,
+    TrackRef,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 pub use tone::Tone;
+pub use youtube::YouTube;
 
 /// Which sources are off and who is signed in, kept in the data directory.
 /// The sign-ins' secrets go to the keyring.
 const FILE: &str = "sources.json";
 
-/// The sources this build has: none yet but the test tone, in dev builds.
-pub fn built_in() -> Vec<Arc<dyn Source>> {
-    match cfg!(debug_assertions) {
-        true => vec![Arc::new(Tone::new("tone", true))],
-        false => Vec::new(),
+/// The sources this build has, with `dir` the data directory: YouTube
+/// Music, and the test tone in dev builds.
+pub fn built_in(dir: &Path) -> Vec<Arc<dyn Source>> {
+    let mut sources: Vec<Arc<dyn Source>> =
+        vec![Arc::new(YouTube::new(dir.join("sources").join("youtube")))];
+    if cfg!(debug_assertions) {
+        sources.push(Arc::new(Tone::new("tone", true)));
     }
+    sources
 }
 
 /// A song, album or artist as a source knows it.
@@ -67,6 +74,15 @@ pub struct Artist {
     pub name: String,
     /// Empty where the source lists artists without their albums (search).
     pub albums: Vec<Album>,
+}
+
+/// A setting a source offers, on or off; `on` is its default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Switch {
+    /// Stable: its key in settings.
+    pub id: &'static str,
+    pub label: &'static str,
+    pub on: bool,
 }
 
 /// What signing in to a source keeps.
@@ -108,6 +124,15 @@ pub trait Source: Send + Sync + 'static {
         SourceStatus::Working
     }
 
+    /// The settings it offers.
+    fn switches(&self) -> &'static [Switch] {
+        &[]
+    }
+
+    /// Sets one of its [`Source::switches`]: told each one the user set
+    /// when the host starts, and each change.
+    fn set_switch(&self, _id: &str, _on: bool) {}
+
     fn search(&self, _query: &str, _secret: Option<&str>) -> Result<Vec<Item>, String> {
         Err(format!("{} can't search", self.name()))
     }
@@ -141,6 +166,8 @@ struct Saved {
     off: BTreeSet<String>,
     users: BTreeMap<String, String>,
     ranking: Ranking,
+    /// Switches set away from their default, by source.
+    switches: BTreeMap<String, BTreeMap<String, bool>>,
     #[serde(skip)]
     errors: BTreeMap<String, String>,
 }
@@ -178,6 +205,11 @@ impl Sources {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         saved.ranking = saved.ranking.normalized();
+        for source in &sources {
+            for (id, on) in saved.switches.get(source.id()).into_iter().flatten() {
+                source.set_switch(id, *on);
+            }
+        }
         let unencrypted = store
             .as_ref()
             .is_some_and(|(_, secrets)| !secrets.keyring_available());
@@ -244,6 +276,17 @@ impl Sources {
                 }
                 None => {}
             }
+            if let Some(switch) = &change.switch
+                && let Some(known) = source.switches().iter().find(|s| s.id == switch.id)
+            {
+                source.set_switch(known.id, switch.on);
+                let set = saved.switches.entry(id.to_owned()).or_default();
+                match switch.on == known.on {
+                    true => set.remove(known.id),
+                    false => set.insert(known.id.to_owned(), switch.on),
+                };
+                saved.switches.retain(|_, set| !set.is_empty());
+            }
             self.save(&saved);
         }
         self.publish();
@@ -302,7 +345,8 @@ impl Sources {
     }
 
     /// Runs `call` on source `id` with its sign-in, if it is on and signed
-    /// in: searching and looking up go through here.
+    /// in: searching and looking up go through here. Its status isn't
+    /// asked: one that can't play now (lacking an add-on) may still search.
     pub fn call<T>(
         &self,
         id: &str,
@@ -311,7 +355,7 @@ impl Sources {
         let source = self
             .find(id)
             .ok_or_else(|| format!("no source {id:?} here"))?;
-        self.ready(source.as_ref())?;
+        self.usable(source.as_ref())?;
         call(source.as_ref(), self.secret(id).as_deref())
     }
 
@@ -319,18 +363,9 @@ impl Sources {
         self.0.sources.iter().find(|s| s.id() == id).cloned()
     }
 
-    /// Why `source` can't be used now, if it can't.
+    /// Why `source` can't play now, if it can't.
     fn ready(&self, source: &dyn Source) -> Result<(), String> {
-        let saved = self.lock();
-        if saved.off.contains(source.id()) {
-            return Err(format!("{} is off in Settings → Sources", source.name()));
-        }
-        if source.needs_sign_in() && !saved.users.contains_key(source.id()) {
-            return Err(format!(
-                "sign in to {} in Settings → Sources",
-                source.name()
-            ));
-        }
+        self.usable(source)?;
         let name = source.name();
         match source.status() {
             SourceStatus::Working | SourceStatus::NeedsSignIn => Ok(()),
@@ -343,6 +378,21 @@ impl Sources {
             )),
             SourceStatus::Broken { reason } => Err(format!("{name} isn't working: {reason}")),
         }
+    }
+
+    /// Why `source` can't be used at all now: off, or not signed in.
+    fn usable(&self, source: &dyn Source) -> Result<(), String> {
+        let saved = self.lock();
+        if saved.off.contains(source.id()) {
+            return Err(format!("{} is off in Settings → Sources", source.name()));
+        }
+        if source.needs_sign_in() && !saved.users.contains_key(source.id()) {
+            return Err(format!(
+                "sign in to {} in Settings → Sources",
+                source.name()
+            ));
+        }
+        Ok(())
     }
 
     fn secret(&self, id: &str) -> Option<String> {
@@ -364,6 +414,14 @@ impl Sources {
                 .map(|source| {
                     let id = source.id();
                     let user = saved.users.get(id).cloned();
+                    let set = saved.switches.get(id);
+                    let switches = (source.switches().iter())
+                        .map(|s| SourceSwitch {
+                            id: s.id.into(),
+                            label: s.label.into(),
+                            on: set.and_then(|set| set.get(s.id)).copied().unwrap_or(s.on),
+                        })
+                        .collect();
                     SourceInfo {
                         id: id.into(),
                         name: source.name().into(),
@@ -377,6 +435,7 @@ impl Sources {
                         },
                         user,
                         error: saved.errors.get(id).cloned(),
+                        switches,
                     }
                 })
                 .collect();
@@ -435,6 +494,7 @@ mod tests {
             source: source.into(),
             enabled,
             sign_in: sign_in.map(Into::into),
+            switch: None,
         }
     }
 
@@ -528,6 +588,83 @@ mod tests {
         let sources = Sources::new(None, vec![Arc::new(Needs)]);
         let refused = sources.stream(&song("needs")).unwrap().unwrap_err();
         assert!(refused.contains("JavaScript runtime"), "{refused}");
+    }
+
+    /// A source with one switch, on by default, that notes what it was told.
+    #[derive(Default)]
+    struct Switched(Mutex<Vec<bool>>);
+    impl Source for Switched {
+        fn id(&self) -> &'static str {
+            "switched"
+        }
+        fn name(&self) -> &'static str {
+            "Switched"
+        }
+        fn status(&self) -> SourceStatus {
+            SourceStatus::NeedsAddOn {
+                add_on: "yt-dlp".into(),
+            }
+        }
+        fn switches(&self) -> &'static [Switch] {
+            &[Switch {
+                id: "skip",
+                label: "Skip",
+                on: true,
+            }]
+        }
+        fn set_switch(&self, id: &str, on: bool) {
+            assert_eq!(id, "skip");
+            self.0.lock().unwrap().push(on);
+        }
+        fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
+            Ok(vec![Item::Track(Track {
+                id: query.into(),
+                ..Default::default()
+            })])
+        }
+        fn open(&self, _: &str, _: Option<&str>) -> io::Result<Opened> {
+            panic!("not opened while it can't play");
+        }
+    }
+
+    #[test]
+    fn a_switch_set_is_kept_told_to_its_source_and_shown() {
+        let dir = std::env::temp_dir().join(format!("motif-sources-switch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join(FILE));
+        let open = |source: &Arc<Switched>| {
+            let store = Some((dir.join(FILE), Secrets::in_service(&dir, "motif-test")));
+            Sources::new(store, vec![source.clone() as Arc<dyn Source>])
+        };
+        let first = Arc::new(Switched::default());
+        let sources = open(&first);
+        assert!(info(&sources, "switched").switches[0].on, "its default");
+        assert!(first.0.lock().unwrap().is_empty(), "defaults aren't told");
+        let off = SourceChange {
+            switch: Some(protocol::SwitchChange {
+                id: "skip".into(),
+                on: false,
+            }),
+            ..change("switched", None, None)
+        };
+        for _ in 0..2 {
+            sources.change(off.clone()).unwrap();
+        }
+        assert_eq!(*first.0.lock().unwrap(), [false, false]);
+        assert!(!info(&sources, "switched").switches[0].on);
+
+        let again = Arc::new(Switched::default());
+        let sources = open(&again);
+        assert_eq!(*again.0.lock().unwrap(), [false], "told at start");
+        assert!(!info(&sources, "switched").switches[0].on);
+    }
+
+    #[test]
+    fn a_source_that_cant_play_yet_still_searches() {
+        let sources = Sources::new(None, vec![Arc::new(Switched::default())]);
+        let found = sources.call("switched", |s, secret| s.search("song", secret));
+        assert_eq!(found.unwrap().len(), 1);
+        assert!(sources.stream(&song("switched")).unwrap().is_err());
     }
 
     #[test]
