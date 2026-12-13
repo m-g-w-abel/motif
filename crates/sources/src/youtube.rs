@@ -42,6 +42,9 @@ pub struct YouTube {
     /// Songs being fetched, shared by every stream of each, and the parts
     /// of it to skip.
     songs: Mutex<HashMap<String, (Weak<Download>, Skip)>>,
+    /// One fetch starting per song at a time: a second open (a preload and
+    /// a play, a retry) waits for it and shares it.
+    starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Numbers each fetch's file.
     fetches: AtomicU64,
     skip_off_topic: AtomicBool,
@@ -64,6 +67,7 @@ impl YouTube {
             dir,
             client: OnceLock::new(),
             songs: Mutex::default(),
+            starting: Mutex::default(),
             fetches: AtomicU64::new(0),
             skip_off_topic: AtomicBool::new(true),
         }
@@ -116,6 +120,12 @@ impl YouTube {
 
     /// Song `id` being fetched, or fetched from now, and where to skip in it.
     fn song(&self, id: &str) -> io::Result<(Arc<Download>, Skip)> {
+        let gate = {
+            let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            starting.retain(|_, gate| Arc::strong_count(gate) > 1);
+            starting.entry(id.to_owned()).or_default().clone()
+        };
+        let _one = gate.lock().unwrap_or_else(|e| e.into_inner());
         {
             let songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((download, skip)) = songs.get(id)
@@ -432,9 +442,14 @@ impl Decoder for Skipping {
 
     fn decode(&mut self, out: &mut Vec<f32>) -> Result<bool, String> {
         let at = self.at();
-        if let Some(end) = self.skip.iter().find(|r| r.contains(&at)).map(|r| r.end) {
-            self.from = self.inner.seek(end)?;
-            self.frames = 0;
+        if let Some(i) = self.skip.iter().position(|r| r.contains(&at)) {
+            match self.inner.seek(self.skip[i].end) {
+                Ok(reached) => (self.from, self.frames) = (reached, 0),
+                // An outro marked to the end, or past it (decoders won't
+                // seek there): the song is over.
+                Err(_) if i + 1 == self.skip.len() => return Ok(false),
+                Err(err) => return Err(err),
+            }
         }
         let before = out.len();
         let more = self.inner.decode(out)?;
@@ -644,6 +659,17 @@ mod tests {
             (2.9..3.1).contains(&seconds),
             "3 s of the 4 heard: {seconds}"
         );
+
+        // An outro to the end, as SponsorBlock marks it (or past it): the song ends.
+        for end in [4, 10] {
+            let inner = engine::audio::decoder::open(&stream, &plugins).unwrap();
+            let skip = vec![Duration::from_secs(3)..Duration::from_secs(end)];
+            let mut song = Skipping::new(inner, skip);
+            out.clear();
+            while song.decode(&mut out).unwrap() {}
+            let seconds = out.len() as f64 / (rate * channels) as f64;
+            assert!((2.9..3.1).contains(&seconds), "the first 3 s: {seconds}");
+        }
 
         let mut song = Skipping::new(
             engine::audio::decoder::open(&stream, &plugins).unwrap(),

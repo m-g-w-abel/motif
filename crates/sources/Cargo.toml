@@ -21,7 +21,10 @@ tokio.workspace = true
 tracing.workspace = true
 
 # rquickjs (rustypipe's player JS) ships no prebuilt bindings for Android:
-# generated there with the NDK's libclang.
+# generated there with the NDK's libclang, so Android builds need
+# (T = $NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64):
+#   LIBCLANG_PATH=$T/lib
+#   BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android26 -I$T/lib/clang/21/include --sysroot=$T/sysroot"
 [target.'cfg(target_os = "android")'.dependencies]
 rquickjs = { version = "=0.9.0", features = ["bindgen"] }
 

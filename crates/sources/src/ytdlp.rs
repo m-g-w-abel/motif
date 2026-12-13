@@ -93,7 +93,7 @@ impl YtDlp {
             .args(["--js-runtimes", &self.js])
             // Opus first (YouTube's best audio), then AAC.
             .args(["-f", "251/bestaudio[acodec=opus]/140/bestaudio"])
-            .args(["--print", "before_dl:%(filesize,filesize_approx|NA)s"])
+            .args(["--print", "before_dl:%(filesize|NA)s"])
             .arg("--no-simulate")
             .arg("-o")
             .arg(to)
@@ -137,7 +137,7 @@ impl YtDlp {
                 fetch.len = len;
                 Ok(fetch)
             }
-            // shortcut: a stream of unknown size fails; YouTube's audio streams all say theirs.
+            // shortcut: a stream without an exact size fails (an approximate one would cut it short); YouTube's audio streams all have one.
             Ok(None) => {
                 // It said nothing: it failed, and is ending.
                 let waited = Instant::now();
