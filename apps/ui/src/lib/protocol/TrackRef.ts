@@ -15,4 +15,9 @@ source: string, id: string,
 /**
  * Identifies the recording across devices and sources.
  */
-keys: TrackKeys, title: string | null, artist: string | null, album: string | null, duration_ms: number | null, };
+keys: TrackKeys, title: string | null, artist: string | null, album: string | null, duration_ms: number | null, 
+/**
+ * Its picture's art key (for `/art/<key>`) where it isn't in a library
+ * to look up, such as a song played from search online.
+ */
+art?: string, };

@@ -6059,9 +6059,13 @@ dependencies = [
 name = "sources"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "engine",
  "integrations",
+ "library",
  "protocol",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",

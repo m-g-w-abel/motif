@@ -17,6 +17,7 @@
   import Artwork from '../player/Artwork.svelte';
   import AlbumGrid from '../widgets/AlbumGrid.svelte';
   import SongList from '../widgets/SongList.svelte';
+  import OnlineResults from './OnlineResults.svelte';
 
   // The Search view: a field, filter chips, a toolbar acting on the results, and the results.
   const { engine, library, views, downloads } = getApp();
@@ -147,6 +148,18 @@
     if (items.length) contextMenu.show(items, box.right - 200, box.bottom + 4, button);
   }
   const songsHere = $derived(filter === 'All' || filter === 'Songs');
+
+  // Search online (#375): the host searches MusicBrainz and its sources. Off in Settings, it asks nothing.
+  let online = $state(false);
+  const onlineAllowed = $derived(engine.can('playback') && !engine.guest && engine.integrations?.online_search !== false);
+  const showOnline = $derived(online && onlineAllowed);
+  $effect(() => {
+    const text = showOnline && searched ? searched : null;
+    // Waits longer than the library: each search asks the sites again.
+    const wait = setTimeout(() => engine.searchOnline(text), text ? 500 : 0);
+    return () => clearTimeout(wait);
+  });
+  $effect(() => () => untrack(() => engine.searchOnline(null)));
 </script>
 
 {#snippet albumRow(album: LibraryAlbum)}
@@ -217,7 +230,7 @@
       <input
         bind:this={field}
         type="search"
-        placeholder="Search your library"
+        placeholder={showOnline ? 'Search online' : 'Search your library'}
         aria-label="Search the library"
         autocomplete="off"
         value={query}
@@ -236,7 +249,7 @@
         >
       {/if}
     </label>
-    <div class="chips" role="radiogroup" aria-label="Show">
+    {#if !showOnline}<div class="chips" role="radiogroup" aria-label="Show">
       <!-- A jam guest doesn't get the host's folders. -->
       {#each FILTERS.filter((f) => !(engine.guest && f === 'Folders')) as name (name)}
         <button
@@ -249,9 +262,14 @@
           }}>{name}</button
         >
       {/each}
-    </div>
+    </div>{/if}
     <div class="actions">
-      {#if engine.can('playback')}
+      {#if onlineAllowed}
+        <button class="tool text online" class:active={showOnline} aria-pressed={showOnline} onclick={() => (online = !online)}>
+          <Icon name="cloud" size={18} />Search online
+        </button>
+      {/if}
+      {#if engine.can('playback') && !showOnline}
         <button class="tool" aria-label="Shuffle" title="Shuffle" disabled={!searched} onclick={() => playAll(true)}>
           <Icon name="shuffle" size={18} />
         </button>
@@ -259,20 +277,24 @@
           <Icon name="play" size={18} />
         </button>
       {/if}
-      {#if songsHere}
+      {#if songsHere && !showOnline}
         <button class="tool text" class:active={views.selecting} aria-pressed={views.selecting} disabled={!searched} onclick={() => (views.selecting = !views.selecting)}>Select</button>
       {/if}
       <span class="grow"></span>
-      <button class="tool" aria-label="Search options" title="More" aria-haspopup="menu" disabled={!searched} onclick={openMore}>
-        <Icon name="more" size={18} />
-      </button>
+      {#if !showOnline}
+        <button class="tool" aria-label="Search options" title="More" aria-haspopup="menu" disabled={!searched} onclick={openMore}>
+          <Icon name="more" size={18} />
+        </button>
+      {/if}
     </div>
   </div>
 
   <!-- A new search or filter rises into place; what it finds arriving doesn't. -->
   <div class="results" use:swap={`${searched}|${filter}`}>
     {#if !searched}
-      <p class="empty">Search songs, albums, artists, folders and playlists.</p>
+      <p class="empty">{showOnline ? 'Search for songs, albums and artists that aren’t in your library.' : 'Search songs, albums, artists, folders and playlists.'}</p>
+    {:else if showOnline}
+      <OnlineResults />
     {:else if songsHere}
       {#key filter}
         <SongList
@@ -433,6 +455,12 @@
     width: auto;
     padding: 0 var(--space-3);
     font-weight: 600;
+  }
+
+  .tool.online {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
   }
 
   .tool:hover:not(:disabled),

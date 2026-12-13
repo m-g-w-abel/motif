@@ -1279,6 +1279,7 @@ fn library_track(r: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
             artist: r.get(3)?,
             album: r.get(4)?,
             duration_ms: r.get::<_, Option<i64>>(10)?.map(|d| d as u64),
+            art: None,
         },
         album_artist: r.get(5)?,
         track_no: r.get(6)?,

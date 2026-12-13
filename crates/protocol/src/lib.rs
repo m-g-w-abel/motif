@@ -91,6 +91,15 @@ pub enum ClientMessage {
         #[ts(type = "number")]
         from_ms: u64,
     },
+    /// Searches online for `search_online` (#375), replacing this
+    /// connection's search, or with `None` stops it. What it finds comes as
+    /// [`Event::Online`], again as more comes in. Refused while
+    /// [`IntegrationSettings::online_search`] is off; turning it off stops
+    /// every search.
+    SearchOnline {
+        id: u32,
+        search_online: Option<String>,
+    },
 }
 
 /// A message sent from the engine to a client.
@@ -356,6 +365,99 @@ pub enum Event {
     Listen {
         now: Option<ListenNow>,
     },
+    /// What this connection's online search ([`ClientMessage::SearchOnline`])
+    /// found so far, sent whole whenever it finds more.
+    Online {
+        results: OnlineResults,
+    },
+}
+
+/// An online search's results (#375): the sources' own results come first,
+/// then MusicBrainz's, each song grouped with what would play it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OnlineResults {
+    /// What was searched for.
+    pub search: String,
+    /// What the sources play: their own results, then MusicBrainz's
+    /// recordings as each is found on one (named and pictured as
+    /// MusicBrainz has it). A song keeps its place once sent: a source's
+    /// song found to be a recording becomes it there; new ones go below.
+    pub songs: Vec<OnlineSong>,
+    pub albums: Vec<OnlineAlbum>,
+    pub artists: Vec<OnlineArtist>,
+    pub musicbrainz: MusicBrainzStatus,
+    /// A source that failed to search, and why.
+    pub failed: Vec<String>,
+    /// Nothing more will come.
+    pub done: bool,
+}
+
+/// Where MusicBrainz is in an online search.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum MusicBrainzStatus {
+    #[default]
+    Searching,
+    /// It turns requests away (it allows one a second, and fewer when
+    /// busy); asked again in `retry_s` seconds. Not "nothing found".
+    Busy {
+        retry_s: u32,
+    },
+    Done,
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OnlineSong {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
+    /// The MusicBrainz recording, if it is one.
+    pub musicbrainz: Option<String>,
+    pub isrc: Option<String>,
+    /// What would play it, best first; never empty.
+    pub plays: Vec<OnlineAt>,
+    /// Its picture, an art key the engine's art route fetches and serves:
+    /// a playing source's own, else the release's front cover.
+    pub art: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OnlineAlbum {
+    pub title: String,
+    pub artist: String,
+    /// The MusicBrainz release group, if it is one.
+    pub musicbrainz: Option<String>,
+    /// The sources that have it.
+    pub on: Vec<OnlineAt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OnlineArtist {
+    pub name: String,
+    /// Tells apart artists of one name ("Japanese composer").
+    pub about: Option<String>,
+    pub musicbrainz: Option<String>,
+    pub on: Vec<OnlineAt>,
+}
+
+/// A song, album or artist on a source: [`SourceInfo::id`] and
+/// [`SourceInfo::name`], and its id there.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OnlineAt {
+    pub source: String,
+    pub name: String,
+    pub id: String,
 }
 
 /// The host's playback as heard there: `position_us` into the entry at
@@ -404,6 +506,8 @@ pub struct IntegrationSettings {
     pub secrets_unencrypted: bool,
     /// Show what plays as Discord Rich Presence (desktop hosts).
     pub discord: bool,
+    /// Search MusicBrainz and the streaming sources from search (#375).
+    pub online_search: bool,
 }
 
 impl Default for IntegrationSettings {
@@ -415,6 +519,7 @@ impl Default for IntegrationSettings {
             librefm: ScrobbleAccount::default(),
             secrets_unencrypted: false,
             discord: false,
+            online_search: true,
         }
     }
 }
@@ -442,6 +547,9 @@ pub struct IntegrationChanges {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub discord: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub online_search: Option<bool>,
 }
 
 /// The host's streaming sources (#373), always sent out whole.
@@ -824,6 +932,11 @@ pub struct TrackRef {
     pub album: Option<String>,
     #[ts(type = "number | null")]
     pub duration_ms: Option<u64>,
+    /// Its picture's art key (for `/art/<key>`) where it isn't in a library
+    /// to look up, such as a song played from search online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub art: Option<String>,
 }
 
 /// Identity keys for matching a [`TrackRef`] to a copy on another device.
@@ -2318,6 +2431,43 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(message, ClientMessage::SetRanking { id: 5, .. }));
+    }
+
+    #[test]
+    fn a_track_carries_its_art_only_when_it_has_one() {
+        let old = r#"{"source":"tone","id":"440","title":"Tone","artist":null,"album":null,"duration_ms":null}"#;
+        let track: TrackRef = serde_json::from_str(old).unwrap();
+        assert_eq!(track.art, None);
+        assert!(!serde_json::to_string(&track).unwrap().contains("\"art\""));
+        let art = TrackRef {
+            art: Some("0123456789abcdef0123456789abcdef".into()),
+            ..track
+        };
+        let back: TrackRef = serde_json::from_str(&serde_json::to_string(&art).unwrap()).unwrap();
+        assert_eq!(back, art);
+    }
+
+    #[test]
+    fn search_online_is_told_apart_and_on_by_default() {
+        let message: ClientMessage =
+            serde_json::from_str(r#"{"id":6,"search_online":"zun"}"#).unwrap();
+        assert_eq!(
+            message,
+            ClientMessage::SearchOnline {
+                id: 6,
+                search_online: Some("zun".into())
+            }
+        );
+        let stop: ClientMessage = serde_json::from_str(r#"{"id":7,"search_online":null}"#).unwrap();
+        assert!(matches!(
+            stop,
+            ClientMessage::SearchOnline {
+                search_online: None,
+                ..
+            }
+        ));
+        let settings: IntegrationSettings = serde_json::from_str("{}").unwrap();
+        assert!(settings.online_search);
     }
 
     #[test]
