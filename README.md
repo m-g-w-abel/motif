@@ -138,6 +138,13 @@ control isn't an add-on: it's the normal code path.
   device searches again. A streamed song's loudness is measured from what
   the engine decodes the first time it plays through, without fetching it
   twice.
+- Search online finds songs, albums and artists that aren't in the library:
+  the sources answer first, then MusicBrainz's recordings fill in, each
+  matched on every source by ISRC where it can, else artist and title within
+  3 s (5 s for video sites), with MusicBrainz's artist aliases and an
+  album-first fallback for game music. One MusicBrainz client paces every
+  search to its one request a second, caches answers and waits out its 503s
+  instead of taking them for "not found"; a setting stops every request.
 - A **Downloaded** group per device: playlists (following their edits),
   albums, artists (later albums too) and single songs from linked engines
   are downloaded to Music/Motif at the download quality (Opus 256 by

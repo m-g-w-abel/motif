@@ -32,4 +32,8 @@ secrets_unencrypted: boolean,
 /**
  * Show what plays as Discord Rich Presence (desktop hosts).
  */
-discord: boolean, };
+discord: boolean, 
+/**
+ * Search MusicBrainz and the streaming sources from search (#375).
+ */
+online_search: boolean, };

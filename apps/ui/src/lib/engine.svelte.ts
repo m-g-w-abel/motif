@@ -6,6 +6,7 @@ import type { IntegrationChanges } from './protocol/IntegrationChanges';
 import type { IntegrationSettings } from './protocol/IntegrationSettings';
 import type { SourceChange } from './protocol/SourceChange';
 import type { SourcesState } from './protocol/SourcesState';
+import type { OnlineResults } from './protocol/OnlineResults';
 import type { Ranking } from './protocol/Ranking';
 import type { LibraryQuery } from './protocol/LibraryQuery';
 import type { LibraryStatus } from './protocol/LibraryStatus';
@@ -377,6 +378,9 @@ export class EngineClient {
   integrations = $state<IntegrationSettings | null>(null);
   /** The host's streaming sources (Settings → Sources). */
   sources = $state.raw<SourcesState | null>(null);
+  /** What this connection's online search found so far; `null` while none runs. */
+  online = $state.raw<OnlineResults | null>(null);
+  #onlineSearch: string | null = null;
   /** What this connection may do; `null` until the engine says, when everything shows. */
   scopes = $state.raw<Scope[] | null>(null);
   /** Paired devices and pairing in progress; only Full clients get it. */
@@ -507,6 +511,14 @@ export class EngineClient {
   /** Turns a host's source on or off, or signs it in or out; shows failures in the UI. */
   setSource(change: SourceChange): void {
     this.#setting((id) => ({ id, set_source: change }));
+  }
+
+  /** Searches online for `text`, replacing the last search, or with `null` stops it. */
+  searchOnline(text: string | null): void {
+    if (text === this.#onlineSearch) return;
+    this.#onlineSearch = text;
+    this.online = null;
+    this.#setting((id) => ({ id, search_online: text }));
   }
 
   /** Sets the order songs play from and the mobile-data cap, sent whole; shows failures in the UI. */
@@ -800,6 +812,8 @@ export class EngineClient {
       clearTimeout(this.#quiet);
       this.#quiet = undefined;
       stopFollowing();
+      // shortcut: the engine forgets the online search with the connection; searching again starts it anew.
+      this.#onlineSearch = null;
       if (opened && this.guest && !canTunnel()) browserListen.detach();
       this.via = null;
       this.status = 'closed';
@@ -942,6 +956,9 @@ export class EngineClient {
           this.integrations = message.event.settings;
         } else if (message.event.type === 'sources') {
           this.sources = message.event.state;
+        } else if (message.event.type === 'online') {
+          // A stopped or replaced search's last results may still be on the way.
+          if (message.event.results.search === this.#onlineSearch) this.online = message.event.results;
         } else if (message.event.type === 'access') {
           this.scopes = message.event.scopes;
           if (this.scopes.includes('sync')) void this.#link();

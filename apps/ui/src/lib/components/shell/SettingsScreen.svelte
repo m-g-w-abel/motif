@@ -1067,6 +1067,18 @@
           <p class="status">Integration settings aren't available yet.</p>
         {/if}
       {:else if group === 'sources'}
+        {#if engine.integrations}
+          {@const on = engine.integrations.online_search}
+          <div class="row">
+            <span class="label">Search online</span>
+            <div class="segmented" role="radiogroup" aria-label="Search online">
+              {#each [[true, 'On'], [false, 'Off']] as const as [value, text] (text)}
+                <button role="radio" aria-checked={on === value} class:active={on === value} onclick={() => engine.setIntegrations({ online_search: value })}>{text}</button>
+              {/each}
+            </div>
+            <p class="status">The Search online button in search asks MusicBrainz and these sources for songs, albums and artists not in your library. Off, nothing is asked. Applies to every window and device using this engine.</p>
+          </div>
+        {/if}
         {#if engine.sources}
           {@const state = engine.sources}
           {#each state.sources as source (source.id)}
