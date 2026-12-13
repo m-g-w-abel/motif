@@ -24,7 +24,7 @@ enum Way {
     File(PathBuf),
     /// Copies on linked engines (key, track id), tried in turn.
     Linked(Vec<(String, i64)>),
-    Stream(TrackRef),
+    Stream(Box<TrackRef>),
 }
 
 /// A way to play a song, with what ranks it.
@@ -151,11 +151,11 @@ impl LibraryResolver {
                 found.quality,
                 found.score,
                 found.pinned,
-                Way::Stream(song),
+                Way::Stream(Box::new(song)),
             );
         }
         if !own_listed && let Some(kind) = self.sources.kind(&track.source) {
-            add(kind, None, 1.0, false, Way::Stream(track.clone()));
+            add(kind, None, 1.0, false, Way::Stream(Box::new(track.clone())));
         }
         (found, unreachable)
     }
@@ -334,11 +334,11 @@ mod tests {
             quality: quality.map(|kbps| StreamQuality::Lossy { kbps }),
             score,
             pinned: false,
-            way: Way::Stream(TrackRef {
+            way: Way::Stream(Box::new(TrackRef {
                 source: format!("{kind:?}"),
                 id: format!("{score}"),
                 ..Default::default()
-            }),
+            })),
         }
     }
 

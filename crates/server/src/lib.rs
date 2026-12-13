@@ -442,7 +442,11 @@ async fn art(
         let key = match stand_in {
             Some(local) => local,
             None => {
-                if let Err(err) = state.remote.cover(&state.pairing, &library, &key).await {
+                if state.integrations.borrow().online_search
+                    && state.sources.online_art(&key).is_some()
+                {
+                    online_art(&state.sources, &library, &key).await;
+                } else if let Err(err) = state.remote.cover(&state.pairing, &library, &key).await {
                     tracing::debug!(key, %err, "can't fetch cover");
                 }
                 key
@@ -645,6 +649,8 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
         },
         ClientMessage::Subscribe { .. } | ClientMessage::Clock { .. } => None,
         ClientMessage::Listen { .. } | ClientMessage::ListenAudio { .. } => None,
+        // The host searches the web for it, as it would play the results.
+        ClientMessage::SearchOnline { .. } => Some(Scope::Playback),
         ClientMessage::SetIntegrations { .. }
         | ClientMessage::SetSource { .. }
         | ClientMessage::SetRanking { .. } => Some(Scope::Settings),
@@ -697,6 +703,7 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
         ClientMessage::SetIntegrations { .. }
         | ClientMessage::SetSource { .. }
         | ClientMessage::SetRanking { .. }
+        | ClientMessage::SearchOnline { .. }
         | ClientMessage::Pairing { .. } => false,
     }
 }
@@ -876,6 +883,8 @@ async fn session(
     let mut listening: Option<tokio::task::JoinHandle<()>> = None;
     // Sends a browser guest listening along the song's audio.
     let mut audio: Option<tokio::task::JoinHandle<()>> = None;
+    // Forwards this connection's online search; dropping it stops the search.
+    let mut online: Option<tokio::task::JoinHandle<()>> = None;
     loop {
         let msg = tokio::select! {
             msg = stream.next() => msg,
@@ -913,7 +922,8 @@ async fn session(
                 | ClientMessage::Jam { id, .. }
                 | ClientMessage::Clock { id, .. }
                 | ClientMessage::Listen { id, .. }
-                | ClientMessage::ListenAudio { id, .. } => ServerMessage::Response { id, error },
+                | ClientMessage::ListenAudio { id, .. }
+                | ClientMessage::SearchOnline { id, .. } => ServerMessage::Response { id, error },
             };
             if out_tx.send(reply).await.is_err() {
                 break;
@@ -967,6 +977,9 @@ async fn session(
                     }
                     if let Some(on) = changes.discord {
                         settings.discord = on;
+                    }
+                    if let Some(on) = changes.online_search {
+                        settings.online_search = on;
                     }
                     for (new, old) in [
                         (changes.listenbrainz, &mut settings.listenbrainz),
@@ -1081,6 +1094,22 @@ async fn session(
                 };
                 ServerMessage::Response { id, error }
             }
+            Ok(ClientMessage::SearchOnline { id, search_online }) => {
+                if let Some(task) = online.take() {
+                    task.abort();
+                }
+                let error = match search_online {
+                    Some(_) if !state.integrations.borrow().online_search => {
+                        Some("Search online is off in Settings".to_owned())
+                    }
+                    Some(search) => {
+                        online = Some(spawn_online_search(&state, search, out_tx.clone()));
+                        None
+                    }
+                    None => None,
+                };
+                ServerMessage::Response { id, error }
+            }
             Err(err) => {
                 tracing::debug!(%err, "malformed client message");
                 ServerMessage::Response {
@@ -1099,6 +1128,9 @@ async fn session(
         state.pairing.jam_unlisten(connection);
     }
     if let Some(task) = audio {
+        task.abort();
+    }
+    if let Some(task) = online {
         task.abort();
     }
     match who {
@@ -1128,6 +1160,54 @@ async fn session(
             reason: "".into(),
         };
         let _ = sink.send(Message::Close(Some(frame))).await;
+    }
+}
+
+/// Searches online for `search` on a thread of its own, sending what it
+/// finds as it comes. The search stops at its next request once the task is
+/// aborted (the client searched again or left) or online search is turned off.
+fn spawn_online_search(
+    state: &AppState,
+    search: String,
+    out: mpsc::Sender<ServerMessage>,
+) -> tokio::task::JoinHandle<()> {
+    let (found, mut results) = watch::channel(protocol::OnlineResults::default());
+    results.mark_unchanged();
+    let (sources, settings) = (state.sources.clone(), state.integrations.subscribe());
+    tokio::task::spawn_blocking(move || {
+        let wanted = || !found.is_closed() && settings.borrow().online_search;
+        sources.search_online(&search, &wanted, &mut |r| {
+            found.send_replace(r.clone());
+        });
+    });
+    tokio::spawn(async move {
+        while results.changed().await.is_ok() {
+            let results = results.borrow_and_update().clone();
+            let event = Event::Online { results };
+            if out.send(ServerMessage::Event { event }).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// Fetches a picture search online showed and stores it like a linked
+/// engine's cover, so the art route sizes and serves it from then on.
+async fn online_art(sources: &sources::Sources, library: &Library, key: &str) {
+    let (sources, library, key) = (sources.clone(), library.clone(), key.to_owned());
+    let saved = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let Some(fetched) = sources.fetch_online_art(&key) else {
+            return Ok(());
+        };
+        library
+            .save_remote_art(&key, &fetched?)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .flatten();
+    if let Err(err) = saved {
+        tracing::debug!(%err, "can't fetch a picture found online");
     }
 }
 
@@ -1367,6 +1447,58 @@ mod tests {
         let got = settings(&mut b).await;
         assert!(got.discord);
         assert!(got.lastfm.enabled && !got.lrclib, "the rest is kept");
+    }
+
+    #[tokio::test]
+    async fn online_search_sends_what_it_finds_and_obeys_the_setting() {
+        let (integrations, _) = watch::channel(IntegrationSettings::default());
+        let config = Config {
+            addr: "127.0.0.1:0".parse().unwrap(),
+            ui: None,
+            library: None,
+            integrations: integrations.clone(),
+            sources: sources::Sources::offline(vec![Arc::new(sources::Tone::new("tone", false))]),
+            pairing: Pairing::in_memory(),
+        };
+        let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
+            .await
+            .unwrap();
+        tokio::spawn(serve);
+        let (mut ws, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+        let send = |json: &str| WsMessage::Text(json.to_owned().into());
+        ws.send(send(r#"{"id":1,"search_online":"tone 440"}"#))
+            .await
+            .unwrap();
+        let results = loop {
+            if let ServerMessage::Event {
+                event: Event::Online { results },
+            } = next_message(&mut ws).await
+                && results.done
+            {
+                break results;
+            }
+        };
+        assert_eq!(results.search, "tone 440");
+        assert_eq!(results.songs.len(), 1);
+        assert_eq!(results.songs[0].plays[0].id, "440");
+        assert!(
+            matches!(
+                results.musicbrainz,
+                protocol::MusicBrainzStatus::Failed { .. }
+            ),
+            "offline here"
+        );
+
+        integrations.send_modify(|s| s.online_search = false);
+        ws.send(send(r#"{"id":2,"search_online":"tone"}"#))
+            .await
+            .unwrap();
+        loop {
+            if let ServerMessage::Response { id: 2, error } = next_message(&mut ws).await {
+                assert!(error.unwrap().contains("off"));
+                break;
+            }
+        }
     }
 
     /// Serves to clients that all appear to come from another machine, with

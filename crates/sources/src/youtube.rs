@@ -60,7 +60,6 @@ type Skip = Vec<Range<Duration>>;
 struct Client {
     runtime: tokio::runtime::Runtime,
     pipe: RustyPipe,
-    http: reqwest::Client,
 }
 
 impl YouTube {
@@ -92,16 +91,7 @@ impl YouTube {
                 .no_botguard()
                 .build()
                 .map_err(|e| e.to_string())?;
-            let http = reqwest::Client::builder()
-                .user_agent(concat!("Motif/", env!("CARGO_PKG_VERSION")))
-                .timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|e| e.to_string())?;
-            Ok(Client {
-                runtime,
-                pipe,
-                http,
-            })
+            Ok(Client { runtime, pipe })
         });
         client.as_ref().map_err(Clone::clone)
     }
@@ -177,20 +167,29 @@ impl YouTube {
     fn off_topic(&self, id: &str) -> std::sync::mpsc::Receiver<Skip> {
         let (tell, told) = std::sync::mpsc::channel();
         let id = id.to_owned();
-        let asked = self.run(move |client| {
-            let http = client.http.clone();
-            Box::pin(async move {
-                let url = "https://sponsor.ajay.app/api/skipSegments";
-                let query = [("videoID", id.as_str()), ("category", "music_offtopic")];
-                let answer = http.get(url).query(&query).send().await;
+        let asked = std::thread::Builder::new()
+            .name("sponsorblock".into())
+            .spawn(move || {
+                let url = reqwest::Url::parse_with_params(
+                    "https://sponsor.ajay.app/api/skipSegments",
+                    [("videoID", id.as_str()), ("category", "music_offtopic")],
+                );
+                let answer = crate::online::client().and_then(|http| {
+                    http.get(url.map_err(|e| e.to_string())?)
+                        .send()
+                        .map_err(|e| e.to_string())
+                });
                 // 404: none.
                 let body = match answer {
-                    Ok(answer) if answer.status().is_success() => answer.text().await.ok(),
-                    _ => None,
+                    Ok(answer) if answer.status().is_success() => answer.text().ok(),
+                    Ok(_) => None,
+                    Err(err) => {
+                        tracing::debug!(%err, "can't ask SponsorBlock");
+                        None
+                    }
                 };
                 let _ = tell.send(body.map(|b| segments(&b)).unwrap_or_default());
-            })
-        });
+            });
         if let Err(err) = asked {
             tracing::debug!(%err, "can't ask SponsorBlock");
         }
@@ -376,8 +375,24 @@ fn track(t: TrackItem) -> Track {
         artist: artists(&t.artists),
         album: t.album.map(|a| a.name),
         duration_ms: t.duration.map(|s| u64::from(s) * 1000),
+        art: t
+            .cover
+            .iter()
+            .max_by_key(|c| c.width * c.height)
+            .map(|c| big_cover(&c.url)),
         id: t.id,
         title: t.name,
+    }
+}
+
+/// YouTube Music's covers are tiny (120 px at most); Google's image host
+/// makes any size the URL's tail asks for.
+fn big_cover(url: &str) -> String {
+    match url.rsplit_once("=w") {
+        Some((head, _)) if url.contains(".googleusercontent.com/") => {
+            format!("{head}=w1200-h1200-l90-rj")
+        }
+        _ => url.to_owned(),
     }
 }
 
@@ -528,7 +543,11 @@ mod tests {
     fn rustypipes_items_map_to_songs_videos_and_no_episodes() {
         let item = |kind: &str| -> TrackItem {
             serde_json::from_value(serde_json::json!({
-                "id": "x", "name": "Song", "duration": 200, "cover": [],
+                "id": "x", "name": "Song", "duration": 200,
+                "cover": [
+                    {"url": "https://lh3.googleusercontent.com/a=w120-h120-l90-rj", "width": 120, "height": 120},
+                    {"url": "https://lh3.googleusercontent.com/a=w60-h60-l90-rj", "width": 60, "height": 60}
+                ],
                 "artists": [{"id": null, "name": "A"}, {"id": null, "name": "B"}],
                 "artist_id": null, "album": {"id": "al", "name": "Album"},
                 "view_count": null, "track_type": kind, "track_nr": null, "by_va": false
@@ -542,8 +561,28 @@ mod tests {
             (t.artist.as_str(), t.album.as_deref(), t.duration_ms),
             ("A, B", Some("Album"), Some(200_000))
         );
+        assert_eq!(
+            t.art.as_deref(),
+            Some("https://lh3.googleusercontent.com/a=w1200-h1200-l90-rj"),
+            "the largest, asked for big"
+        );
         assert!(matches!(found_track(item("video")), Some(Found::Video(_))));
         assert_eq!(found_track(item("episode")), None);
+    }
+
+    #[test]
+    fn googles_covers_are_asked_for_at_1200_pixels_others_left_alone() {
+        assert_eq!(
+            big_cover("https://lh3.googleusercontent.com/x=w-y=w120-h120-l90-rj"),
+            "https://lh3.googleusercontent.com/x=w-y=w1200-h1200-l90-rj"
+        );
+        assert_eq!(
+            big_cover("https://yt3.googleusercontent.com/x=s120"),
+            "https://yt3.googleusercontent.com/x=s120",
+            "no size to change"
+        );
+        let ytimg = "https://i.ytimg.com/vi/x/hqdefault.jpg?sqp=a=w120";
+        assert_eq!(big_cover(ytimg), ytimg);
     }
 
     #[test]

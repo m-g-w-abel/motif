@@ -3,7 +3,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use engine::{ByteSource, Opened};
 use protocol::SourceKind;
 
-use crate::{SignedIn, Source};
+use crate::{Item, SignedIn, Source, Track};
 
 const RATE: u32 = 44_100;
 const SECONDS: u32 = 2;
@@ -70,6 +70,28 @@ impl Source for Tone {
         }
     }
 
+    /// Its songs (220, 440 and 880 Hz) whose title or artist has every word
+    /// of `query`.
+    fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
+        let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        Ok([220, 440, 880]
+            .into_iter()
+            .map(|hertz| Track {
+                id: hertz.to_string(),
+                title: format!("Tone {hertz} Hz"),
+                artist: "Motif test tones".into(),
+                album: Some("Test tones".into()),
+                duration_ms: Some(u64::from(SECONDS) * 1000),
+                art: None,
+            })
+            .filter(|t| {
+                let text = format!("{} {}", t.title, t.artist).to_lowercase();
+                words.iter().all(|w| text.contains(w))
+            })
+            .map(Item::Track)
+            .collect())
+    }
+
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
         if self.fails {
             return Err(io::Error::other("the site refused the stream"));
@@ -131,5 +153,22 @@ impl Seek for Wav {
 impl ByteSource for Wav {
     fn byte_len(&self) -> u64 {
         self.0.get_ref().len() as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_songs_are_found_by_every_word() {
+        let tone = Tone::new("t", false);
+        let found = |q| tone.search(q, None).unwrap();
+        assert_eq!(found("tone").len(), 3);
+        let Item::Track(only) = &found("TONE 440")[0] else {
+            panic!("songs");
+        };
+        assert!(tone.open(&only.id, None).is_ok(), "and play");
+        assert!(found("tone 441").is_empty());
     }
 }

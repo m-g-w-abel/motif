@@ -3,6 +3,7 @@
 //! sign-ins and turns a source's song into something the engine plays. The
 //! engine knows none of this: the server's resolver asks [`Sources::stream`].
 
+mod online;
 mod tone;
 mod youtube;
 mod ytdlp;
@@ -23,6 +24,7 @@ use protocol::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+pub use online::MusicBrainz;
 pub use tone::Tone;
 pub use youtube::YouTube;
 
@@ -57,6 +59,8 @@ pub struct Track {
     pub artist: String,
     pub album: Option<String>,
     pub duration_ms: Option<u64>,
+    /// Its picture's URL (a square-cropped thumbnail), if the source has one.
+    pub art: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -133,6 +137,11 @@ pub trait Source: Send + Sync + 'static {
     /// when the host starts, and each change.
     fn set_switch(&self, _id: &str, _on: bool) {}
 
+    /// Whether [`Source::search`] finds a song by its ISRC, given in quotes.
+    fn searches_isrc(&self) -> bool {
+        false
+    }
+
     fn search(&self, _query: &str, _secret: Option<&str>) -> Result<Vec<Item>, String> {
         Err(format!("{} can't search", self.name()))
     }
@@ -183,6 +192,9 @@ struct Host {
     store: Option<(PathBuf, Secrets)>,
     saved: Mutex<Saved>,
     state: watch::Sender<SourcesState>,
+    musicbrainz: MusicBrainz,
+    /// The pictures search online has shown, by art key: their URLs.
+    online_art: Mutex<std::collections::HashMap<String, String>>,
 }
 
 impl Default for Sources {
@@ -199,6 +211,20 @@ impl Sources {
     }
 
     fn new(store: Option<(PathBuf, Secrets)>, sources: Vec<Arc<dyn Source>>) -> Self {
+        Self::build(store, sources, MusicBrainz::online())
+    }
+
+    /// `sources`, keeping nothing, with MusicBrainz unreachable: for tests
+    /// that must stay off the network.
+    pub fn offline(sources: Vec<Arc<dyn Source>>) -> Self {
+        Self::build(None, sources, MusicBrainz::offline())
+    }
+
+    fn build(
+        store: Option<(PathBuf, Secrets)>,
+        sources: Vec<Arc<dyn Source>>,
+        musicbrainz: MusicBrainz,
+    ) -> Self {
         let mut saved: Saved = store
             .as_ref()
             .and_then(|(file, _)| std::fs::read(file).ok())
@@ -217,11 +243,13 @@ impl Sources {
             sources,
             store,
             saved: Mutex::new(saved),
+            online_art: Mutex::default(),
             state: watch::Sender::new(SourcesState {
                 sources: Vec::new(),
                 ranking: Ranking::default(),
                 secrets_unencrypted: unencrypted,
             }),
+            musicbrainz,
         };
         let sources = Self(Arc::new(host));
         sources.publish();

@@ -1,0 +1,1404 @@
+//! Search online (#375): MusicBrainz first, then each source searched for
+//! each recording it found, the sources' own results merged in.
+//!
+//! MusicBrainz allows one request a second and, when busy, turns most away
+//! with a 503 for minutes (spike #371): every search shares one client that
+//! keeps the spacing, caches answers and backs off, and a 503 is waited out,
+//! never taken for "nothing found". The sources answer first, so their
+//! results show while MusicBrainz is slow.
+
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use protocol::{
+    MusicBrainzStatus, OnlineAlbum, OnlineArtist, OnlineAt, OnlineResults, OnlineSong, SourceKind,
+};
+use serde_json::Value;
+
+use crate::{Item, Sources, Track};
+
+const API: &str = "https://musicbrainz.org/ws/2/";
+/// Covers of MusicBrainz releases; not MusicBrainz's host, so not paced.
+const COVER_ART: &str = "https://coverartarchive.org/";
+/// MusicBrainz asks for one request a second; a little more keeps clear of it.
+const SPACING: Duration = Duration::from_millis(1100);
+/// How many recordings are looked for on the sources.
+const RECORDINGS: usize = 8;
+
+/// Why a request got no answer.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Refused {
+    /// 503: too many requests; try again after the wait, if it said one.
+    Busy(Option<Duration>),
+    Failed(String),
+}
+
+pub(crate) type Fetch = Box<dyn Fn(&str) -> Result<String, Refused> + Send + Sync>;
+
+/// The MusicBrainz web service, shared by every search on this device.
+pub struct MusicBrainz {
+    fetch: Fetch,
+    spacing: Duration,
+    slot: Mutex<Slot>,
+    cache: Mutex<HashMap<String, Value>>,
+}
+
+#[derive(Default)]
+struct Slot {
+    last: Option<Instant>,
+    /// Asked to wait (503) until then.
+    until: Option<Instant>,
+    /// The next wait when none is given; doubles while it stays busy.
+    backoff: Duration,
+}
+
+/// What [`MusicBrainz::get`] got instead of an answer.
+enum Missed {
+    Unwanted,
+    Busy(Duration),
+    Failed(String),
+}
+
+impl MusicBrainz {
+    /// Over HTTPS, as Motif with its User-Agent, as MusicBrainz asks.
+    pub fn online() -> Self {
+        Self::new(Box::new(http), SPACING)
+    }
+
+    /// Every request fails.
+    pub(crate) fn offline() -> Self {
+        Self::new(
+            Box::new(|_| Err(Refused::Failed("offline".into()))),
+            SPACING,
+        )
+    }
+
+    pub(crate) fn new(fetch: Fetch, spacing: Duration) -> Self {
+        Self {
+            fetch,
+            spacing,
+            slot: Mutex::default(),
+            cache: Mutex::default(),
+        }
+    }
+
+    /// `path` (after `ws/2/`) with `params`, as JSON: from the cache, else
+    /// once its turn comes, while `wanted`.
+    fn get(
+        &self,
+        path: &str,
+        params: &[(&str, &str)],
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Value, Missed> {
+        let url = reqwest::Url::parse_with_params(&format!("{API}{path}"), params)
+            .map_err(|e| Missed::Failed(e.to_string()))?;
+        let mut url = url.to_string();
+        url += "&fmt=json";
+        loop {
+            if let Some(hit) = self
+                .cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&url)
+            {
+                return Ok(hit.clone());
+            }
+            if !wanted() {
+                return Err(Missed::Unwanted);
+            }
+            let now = Instant::now();
+            let wait = {
+                let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+                let next = [slot.last.map(|l| l + self.spacing), slot.until]
+                    .into_iter()
+                    .flatten()
+                    .max()
+                    .unwrap_or(now);
+                if next <= now {
+                    slot.last = Some(now);
+                    None
+                } else {
+                    Some(next - now)
+                }
+            };
+            match wait {
+                // Short steps, so a search let go of stops soon.
+                Some(wait) => std::thread::sleep(wait.min(Duration::from_millis(100))),
+                None => break,
+            }
+        }
+        let answer = (self.fetch)(&url);
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        match answer {
+            Ok(body) => {
+                slot.backoff = Duration::ZERO;
+                let value: Value = serde_json::from_str(&body)
+                    .map_err(|e| Missed::Failed(format!("MusicBrainz sent {e}")))?;
+                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                // shortcut: forgets everything at 256 answers; an LRU if searches repeat across that.
+                if cache.len() >= 256 {
+                    cache.clear();
+                }
+                cache.insert(url, value.clone());
+                Ok(value)
+            }
+            Err(Refused::Busy(said)) => {
+                slot.backoff =
+                    (slot.backoff * 2).clamp(Duration::from_secs(2), Duration::from_secs(64));
+                let wait = said.unwrap_or(slot.backoff);
+                slot.until = Some(Instant::now() + wait);
+                Err(Missed::Busy(wait))
+            }
+            Err(Refused::Failed(why)) => Err(Missed::Failed(why)),
+        }
+    }
+}
+
+fn http(url: &str) -> Result<String, Refused> {
+    let response = client()
+        .map_err(Refused::Failed)?
+        .get(url)
+        .send()
+        .map_err(|e| Refused::Failed(e.to_string()))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        let said = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .map(Duration::from_secs);
+        return Err(Refused::Busy(said));
+    }
+    if !status.is_success() {
+        return Err(Refused::Failed(format!("MusicBrainz answered {status}")));
+    }
+    response.text().map_err(|e| Refused::Failed(e.to_string()))
+}
+
+/// The most bytes read of a picture.
+const MAX_ART: u64 = 8 << 20;
+
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let response = client()?.get(url).send().map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("answered {}", response.status()));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_ART)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+pub(crate) fn client() -> Result<&'static reqwest::blocking::Client, String> {
+    use std::sync::OnceLock;
+    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            // Fails harmlessly once a provider is installed.
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let builder = reqwest::blocking::Client::builder()
+                .user_agent(concat!(
+                    "Motif/",
+                    env!("CARGO_PKG_VERSION"),
+                    " ( https://github.com/m-g-w-abel/motif )"
+                ))
+                .timeout(Duration::from_secs(15));
+            match library::tls_roots() {
+                Some(roots) => builder.tls_certs_only(roots),
+                None => builder,
+            }
+            .build()
+            .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+impl Sources {
+    /// Searches online for `search`, calling `publish` with everything found
+    /// so far whenever it finds more, until done or no longer `wanted`
+    /// (checked before every request). Blocks on the network.
+    pub fn search_online(
+        &self,
+        search: &str,
+        wanted: &dyn Fn() -> bool,
+        publish: &mut dyn FnMut(&OnlineResults),
+    ) {
+        let mut run = Search {
+            host: self,
+            wanted,
+            publish,
+            results: OnlineResults {
+                search: search.to_owned(),
+                ..Default::default()
+            },
+            recordings: Vec::new(),
+        };
+        run.go(search);
+    }
+
+    /// The URL of picture `key` from a search online, if one showed it.
+    pub fn online_art(&self, key: &str) -> Option<String> {
+        self.0.online_art.lock().unwrap().get(key).cloned()
+    }
+
+    /// Fetches picture `key` from a search online: `None` if no search
+    /// showed it. One that can't be fetched (no cover) is forgotten, so it
+    /// isn't asked for again. Blocks on the network.
+    pub fn fetch_online_art(&self, key: &str) -> Option<Result<Vec<u8>, String>> {
+        let url = self.online_art(key)?;
+        let mut fetched = fetch(&url);
+        // Not every release has a 1200 px cover; most have a 500 px one.
+        if let (Err(_), Some(base)) = (&fetched, url.strip_suffix("/front-1200")) {
+            fetched = fetch(&format!("{base}/front-500"));
+        }
+        if fetched.is_err() {
+            self.0.online_art.lock().unwrap().remove(key);
+        }
+        Some(fetched)
+    }
+
+    /// The art key picture `url` is served by.
+    fn art_key(&self, url: String) -> String {
+        let key = blake3::hash(url.as_bytes()).to_hex()[..32].to_owned();
+        let mut known = self.0.online_art.lock().unwrap();
+        // shortcut: forgets all at once when full; an LRU if long sessions need it.
+        if known.len() >= 4096 {
+            known.clear();
+        }
+        known.insert(key.clone(), url);
+        key
+    }
+}
+
+/// Who a MusicBrainz result credits, for telling whether a source's
+/// result is by them: names, sort names and, fetched only when needed,
+/// aliases (上海アリス幻樂団 is Team Shanghai Alice).
+#[derive(Default)]
+struct Credit {
+    shown: String,
+    names: Vec<String>,
+    ids: Vec<String>,
+    aliased: bool,
+    /// The first release it is on, for searching by album.
+    release: Option<String>,
+    /// That release's MusicBrainz id, for its cover.
+    release_id: Option<String>,
+}
+
+struct Search<'a> {
+    host: &'a Sources,
+    wanted: &'a dyn Fn() -> bool,
+    publish: &'a mut dyn FnMut(&OnlineResults),
+    /// Songs, albums and artists. A shown song keeps its place: new ones
+    /// go below, and a source's song found to be a recording becomes it.
+    results: OnlineResults,
+    /// MusicBrainz's recordings not shown yet, with who credits them.
+    recordings: Vec<(OnlineSong, Credit)>,
+}
+
+impl Search<'_> {
+    fn go(&mut self, search: &str) {
+        if !(self.wanted)() {
+            return;
+        }
+        // The sources first: they answer in well under a second.
+        let mut albums = Vec::new();
+        let mut artists = Vec::new();
+        // shortcut: one source after another; in parallel once several are slow.
+        for source in self.ready() {
+            if !(self.wanted)() {
+                return;
+            }
+            let at = |id: &str| OnlineAt {
+                source: source.id().into(),
+                name: source.name().into(),
+                id: id.into(),
+            };
+            match self
+                .host
+                .call(source.id(), |s, secret| s.search(search, secret))
+            {
+                Ok(items) => {
+                    for item in items {
+                        match item {
+                            Item::Track(t) => {
+                                let mut song = song(&t, vec![at(&t.id)]);
+                                song.art = t.art.map(|url| self.host.art_key(url));
+                                self.results.songs.push(song);
+                            }
+                            Item::Album(a) => albums.push(OnlineAlbum {
+                                title: a.title,
+                                artist: a.artist,
+                                musicbrainz: None,
+                                on: vec![at(&a.id)],
+                            }),
+                            Item::Artist(a) => artists.push(OnlineArtist {
+                                name: a.name,
+                                about: None,
+                                musicbrainz: None,
+                                on: vec![at(&a.id)],
+                            }),
+                        }
+                    }
+                }
+                Err(err) => self
+                    .results
+                    .failed
+                    .push(format!("{}: {err}", source.name())),
+            }
+        }
+        (self.results.albums, self.results.artists) = (albums, artists.clone());
+        self.show();
+
+        if let Some(found) = self.musicbrainz(
+            "recording",
+            &[("query", search), ("dismax", "true"), ("limit", "25")],
+        ) {
+            self.recordings(&found);
+            for (want, credit) in std::mem::take(&mut self.recordings) {
+                self.find(want, credit);
+                if !(self.wanted)() {
+                    return;
+                }
+            }
+        }
+        if let Some(found) = self.musicbrainz(
+            "release-group",
+            &[("query", search), ("dismax", "true"), ("limit", "8")],
+        ) {
+            for found in list(&found, "release-groups") {
+                self.find_album(found);
+                if !(self.wanted)() {
+                    return;
+                }
+            }
+        }
+        if let Some(found) = self.musicbrainz(
+            "artist",
+            &[("query", search), ("dismax", "true"), ("limit", "8")],
+        ) {
+            self.results.artists = artists_of(&found, artists);
+        }
+        if !(self.wanted)() {
+            return;
+        }
+        if !matches!(self.results.musicbrainz, MusicBrainzStatus::Failed { .. }) {
+            self.results.musicbrainz = MusicBrainzStatus::Done;
+        }
+        self.results.done = true;
+        self.show();
+    }
+
+    fn show(&mut self) {
+        (self.publish)(&self.results);
+    }
+
+    fn ready(&self) -> Vec<std::sync::Arc<dyn crate::Source>> {
+        let host = &self.host.0;
+        host.sources
+            .iter()
+            .filter(|s| self.host.ready(s.as_ref()).is_ok())
+            .cloned()
+            .collect()
+    }
+
+    /// A MusicBrainz answer, waiting out its 503s; `None` if it failed (the
+    /// status says why) or the search is let go of.
+    fn musicbrainz(&mut self, path: &str, params: &[(&str, &str)]) -> Option<Value> {
+        loop {
+            if matches!(self.results.musicbrainz, MusicBrainzStatus::Failed { .. }) {
+                return None;
+            }
+            match self.host.0.musicbrainz.get(path, params, self.wanted) {
+                Ok(found) => {
+                    self.results.musicbrainz = MusicBrainzStatus::Searching;
+                    return Some(found);
+                }
+                Err(Missed::Unwanted) => return None,
+                Err(Missed::Busy(wait)) => {
+                    let retry_s = wait.as_secs_f32().ceil() as u32;
+                    self.results.musicbrainz = MusicBrainzStatus::Busy { retry_s };
+                    self.show();
+                }
+                Err(Missed::Failed(reason)) => {
+                    self.results.musicbrainz = MusicBrainzStatus::Failed { reason };
+                    self.show();
+                }
+            }
+        }
+    }
+
+    fn recordings(&mut self, found: &Value) {
+        for found in list(found, "recordings") {
+            let credit = credit(found);
+            let song = OnlineSong {
+                title: text(found, "title"),
+                artist: credit.shown.clone(),
+                album: credit.release.clone(),
+                duration_ms: found["length"].as_u64(),
+                musicbrainz: Some(text(found, "id")),
+                isrc: found["isrcs"][0].as_str().map(Into::into),
+                plays: Vec::new(),
+                art: credit.release_id.as_ref().map(|id| {
+                    self.host
+                        .art_key(format!("{COVER_ART}release/{id}/front-1200"))
+                }),
+            };
+            // The same song on other releases: shown once.
+            let again = self.recordings.iter().any(|(s, _)| {
+                core(&s.title) == core(&song.title)
+                    && norm(&s.artist) == norm(&song.artist)
+                    && close(s.duration_ms, song.duration_ms, 3000)
+            });
+            if again || self.recordings.len() >= RECORDINGS {
+                continue;
+            }
+            self.recordings.push((song, credit));
+        }
+    }
+
+    /// Finds what plays recording `want` and shows it there: the shown
+    /// row of a source's song it is (named and pictured as MusicBrainz has
+    /// it, in place), else a new row below. One nothing plays isn't shown.
+    fn find(&mut self, mut want: OnlineSong, mut credit: Credit) {
+        let mut mine = None;
+        for at in 0..self.results.songs.len() {
+            let shown = &self.results.songs[at];
+            if shown.musicbrainz.is_some() {
+                continue;
+            }
+            let (title, artist, length) =
+                (shown.title.clone(), shown.artist.clone(), shown.duration_ms);
+            let kind = self.host.kind(&shown.plays[0].source);
+            if self.same(&want, &mut credit, &title, &artist, length, kind) {
+                mine = Some(at);
+                break;
+            }
+        }
+        let (mut plays, mut source_art) = match mine {
+            Some(at) => (
+                self.results.songs[at].plays.clone(),
+                self.results.songs[at].art.clone(),
+            ),
+            None => (Vec::new(), None),
+        };
+        for source in self.ready() {
+            if plays.iter().any(|p: &OnlineAt| p.source == source.id()) {
+                continue;
+            }
+            if let Some(track) = self.ask(source.as_ref(), &want, &mut credit) {
+                plays.push(OnlineAt {
+                    source: source.id().into(),
+                    name: source.name().into(),
+                    id: track.id,
+                });
+                if source_art.is_none() {
+                    source_art = track.art.map(|url| self.host.art_key(url));
+                }
+            }
+        }
+        if plays.is_empty() || !(self.wanted)() {
+            return;
+        }
+        let order = self.host.ranking().order;
+        plays.sort_by_key(|p| {
+            let kind = self.host.kind(&p.source);
+            order.iter().position(|k| Some(*k) == kind)
+        });
+        // A source's own picture over the release's cover.
+        want.art = source_art.or(want.art);
+        want.plays = plays;
+        // A row already playing it: this recording names it, unless another did.
+        let row = mine.or_else(|| {
+            let songs = &self.results.songs;
+            songs
+                .iter()
+                .position(|s| s.plays.iter().any(|p| want.plays.contains(p)))
+        });
+        match row {
+            Some(at) if self.results.songs[at].musicbrainz.is_none() => {
+                self.results.songs[at] = want;
+            }
+            Some(_) => return,
+            None => self.results.songs.push(want),
+        }
+        self.show();
+    }
+
+    /// Source `source`'s id of `want`: by ISRC where it can, else artist
+    /// and title, else its album and then the song on it.
+    fn ask(
+        &mut self,
+        source: &dyn crate::Source,
+        want: &OnlineSong,
+        credit: &mut Credit,
+    ) -> Option<Track> {
+        let search = |query: &str| -> Vec<Item> {
+            if !(self.wanted)() {
+                return Vec::new();
+            }
+            self.host
+                .call(source.id(), |s, secret| s.search(query, secret))
+                .unwrap_or_default()
+        };
+        let mut queries = Vec::new();
+        if let (true, Some(isrc)) = (source.searches_isrc(), &want.isrc) {
+            queries.push(format!("\"{isrc}\""));
+        }
+        queries.push(format!("{} {}", want.artist, want.title));
+        let kind = Some(source.kind());
+        for query in queries {
+            for item in search(&query) {
+                if let Item::Track(t) = item
+                    && self.same(want, credit, &t.title, &t.artist, t.duration_ms, kind)
+                {
+                    return Some(t);
+                }
+            }
+        }
+        // Game music often goes by another title or credit there: find the album.
+        let release = credit.release.clone()?;
+        let tolerance = tolerance(kind);
+        for item in search(&format!("{} {release}", want.artist)) {
+            let Item::Album(album) = item else { continue };
+            if !title_ok(&release, &album.title) || !(self.wanted)() {
+                continue;
+            }
+            let Ok(album) = self
+                .host
+                .call(source.id(), |s, secret| s.album(&album.id, secret))
+            else {
+                continue;
+            };
+            let track = album.tracks.into_iter().find(|t| {
+                title_ok(&want.title, &t.title) && close(want.duration_ms, t.duration_ms, tolerance)
+            });
+            if track.is_some() {
+                return track;
+            }
+        }
+        None
+    }
+
+    /// Whether a source's song is `want`: the title, the length within a
+    /// few seconds, and the artist, by any name MusicBrainz knows them by.
+    fn same(
+        &mut self,
+        want: &OnlineSong,
+        credit: &mut Credit,
+        title: &str,
+        artist: &str,
+        duration_ms: Option<u64>,
+        kind: Option<SourceKind>,
+    ) -> bool {
+        title_ok(&want.title, title)
+            && close(want.duration_ms, duration_ms, tolerance(kind))
+            && self.credited(credit, artist)
+    }
+
+    fn credited(&mut self, credit: &mut Credit, artist: &str) -> bool {
+        if overlaps(&credit.names, artist) {
+            return true;
+        }
+        if credit.aliased {
+            return false;
+        }
+        credit.aliased = true;
+        for id in credit.ids.clone() {
+            let path = format!("artist/{id}");
+            if let Some(found) = self.musicbrainz(&path, &[("inc", "aliases")]) {
+                credit.names.extend(aliases(&found));
+            }
+        }
+        overlaps(&credit.names, artist)
+    }
+
+    /// Finds which sources have MusicBrainz release group `found` and shows
+    /// it there, as for songs: the shown album of a source's that it is,
+    /// named as MusicBrainz has it, in place, else a new row below. One no
+    /// source has isn't shown.
+    fn find_album(&mut self, found: &Value) {
+        let mut credit = credit(found);
+        let mut want = OnlineAlbum {
+            title: text(found, "title"),
+            artist: credit.shown.clone(),
+            musicbrainz: Some(text(found, "id")),
+            on: Vec::new(),
+        };
+        let mut mine = None;
+        for at in 0..self.results.albums.len() {
+            let shown = &self.results.albums[at];
+            if shown.musicbrainz.is_some() || !title_ok(&want.title, &shown.title) {
+                continue;
+            }
+            if self.credited(&mut credit, &shown.artist.clone()) {
+                mine = Some(at);
+                break;
+            }
+        }
+        let mut on = mine.map_or_else(Vec::new, |at| self.results.albums[at].on.clone());
+        let query = format!("{} {}", want.artist, want.title);
+        for source in self.ready() {
+            if on.iter().any(|p: &OnlineAt| p.source == source.id()) || !(self.wanted)() {
+                continue;
+            }
+            let found = self
+                .host
+                .call(source.id(), |s, secret| s.search(&query, secret))
+                .unwrap_or_default();
+            for item in found {
+                if let Item::Album(album) = item
+                    && title_ok(&want.title, &album.title)
+                    && self.credited(&mut credit, &album.artist)
+                {
+                    on.push(OnlineAt {
+                        source: source.id().into(),
+                        name: source.name().into(),
+                        id: album.id,
+                    });
+                    break;
+                }
+            }
+        }
+        if on.is_empty() || !(self.wanted)() {
+            return;
+        }
+        want.on = on;
+        // An album already shown from a source: this one names it, unless another did.
+        let row = mine.or_else(|| {
+            let albums = &self.results.albums;
+            albums
+                .iter()
+                .position(|a| a.on.iter().any(|p| want.on.contains(p)))
+        });
+        match row {
+            Some(at) if self.results.albums[at].musicbrainz.is_none() => {
+                self.results.albums[at] = want;
+            }
+            Some(_) => return,
+            None => self.results.albums.push(want),
+        }
+        self.show();
+    }
+}
+
+/// MusicBrainz's artists, with the sources' artists of the same name (or
+/// alias), then the rest of the sources'.
+fn artists_of(found: &Value, direct: Vec<OnlineArtist>) -> Vec<OnlineArtist> {
+    let mut artists = Vec::new();
+    let mut names = Vec::new();
+    for found in list(found, "artists") {
+        let about = text(found, "disambiguation");
+        artists.push(OnlineArtist {
+            name: text(found, "name"),
+            about: (!about.is_empty()).then_some(about),
+            musicbrainz: Some(text(found, "id")),
+            on: Vec::new(),
+        });
+        let mut known = vec![text(found, "name"), text(found, "sort-name")];
+        known.extend(aliases(found));
+        names.push(known.iter().map(|n| norm(n)).collect::<Vec<_>>());
+    }
+    let mut rest = Vec::new();
+    for artist in direct {
+        // Whole names only: ZUN isn't ZUNTATA.
+        match names
+            .iter()
+            .position(|known| known.contains(&norm(&artist.name)))
+        {
+            Some(at) => artists[at].on.extend(artist.on),
+            None => rest.push(artist),
+        }
+    }
+    artists.extend(rest);
+    artists
+}
+
+fn song(track: &Track, plays: Vec<OnlineAt>) -> OnlineSong {
+    OnlineSong {
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: track.album.clone(),
+        duration_ms: track.duration_ms,
+        plays,
+        ..Default::default()
+    }
+}
+
+fn list<'v>(found: &'v Value, key: &str) -> impl Iterator<Item = &'v Value> {
+    found[key].as_array().into_iter().flatten()
+}
+
+fn text(found: &Value, key: &str) -> String {
+    found[key].as_str().unwrap_or_default().to_owned()
+}
+
+fn aliases(found: &Value) -> Vec<String> {
+    list(found, "aliases")
+        .flat_map(|a| [text(a, "name"), text(a, "sort-name")])
+        .collect()
+}
+
+fn credit(found: &Value) -> Credit {
+    let mut credit = Credit {
+        release: found["releases"][0]["title"].as_str().map(Into::into),
+        release_id: found["releases"][0]["id"].as_str().map(Into::into),
+        ..Default::default()
+    };
+    for part in list(found, "artist-credit") {
+        credit.shown += &text(part, "name");
+        credit.shown += &text(part, "joinphrase");
+        let artist = &part["artist"];
+        credit.names.extend([
+            text(part, "name"),
+            text(artist, "name"),
+            text(artist, "sort-name"),
+        ]);
+        credit.names.extend(aliases(artist));
+        credit.ids.push(text(artist, "id"));
+    }
+    credit.ids.retain(|id| !id.is_empty());
+    credit
+}
+
+/// How far a source's length may be from MusicBrainz's: YouTube's uploads
+/// carry a little silence or an intro more often (spike #371).
+fn tolerance(kind: Option<SourceKind>) -> u64 {
+    match kind {
+        Some(SourceKind::YouTube) => 5000,
+        _ => 3000,
+    }
+}
+
+fn close(a: Option<u64>, b: Option<u64>, tolerance: u64) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.abs_diff(b) <= tolerance,
+        // Unknown on one side: the title and artist decide.
+        _ => true,
+    }
+}
+
+/// Lowercase words, punctuation dropped.
+// shortcut: no NFKC, so full-width letters don't match their ASCII; add unicode-normalization if that shows up.
+fn norm(s: &str) -> String {
+    let lower = s.to_lowercase();
+    let kept: String = lower
+        .chars()
+        .filter(|c| !"‘’“”\"'`".contains(*c))
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A title without its bracketed parts or "feat." tail.
+fn core(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for c in s.chars() {
+        match c {
+            '(' | '[' | '（' | '【' | '「' => depth += 1,
+            ')' | ']' | '）' | '】' | '」' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let lower = out.to_lowercase();
+    let cut = [" feat.", " feat ", " ft.", " ft "]
+        .iter()
+        .filter_map(|tail| lower.find(tail))
+        .min()
+        .unwrap_or(lower.len());
+    let core = norm(&lower[..cut]);
+    // A title that is all brackets, like "[Radiator]".
+    if core.is_empty() { norm(s) } else { core }
+}
+
+fn title_ok(want: &str, got: &str) -> bool {
+    let (w, g) = (core(want), core(got));
+    !w.is_empty()
+        && (w == g
+            || norm(got).contains(&w)
+            || g == norm(want)
+            || w.replace(' ', "") == g.replace(' ', ""))
+}
+
+fn overlaps(names: &[String], artist: &str) -> bool {
+    let got = norm(artist);
+    !got.is_empty()
+        && names
+            .iter()
+            .map(|n| norm(n))
+            .any(|n| !n.is_empty() && (got.contains(&n) || n.contains(&got)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io,
+        sync::{Arc, atomic::AtomicBool, atomic::Ordering},
+    };
+
+    use engine::Opened;
+
+    use super::*;
+    use crate::{Album, Artist, Source};
+
+    type Log = Arc<Mutex<Vec<(Instant, String)>>>;
+
+    /// MusicBrainz answering `answers` (a part of the URL, the JSON) in
+    /// turn; `busy` 503s come first. Every request is logged.
+    fn musicbrainz(answers: &[(&str, Value)], busy: usize, spacing_ms: u64) -> (MusicBrainz, Log) {
+        let log = Log::default();
+        let (seen, answers) = (
+            log.clone(),
+            answers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>(),
+        );
+        let fetch = move |url: &str| {
+            let mut seen = seen.lock().unwrap();
+            seen.push((Instant::now(), url.to_owned()));
+            if seen.len() <= busy {
+                return Err(Refused::Busy(Some(Duration::from_millis(30))));
+            }
+            let found = answers.iter().find(|(k, _)| url.contains(k.as_str()));
+            Ok(found.map_or_else(|| "{}".to_owned(), |(_, v)| v.clone()))
+        };
+        (
+            MusicBrainz::new(Box::new(fetch), Duration::from_millis(spacing_ms)),
+            log,
+        )
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        id: &'static str,
+        kind: Option<SourceKind>,
+        isrc: bool,
+        answers: HashMap<String, Vec<Item>>,
+        albums: HashMap<String, Album>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Source for Fake {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn name(&self) -> &'static str {
+            "Fake"
+        }
+        fn kind(&self) -> SourceKind {
+            self.kind.unwrap_or(SourceKind::OtherWeb)
+        }
+        fn searches_isrc(&self) -> bool {
+            self.isrc
+        }
+        fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
+            self.asked.lock().unwrap().push(query.to_owned());
+            Ok(self.answers.get(query).cloned().unwrap_or_default())
+        }
+        fn album(&self, id: &str, _: Option<&str>) -> Result<Album, String> {
+            self.albums.get(id).cloned().ok_or("no album".into())
+        }
+        fn open(&self, _: &str, _: Option<&str>) -> io::Result<Opened> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    fn song(id: &str, title: &str, artist: &str, seconds: f64) -> Track {
+        Track {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: None,
+            duration_ms: Some((seconds * 1000.0) as u64),
+            ..Default::default()
+        }
+    }
+
+    fn answer(query: &str, items: Vec<Item>) -> (String, Vec<Item>) {
+        (query.to_owned(), items)
+    }
+
+    /// Bad Apple!! by Team Shanghai Alice (219 s), on 東方幻想郷.
+    fn recordings() -> (&'static str, Value) {
+        (
+            "recording?",
+            serde_json::json!({"recordings": [{
+                "id": "rec-1", "title": "Bad Apple!!", "length": 219_000, "isrcs": ["JPXX01"],
+                "artist-credit": [{"name": "Team Shanghai Alice",
+                    "artist": {"id": "art-1", "name": "Team Shanghai Alice", "sort-name": "Team Shanghai Alice"}}],
+                "releases": [{"id": "rel-1", "title": "東方幻想郷"}]
+            }]}),
+        )
+    }
+
+    fn aliases() -> (&'static str, Value) {
+        (
+            "artist/art-1?",
+            serde_json::json!({"aliases": [{"name": "上海アリス幻樂団", "sort-name": "Shanghai Alice Gengakudan"}]}),
+        )
+    }
+
+    fn host(fakes: &[Arc<Fake>], musicbrainz: MusicBrainz) -> Sources {
+        let list = fakes.iter().map(|f| f.clone() as Arc<dyn Source>).collect();
+        Sources::build(None, list, musicbrainz)
+    }
+
+    fn run(sources: &Sources, search: &str) -> Vec<OnlineResults> {
+        let mut seen = Vec::new();
+        sources.search_online(search, &|| true, &mut |r| seen.push(r.clone()));
+        seen
+    }
+
+    fn plays(song: &OnlineSong) -> Vec<String> {
+        let mut plays: Vec<_> = song
+            .plays
+            .iter()
+            .map(|p| format!("{}:{}", p.source, p.id))
+            .collect();
+        plays.sort();
+        plays
+    }
+
+    #[test]
+    fn sources_answer_first_then_musicbrainz_groups_what_plays_it() {
+        let direct = Arc::new(Fake {
+            id: "direct",
+            answers: HashMap::from([answer(
+                "bad apple",
+                vec![
+                    Item::Track(song("a1", "Bad Apple!!", "Team Shanghai Alice", 220.0)),
+                    Item::Track(song("n1", "Night of Nights", "COOL&CREATE", 300.0)),
+                ],
+            )]),
+            ..Default::default()
+        });
+        let (key, mut found) = recordings();
+        let unplayed = serde_json::json!({"id": "rec-2", "title": "Lotus Love", "length": 100_000,
+            "artist-credit": [{"name": "ZUN", "artist": {"id": "art-2", "name": "ZUN"}}]});
+        found["recordings"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, unplayed);
+        let (musicbrainz, _) = musicbrainz(&[(key, found)], 0, 1);
+        let seen = run(
+            &host(std::slice::from_ref(&direct), musicbrainz),
+            "bad apple",
+        );
+
+        let first = &seen[0];
+        assert_eq!(first.musicbrainz, MusicBrainzStatus::Searching);
+        assert_eq!(first.songs.len(), 2, "the source's own results come first");
+        assert!(first.songs.iter().all(|s| s.musicbrainz.is_none()));
+
+        let last = seen.last().unwrap();
+        assert!(last.done);
+        assert_eq!(last.musicbrainz, MusicBrainzStatus::Done);
+        let titles: Vec<_> = last.songs.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Bad Apple!!", "Night of Nights"],
+            "a recording nothing plays isn't shown"
+        );
+        let grouped = &last.songs[0];
+        assert_eq!(grouped.musicbrainz.as_deref(), Some("rec-1"));
+        assert_eq!(grouped.isrc.as_deref(), Some("JPXX01"));
+        assert_eq!(plays(grouped), ["direct:a1"]);
+        assert_eq!(plays(&last.songs[1]), ["direct:n1"]);
+        assert!(
+            !direct
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|q| q.contains("Bad Apple")),
+            "a source that already has it isn't asked again"
+        );
+    }
+
+    #[test]
+    fn a_shown_song_keeps_its_place_while_more_arrive() {
+        let mut bad_apple = song("a1", "Bad Apple!! (PV)", "Team Shanghai Alice", 220.0);
+        bad_apple.art = Some("https://img.example/a1.jpg".into());
+        let lotus = || vec![Item::Track(song("l1", "Lotus Love", "ZUN", 100.0))];
+        let direct = Arc::new(Fake {
+            id: "direct",
+            answers: HashMap::from([
+                answer(
+                    "bad apple",
+                    vec![
+                        Item::Track(song("n1", "Night of Nights", "COOL&CREATE", 300.0)),
+                        Item::Track(bad_apple),
+                    ],
+                ),
+                answer("ZUN Lotus Love", lotus()),
+                answer("ZUN & Team Shanghai Alice Lotus Love", lotus()),
+            ]),
+            ..Default::default()
+        });
+        let (key, mut found) = recordings();
+        let more = [
+            serde_json::json!({"id": "rec-2", "title": "Lotus Love", "length": 100_000,
+                "artist-credit": [{"name": "ZUN", "artist": {"id": "art-2", "name": "ZUN"}}],
+                "releases": [{"id": "rel-2", "title": "Lotus Land Story"}]}),
+            // Another recording on the same source's song: still one row.
+            serde_json::json!({"id": "rec-3", "title": "Lotus Love", "length": 100_000,
+                "artist-credit": [
+                    {"name": "ZUN", "joinphrase": " & ", "artist": {"id": "art-2", "name": "ZUN"}},
+                    {"name": "Team Shanghai Alice", "artist": {"id": "art-1", "name": "Team Shanghai Alice"}}]}),
+            // Nothing plays it: never shown.
+            serde_json::json!({"id": "rec-4", "title": "Unplayed", "length": 90_000,
+                "artist-credit": [{"name": "ZUN", "artist": {"id": "art-2", "name": "ZUN"}}]}),
+        ];
+        let list = found["recordings"].as_array_mut().unwrap();
+        for (at, recording) in more.into_iter().enumerate() {
+            list.insert(at, recording);
+        }
+        let (musicbrainz, _) = musicbrainz(&[(key, found)], 0, 1);
+        let sources = host(std::slice::from_ref(&direct), musicbrainz);
+        let seen = run(&sources, "bad apple");
+
+        // A row is the same row while it keeps what plays it.
+        for pair in seen.windows(2) {
+            let (was, now) = (&pair[0].songs, &pair[1].songs);
+            assert!(now.len() >= was.len(), "no shown song goes away");
+            for (at, song) in was.iter().enumerate() {
+                assert_eq!(song.plays[0], now[at].plays[0], "{} moved", song.title);
+            }
+        }
+        let last = seen.last().unwrap();
+        let titles: Vec<_> = last.songs.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Night of Nights", "Bad Apple!!", "Lotus Love"],
+            "MusicBrainz names the source's song in place; new ones go below"
+        );
+        assert_eq!(last.songs[1].musicbrainz.as_deref(), Some("rec-1"));
+        assert_eq!(last.songs[2].musicbrainz.as_deref(), Some("rec-2"));
+        assert_eq!(plays(&last.songs[2]), ["direct:l1"]);
+
+        // Art: the source's own picture, else the release's front cover.
+        let art = |at: usize| sources.online_art(last.songs[at].art.as_deref().unwrap());
+        assert_eq!(art(1).as_deref(), Some("https://img.example/a1.jpg"));
+        assert_eq!(
+            art(2).as_deref(),
+            Some("https://coverartarchive.org/release/rel-2/front-1200")
+        );
+        assert_eq!(last.songs[0].art, None);
+        assert_eq!(sources.online_art("0123456789abcdef0123456789abcdef"), None);
+    }
+
+    #[test]
+    fn each_source_is_searched_by_isrc_where_it_can_else_artist_and_title_near_the_length() {
+        let by_name = Arc::new(Fake {
+            id: "by-name",
+            answers: HashMap::from([answer(
+                "Team Shanghai Alice Bad Apple!!",
+                vec![
+                    Item::Track(song("long", "Bad Apple!!", "Team Shanghai Alice", 223.0)),
+                    Item::Track(song("near", "Bad Apple!!", "Team Shanghai Alice", 221.5)),
+                ],
+            )]),
+            ..Default::default()
+        });
+        let tube = Arc::new(Fake {
+            id: "tube",
+            kind: Some(SourceKind::YouTube),
+            isrc: true,
+            answers: HashMap::from([answer(
+                "\"JPXX01\"",
+                vec![Item::Track(song(
+                    "yt",
+                    "Bad Apple!! (Official)",
+                    "Team Shanghai Alice",
+                    223.5,
+                ))],
+            )]),
+            ..Default::default()
+        });
+        let (musicbrainz, _) = musicbrainz(&[recordings()], 0, 1);
+        let seen = run(
+            &host(&[by_name.clone(), tube.clone()], musicbrainz),
+            "bad apple",
+        );
+        let song = &seen.last().unwrap().songs[0];
+        assert_eq!(
+            plays(song),
+            ["by-name:near", "tube:yt"],
+            "±3 s, and ±5 s for YouTube"
+        );
+        assert!(
+            by_name
+                .asked
+                .lock()
+                .unwrap()
+                .contains(&"Team Shanghai Alice Bad Apple!!".into())
+        );
+        assert_eq!(*tube.asked.lock().unwrap(), ["bad apple", "\"JPXX01\""]);
+        assert!(
+            seen.iter()
+                .all(|r| r.songs.iter().all(|s| !s.plays.is_empty())),
+            "shown only once something plays it"
+        );
+    }
+
+    #[test]
+    fn artist_aliases_match_game_music_credits() {
+        let source = Arc::new(Fake {
+            id: "jp",
+            answers: HashMap::from([answer(
+                "Team Shanghai Alice Bad Apple!!",
+                vec![Item::Track(song(
+                    "jp1",
+                    "Bad Apple!!",
+                    "上海アリス幻樂団",
+                    219.0,
+                ))],
+            )]),
+            ..Default::default()
+        });
+        let (musicbrainz, log) = musicbrainz(&[recordings(), aliases()], 0, 1);
+        let seen = run(&host(&[source], musicbrainz), "bad apple");
+        assert_eq!(plays(&seen.last().unwrap().songs[0]), ["jp:jp1"]);
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|(_, url)| url.contains("artist/art-1?inc=aliases"))
+        );
+    }
+
+    #[test]
+    fn an_album_is_searched_when_artist_and_title_find_nothing() {
+        let source = Arc::new(Fake {
+            id: "albums",
+            answers: HashMap::from([answer(
+                "Team Shanghai Alice 東方幻想郷",
+                vec![Item::Album(Album {
+                    id: "alb".into(),
+                    title: "東方幻想郷 ～ Lotus Land Story".into(),
+                    artist: "ZUN".into(),
+                    tracks: Vec::new(),
+                })],
+            )]),
+            albums: HashMap::from([(
+                "alb".to_owned(),
+                Album {
+                    id: "alb".into(),
+                    tracks: vec![
+                        song("t1", "幻想郷", "ZUN", 200.0),
+                        song("t9", "Bad Apple!!", "ZUN", 218.0),
+                    ],
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        });
+        let (musicbrainz, _) = musicbrainz(&[recordings(), aliases()], 0, 1);
+        let seen = run(&host(&[source], musicbrainz), "bad apple");
+        assert_eq!(plays(&seen.last().unwrap().songs[0]), ["albums:t9"]);
+    }
+
+    #[test]
+    fn a_busy_musicbrainz_is_waited_out_not_taken_for_nothing_found() {
+        let (musicbrainz, _) = musicbrainz(&[recordings()], 2, 1);
+        let source = Arc::new(Fake {
+            id: "plays",
+            answers: HashMap::from([answer(
+                "Team Shanghai Alice Bad Apple!!",
+                vec![Item::Track(song(
+                    "p1",
+                    "Bad Apple!!",
+                    "Team Shanghai Alice",
+                    219.0,
+                ))],
+            )]),
+            ..Default::default()
+        });
+        let seen = run(&host(&[source], musicbrainz), "bad apple");
+        assert!(
+            seen.iter()
+                .any(|r| matches!(r.musicbrainz, MusicBrainzStatus::Busy { .. }))
+        );
+        let last = seen.last().unwrap();
+        assert_eq!(last.musicbrainz, MusicBrainzStatus::Done);
+        assert_eq!(last.songs[0].musicbrainz.as_deref(), Some("rec-1"));
+    }
+
+    #[test]
+    fn searches_share_one_pace_and_its_answers() {
+        let (musicbrainz, log) = musicbrainz(&[recordings()], 0, 40);
+        let sources = host(&[], musicbrainz);
+        std::thread::scope(|s| {
+            for search in ["bad apple", "bad apple!", "bad apple", "bad apple!"] {
+                let sources = &sources;
+                s.spawn(move || run(sources, search));
+            }
+        });
+        let log = log.lock().unwrap();
+        // Recordings, albums and artists, for each of the two searches.
+        assert_eq!(log.len(), 6, "repeats come from the cache: {log:?}");
+        for pair in log.windows(2) {
+            assert!(pair[1].0 - pair[0].0 >= Duration::from_millis(40));
+        }
+    }
+
+    #[test]
+    fn nothing_is_asked_once_unwanted() {
+        let source = Arc::new(Fake {
+            id: "quiet",
+            ..Default::default()
+        });
+        let (musicbrainz, log) = musicbrainz(&[recordings()], 0, 1);
+        let sources = host(std::slice::from_ref(&source), musicbrainz);
+        let mut published = 0;
+        sources.search_online("bad apple", &|| false, &mut |_| published += 1);
+        assert!(log.lock().unwrap().is_empty());
+        assert!(source.asked.lock().unwrap().is_empty());
+
+        // Let go of halfway: after the sources, before MusicBrainz.
+        let wanted = AtomicBool::new(true);
+        sources.search_online("bad apple", &|| wanted.load(Ordering::SeqCst), &mut |_| {
+            wanted.store(false, Ordering::SeqCst)
+        });
+        assert_eq!(source.asked.lock().unwrap().len(), 1);
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn albums_and_artists_merge_musicbrainz_with_the_sources() {
+        let source = Arc::new(Fake {
+            id: "jp",
+            answers: HashMap::from([answer(
+                "touhou",
+                vec![
+                    Item::Album(Album {
+                        id: "a1".into(),
+                        title: "東方幻想郷".into(),
+                        artist: "上海アリス幻樂団".into(),
+                        tracks: Vec::new(),
+                    }),
+                    Item::Artist(Artist {
+                        id: "ar1".into(),
+                        name: "上海アリス幻樂団".into(),
+                        albums: Vec::new(),
+                    }),
+                ],
+            )]),
+            ..Default::default()
+        });
+        let groups = (
+            "release-group?",
+            serde_json::json!({"release-groups": [{"id": "rg-1", "title": "東方幻想郷",
+                "artist-credit": [{"name": "Team Shanghai Alice", "artist": {"id": "art-1", "name": "Team Shanghai Alice"}}]}]}),
+        );
+        let artists = (
+            "artist?",
+            serde_json::json!({"artists": [{"id": "art-1", "name": "Team Shanghai Alice",
+                "disambiguation": "doujin circle", "aliases": [{"name": "上海アリス幻樂団"}]}]}),
+        );
+        let (musicbrainz, _) = musicbrainz(&[groups, artists, aliases()], 0, 1);
+        let last = run(&host(&[source], musicbrainz), "touhou").pop().unwrap();
+        assert_eq!(last.albums.len(), 1, "{:?}", last.albums);
+        assert_eq!(last.albums[0].musicbrainz.as_deref(), Some("rg-1"));
+        assert_eq!(last.albums[0].on[0].id, "a1");
+        assert_eq!(last.artists.len(), 1, "{:?}", last.artists);
+        assert_eq!(last.artists[0].about.as_deref(), Some("doujin circle"));
+        assert_eq!(last.artists[0].on[0].id, "ar1");
+    }
+
+    #[test]
+    fn a_shown_album_keeps_its_place_and_every_one_is_on_a_source() {
+        let album = |id: &str, title: &str, artist: &str| {
+            Item::Album(Album {
+                id: id.into(),
+                title: title.into(),
+                artist: artist.into(),
+                tracks: Vec::new(),
+            })
+        };
+        let lotus = || vec![album("l1", "Lotus Land Story", "ZUN")];
+        let source = Arc::new(Fake {
+            id: "jp",
+            answers: HashMap::from([
+                answer(
+                    "touhou",
+                    vec![
+                        album("x1", "Touhou Jazz", "Someone Else"),
+                        album("a1", "東方幻想郷", "上海アリス幻樂団"),
+                    ],
+                ),
+                answer("ZUN Lotus Land Story", lotus()),
+                answer("ZUN & Team Shanghai Alice Lotus Land Story", lotus()),
+            ]),
+            ..Default::default()
+        });
+        let credit = |name: &str, id: &str| serde_json::json!({"name": name, "artist": {"id": id, "name": name}});
+        let groups = (
+            "release-group?",
+            serde_json::json!({"release-groups": [
+                {"id": "rg-2", "title": "Lotus Land Story", "artist-credit": [credit("ZUN", "art-2")]},
+                // Another release group on the same source's album: still one row.
+                {"id": "rg-3", "title": "Lotus Land Story", "artist-credit": [
+                    {"name": "ZUN", "joinphrase": " & ", "artist": {"id": "art-2", "name": "ZUN"}},
+                    credit("Team Shanghai Alice", "art-1")]},
+                // No source has it: never shown.
+                {"id": "rg-4", "title": "Unheard", "artist-credit": [credit("ZUN", "art-2")]},
+                {"id": "rg-1", "title": "東方幻想郷", "artist-credit": [credit("Team Shanghai Alice", "art-1")]},
+            ]}),
+        );
+        let (musicbrainz, _) = musicbrainz(&[groups, aliases()], 0, 1);
+        let seen = run(&host(&[source], musicbrainz), "touhou");
+
+        for pair in seen.windows(2) {
+            let (was, now) = (&pair[0].albums, &pair[1].albums);
+            assert!(now.len() >= was.len(), "no shown album goes away");
+            for (at, album) in was.iter().enumerate() {
+                assert_eq!(album.on[0], now[at].on[0], "{} moved", album.title);
+            }
+        }
+        let last = seen.last().unwrap();
+        let shown: Vec<_> = last
+            .albums
+            .iter()
+            .map(|a| {
+                (
+                    a.title.as_str(),
+                    a.musicbrainz.as_deref(),
+                    a.on[0].id.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Touhou Jazz", None, "x1"),
+                ("東方幻想郷", Some("rg-1"), "a1"),
+                ("Lotus Land Story", Some("rg-2"), "l1"),
+            ],
+            "MusicBrainz names the source's album in place; new ones go below"
+        );
+    }
+
+    #[test]
+    #[ignore = "asks the real MusicBrainz"]
+    fn musicbrainz_finds_a_song() {
+        let last = run(&host(&[], MusicBrainz::online()), "zun bad apple")
+            .pop()
+            .unwrap();
+        assert_eq!(last.musicbrainz, MusicBrainzStatus::Done, "{last:?}");
+        assert!(
+            last.songs.iter().any(|s| s.title.contains("Bad Apple")),
+            "{last:?}"
+        );
+    }
+}

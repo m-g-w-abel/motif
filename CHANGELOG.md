@@ -21,6 +21,10 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   data streams (as usual, the lowest quality, or nothing). Sources… in a
   song's menu picks the source it always plays from, throws out a wrong
   match or takes that back, on every linked device at once.
+- **Search online**: a button in search finds songs, albums and artists
+  that aren't in your library, on MusicBrainz and your streaming sources,
+  and shows what would play each song, with its cover. Turn it off in Settings → Sources,
+  and nothing is asked online.
 
 ## Phase 7: Jam
 

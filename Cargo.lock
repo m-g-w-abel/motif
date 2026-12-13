@@ -6482,11 +6482,14 @@ dependencies = [
 name = "sources"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "engine",
  "integrations",
+ "library",
  "protocol",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "rquickjs",
+ "rustls",
  "rustypipe",
  "serde",
  "serde_json",

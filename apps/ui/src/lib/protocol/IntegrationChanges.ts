@@ -7,4 +7,4 @@ import type { ScrobbleAccount } from "./ScrobbleAccount";
  * (or the host) changed meanwhile. Of an account, only `enabled` and
  * `sign_in` are taken; the rest is the host's.
  */
-export type IntegrationChanges = { lrclib?: boolean, listenbrainz?: ScrobbleAccount, lastfm?: ScrobbleAccount, librefm?: ScrobbleAccount, discord?: boolean, };
+export type IntegrationChanges = { lrclib?: boolean, listenbrainz?: ScrobbleAccount, lastfm?: ScrobbleAccount, librefm?: ScrobbleAccount, discord?: boolean, online_search?: boolean, };

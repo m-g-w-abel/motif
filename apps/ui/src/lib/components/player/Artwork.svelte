@@ -32,7 +32,8 @@
 
   const { library } = getApp();
   const details = $derived(art !== undefined ? null : library.details(track ?? undefined));
-  const id = $derived(art !== undefined ? art : (details?.art ?? null));
+  // A track from outside the library (search online) carries its own.
+  const id = $derived(art !== undefined ? art : (details?.art ?? track?.art ?? null));
   // Still being looked up: neither the gradient nor an image yet.
   const loading = $derived(art === undefined && details === undefined);
   let failed = $state<string | null>(null);
