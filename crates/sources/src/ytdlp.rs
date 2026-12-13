@@ -1,17 +1,25 @@
-//! yt-dlp, which plays YouTube (and later other sites, #382): found here,
-//! and a song fetched whole by it into a file that is read as it grows.
+//! yt-dlp, which plays YouTube and other sites (#382): found here, a
+//! link's songs looked up, and a song fetched whole by it into a file that
+//! is read as it grows.
 
 use std::{
+    collections::{HashMap, VecDeque},
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
 use engine::ByteSource;
 use protocol::SourceStatus;
+use serde_json::Value;
+
+use crate::{Album, Item, Track};
 
 /// The oldest yt-dlp that solves YouTube's JS challenges with an outside
 /// JS runtime (EJS); older ones fail on most songs.
@@ -23,12 +31,13 @@ const STALL: Duration = Duration::from_secs(30);
 /// How often a read waiting for bytes looks again.
 const POLL: Duration = Duration::from_millis(25);
 
-/// A yt-dlp that can play YouTube here, and the JS runtime it runs.
+/// A recent yt-dlp here, and the JS runtime it runs, if any.
 #[derive(Debug, Clone, PartialEq)]
 pub struct YtDlp {
     program: PathBuf,
-    /// For `--js-runtimes`: `deno:/path` or `node:/path`.
-    js: String,
+    /// For `--js-runtimes`: `deno:/path` or `node:/path`. YouTube needs
+    /// one; most other sites don't.
+    js: Option<String>,
 }
 
 /// What was found last, by the program's path and change time: finding it
@@ -73,26 +82,55 @@ impl YtDlp {
         let node = on_path("node")
             .filter(|p| output(p, "--version").is_some_and(|v| node_recent_enough(&v)));
         let js = deno.or_else(|| node.map(|p| format!("node:{}", p.display())));
-        Ok(YtDlp {
-            program,
-            js: js.ok_or(SourceStatus::NeedsJsRuntime)?,
-        })
+        Ok(YtDlp { program, js })
     }
 
-    /// Starts fetching `url`'s audio whole into `to`: the fetch, once yt-dlp
-    /// has found the stream and said its size.
-    pub fn fetch(&self, url: &str, to: &Path) -> io::Result<Download> {
+    /// Whether it has a JS runtime to solve YouTube's challenges with.
+    pub fn has_js(&self) -> bool {
+        self.js.is_some()
+    }
+
+    /// The song or songs at `url`, as yt-dlp sees them: a playlist's songs
+    /// listed without looking each up. Blocks on the network.
+    pub fn look_up(&self, url: &str) -> Result<Item, String> {
+        let out = self
+            .command()
+            .args(["--no-warnings", "-J", "--flat-playlist", "--", url])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("can't run yt-dlp: {e}"))?;
+        if !out.status.success() {
+            return Err(last_error(&String::from_utf8_lossy(&out.stderr)));
+        }
+        parse_info(&out.stdout)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command.arg("--ignore-config");
+        if let Some(js) = &self.js {
+            command.args(["--js-runtimes", js]);
+        }
+        command
+    }
+
+    /// Starts fetching `url`'s audio, as `format` picks it, whole into `to`:
+    /// the fetch, once yt-dlp has found the stream and said its size. A
+    /// stream of no known size (most sites' HLS) is fetched to its end
+    /// first.
+    pub fn fetch(&self, url: &str, format: &str, to: &Path) -> io::Result<Download> {
         let _ = std::fs::remove_file(to);
-        let mut child = Command::new(&self.program)
+        let mut child = self
+            .command()
+            // No ffmpeg fixups: the engine reads the stream as it comes.
             .args([
-                "--ignore-config",
                 "--no-playlist",
                 "--no-part",
                 "--no-mtime",
+                "--fixup",
+                "never",
             ])
-            .args(["--js-runtimes", &self.js])
-            // Opus first (YouTube's best audio), then AAC.
-            .args(["-f", "251/bestaudio[acodec=opus]/140/bestaudio"])
+            .args(["-f", format])
             .args(["--print", "before_dl:%(filesize|NA)s"])
             .arg("--no-simulate")
             .arg("-o")
@@ -114,7 +152,7 @@ impl YtDlp {
                 if let Some(out) = stdout {
                     let _ = BufReader::new(out).read_line(&mut line);
                 }
-                let _ = said.send(line.trim().parse::<u64>().ok());
+                let _ = said.send(line.trim().to_owned());
                 let mut errors = String::new();
                 if let Some(mut err) = stderr {
                     let _ = err.read_to_string(&mut errors);
@@ -133,12 +171,17 @@ impl YtDlp {
             done,
         };
         match size.recv_timeout(Duration::from_secs(60)) {
-            Ok(Some(len)) => {
-                fetch.len = len;
+            Ok(said) if said.parse::<u64>().is_ok() => {
+                fetch.len = said.parse().unwrap_or_default();
                 Ok(fetch)
             }
-            // shortcut: a stream without an exact size fails (an approximate one would cut it short); YouTube's audio streams all have one.
-            Ok(None) => {
+            // shortcut: no known size (an approximate one would cut it short) plays once fetched whole; streams as it grows if the engine learns unknown lengths.
+            Ok(said) if said == "NA" => {
+                fetch.whole()?;
+                fetch.len = fetch.here();
+                Ok(fetch)
+            }
+            Ok(_) => {
                 // It said nothing: it failed, and is ending.
                 let waited = Instant::now();
                 while fetch.ended().is_none() && waited.elapsed() < Duration::from_secs(5) {
@@ -187,6 +230,144 @@ impl Download {
     /// Bytes in the file now.
     fn here(&self) -> u64 {
         self.path.metadata().map_or(0, |m| m.len())
+    }
+
+    /// Waits for the fetch to end well: an error if it fails or stalls.
+    fn whole(&self) -> io::Result<()> {
+        let (mut had, mut since) = (0, Instant::now());
+        loop {
+            match self.ended() {
+                Some(Ok(())) => return Ok(()),
+                Some(Err(err)) => return Err(io::Error::other(err)),
+                None => {}
+            }
+            let here = self.here();
+            if here != had {
+                (had, since) = (here, Instant::now());
+            } else if since.elapsed() > STALL {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the song stopped coming",
+                ));
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+/// Songs being fetched by yt-dlp, by key, each with what its source keeps
+/// of it (`T`), shared by every stream of each.
+pub struct Fetches<T> {
+    /// Where songs are fetched to.
+    dir: PathBuf,
+    songs: Mutex<HashMap<String, (Weak<Download>, T)>>,
+    /// The songs opened last, kept a while with no stream open: the engine
+    /// opens a song, drops it and opens it again to find its decoder, and
+    /// going back a song or two should not fetch it again.
+    kept: Mutex<VecDeque<Arc<Download>>>,
+    /// One fetch starting per song at a time: a second open (a preload and
+    /// a play, a retry) waits for it and shares it.
+    starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Numbers each fetch's file.
+    pub(crate) count: AtomicU64,
+}
+
+impl<T: Clone> Fetches<T> {
+    /// Fetches songs into `dir`, emptied first (a crash leaves files there).
+    pub fn new(dir: PathBuf) -> Self {
+        let _ = std::fs::remove_dir_all(&dir);
+        Self {
+            dir,
+            songs: Mutex::default(),
+            kept: Mutex::default(),
+            starting: Mutex::default(),
+            count: AtomicU64::new(0),
+        }
+    }
+
+    /// Song `key` being fetched, or fetched from now by `start` into the
+    /// file it is given, and what was kept with it.
+    pub fn get(
+        &self,
+        key: &str,
+        start: impl FnOnce(&Path) -> io::Result<(Download, T)>,
+    ) -> io::Result<(Arc<Download>, T)> {
+        let gate = {
+            let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            starting.retain(|_, gate| Arc::strong_count(gate) > 1);
+            starting.entry(key.to_owned()).or_default().clone()
+        };
+        let _one = gate.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((download, kept)) = songs.get(key)
+                && let Some(download) = download.upgrade()
+                && !matches!(download.ended(), Some(Err(_)))
+            {
+                self.keep(&download);
+                return Ok((download, kept.clone()));
+            }
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        let n = self.count.fetch_add(1, Ordering::Relaxed);
+        let (download, kept) = start(&self.dir.join(format!("{n}")))?;
+        let download = Arc::new(download);
+        let mut songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
+        songs.retain(|_, (d, _)| d.strong_count() > 0);
+        songs.insert(key.to_owned(), (Arc::downgrade(&download), kept.clone()));
+        drop(songs);
+        self.keep(&download);
+        Ok((download, kept))
+    }
+
+    /// Keeps `download` as the newest of the last three songs opened.
+    fn keep(&self, download: &Arc<Download>) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|d| !Arc::ptr_eq(d, download));
+        kept.push_back(download.clone());
+        if kept.len() > 3 {
+            kept.pop_front();
+        }
+    }
+}
+
+/// What `yt-dlp -J --flat-playlist` printed: a song, or a playlist as an
+/// album of the songs it lists. A song's id is its page's URL.
+fn parse_info(json: &[u8]) -> Result<Item, String> {
+    let info: Value = serde_json::from_slice(json).map_err(|e| format!("yt-dlp printed {e}"))?;
+    let text = |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let track = |v: &Value| -> Option<Track> {
+        let id = text(v, "webpage_url").or_else(|| text(v, "url"))?;
+        Some(Track {
+            title: text(v, "track")
+                .or_else(|| text(v, "title"))
+                .or_else(|| text(v, "id"))
+                .unwrap_or_else(|| id.clone()),
+            artist: ["artist", "creator", "uploader", "channel"]
+                .into_iter()
+                .find_map(|key| text(v, key))
+                .unwrap_or_default(),
+            album: text(v, "album"),
+            duration_ms: v["duration"].as_f64().map(|s| (s * 1000.0).round() as u64),
+            art: text(v, "thumbnail"),
+            id,
+        })
+    };
+    match info["_type"].as_str() {
+        Some("playlist") => Ok(Item::Album(Album {
+            id: text(&info, "webpage_url").unwrap_or_default(),
+            title: text(&info, "title").unwrap_or_default(),
+            artist: text(&info, "uploader").unwrap_or_default(),
+            tracks: info["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(track)
+                .collect(),
+        })),
+        _ => track(&info)
+            .map(Item::Track)
+            .ok_or_else(|| "yt-dlp found no page for it".into()),
     }
 }
 
@@ -341,6 +522,102 @@ mod tests {
         assert!(node_recent_enough("v22.0.0"));
         assert!(!node_recent_enough("v20.11.1"));
         assert!(!node_recent_enough(""));
+    }
+
+    #[test]
+    fn a_links_song_is_found_by_its_page_with_who_made_it() {
+        // Trimmed from what yt-dlp 2026.12.12 printed for these.
+        let niconico = br#"{"_type": "video", "id": "sm9", "title": "Let's Go! Onmyoji", "uploader": "nakano", "duration": 320, "thumbnail": "https://example.org/sm9.jpg", "webpage_url": "https://www.nicovideo.jp/watch/sm9", "url": "https://example.org/stream.m3u8"}"#;
+        assert_eq!(
+            parse_info(niconico).unwrap(),
+            Item::Track(Track {
+                id: "https://www.nicovideo.jp/watch/sm9".into(),
+                title: "Let's Go! Onmyoji".into(),
+                artist: "nakano".into(),
+                album: None,
+                duration_ms: Some(320_000),
+                art: Some("https://example.org/sm9.jpg".into()),
+            })
+        );
+        let mixcloud = br#"{"_type": "video", "id": "a_mix", "title": "Cryptkeeper", "artist": "Porter Robinson, Enei", "uploader": "dholbach", "duration": 3723.4, "webpage_url": "https://www.mixcloud.com/dholbach/cryptkeeper/"}"#;
+        let Item::Track(mix) = parse_info(mixcloud).unwrap() else {
+            panic!("a song");
+        };
+        assert_eq!(
+            mix.artist, "Porter Robinson, Enei",
+            "the artist over the uploader"
+        );
+        assert_eq!(mix.duration_ms, Some(3_723_400));
+        assert!(parse_info(b"{}").is_err(), "no page, nothing to play");
+        assert!(parse_info(b"WARNING: x").is_err());
+    }
+
+    #[test]
+    fn a_links_playlist_is_an_album_of_its_songs() {
+        let uploads = br#"{"_type": "playlist", "id": "dholbach_uploads", "title": "dholbach (uploads)", "webpage_url": "https://www.mixcloud.com/dholbach/", "entries": [
+            {"_type": "url", "id": "dholbach_one", "title": null, "url": "https://www.mixcloud.com/dholbach/one/"},
+            {"_type": "url", "id": "dholbach_two", "title": "Two", "duration": 60, "url": "https://www.mixcloud.com/dholbach/two/"},
+            {"_type": "url", "id": "no_page"}]}"#;
+        let Item::Album(album) = parse_info(uploads).unwrap() else {
+            panic!("an album");
+        };
+        assert_eq!(album.title, "dholbach (uploads)");
+        assert_eq!(album.id, "https://www.mixcloud.com/dholbach/");
+        let songs: Vec<_> = album.tracks.iter().map(|t| (&*t.id, &*t.title)).collect();
+        assert_eq!(
+            songs,
+            [
+                ("https://www.mixcloud.com/dholbach/one/", "dholbach_one"),
+                ("https://www.mixcloud.com/dholbach/two/", "Two"),
+            ]
+        );
+    }
+
+    /// A stand-in for yt-dlp that says `size`, then writes `abc`, waits,
+    /// and writes `def` to where `-o` says.
+    fn fake(name: &str, size: &str) -> YtDlp {
+        let program = scratch(name);
+        let script = format!(
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\necho {size}\nprintf abc > \"$2\"\nsleep 0.3\nprintf def >> \"$2\"\n"
+        );
+        // Written by a child: a file this process has open for writing
+        // can't run while another test forks ("text file busy").
+        let written = Command::new("sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod +x \"$2\"", "sh"])
+            .arg(script)
+            .arg(&program)
+            .status();
+        assert!(written.unwrap().success());
+        YtDlp { program, js: None }
+    }
+
+    #[test]
+    fn a_stream_of_no_known_size_is_fetched_whole_then_read() {
+        let ytdlp = fake("unsized", "NA");
+        let download = Arc::new(
+            ytdlp
+                .fetch("x", "bestaudio", &scratch("unsized-out"))
+                .unwrap(),
+        );
+        assert_eq!(download.ended(), Some(Ok(())), "fetched to its end");
+        let mut got = Vec::new();
+        download.reader().read_to_end(&mut got).unwrap();
+        assert_eq!(got, b"abcdef");
+        assert_eq!(download.reader().byte_len(), 6);
+    }
+
+    #[test]
+    fn a_stream_of_known_size_is_read_as_it_comes() {
+        let ytdlp = fake("sized", "6");
+        let download = Arc::new(
+            ytdlp
+                .fetch("x", "bestaudio", &scratch("sized-out"))
+                .unwrap(),
+        );
+        assert_eq!(download.ended(), None, "still fetching");
+        let mut got = Vec::new();
+        download.reader().read_to_end(&mut got).unwrap();
+        assert_eq!(got, b"abcdef");
     }
 
     #[test]

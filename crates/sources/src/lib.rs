@@ -3,6 +3,7 @@
 //! sign-ins and turns a source's song into something the engine plays. The
 //! engine knows none of this: the server's resolver asks [`Sources::stream`].
 
+mod links;
 mod online;
 mod tone;
 mod youtube;
@@ -24,6 +25,7 @@ use protocol::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+pub use links::Links;
 pub use online::MusicBrainz;
 pub use tone::Tone;
 pub use youtube::YouTube;
@@ -33,10 +35,13 @@ pub use youtube::YouTube;
 const FILE: &str = "sources.json";
 
 /// The sources this build has, with `dir` the data directory: YouTube
-/// Music, and the test tone in dev builds.
+/// Music, other sites' links, and the test tone in dev builds.
 pub fn built_in(dir: &Path) -> Vec<Arc<dyn Source>> {
-    let mut sources: Vec<Arc<dyn Source>> =
-        vec![Arc::new(YouTube::new(dir.join("sources").join("youtube")))];
+    let dir = dir.join("sources");
+    let mut sources: Vec<Arc<dyn Source>> = vec![
+        Arc::new(YouTube::new(dir.join("youtube"))),
+        Arc::new(Links::new(dir.join("links"))),
+    ];
     if cfg!(debug_assertions) {
         sources.push(Arc::new(Tone::new("tone", true)));
     }
@@ -139,6 +144,12 @@ pub trait Source: Send + Sync + 'static {
 
     /// Whether [`Source::search`] finds a song by its ISRC, given in quotes.
     fn searches_isrc(&self) -> bool {
+        false
+    }
+
+    /// Whether [`Source::search`] looks up a pasted link (`https://…`):
+    /// a link is searched for on these sources only.
+    fn takes_links(&self) -> bool {
         false
     }
 

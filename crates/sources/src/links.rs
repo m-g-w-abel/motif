@@ -1,0 +1,128 @@
+//! Other sites (#382): any page yt-dlp plays (Niconico, Mixcloud,
+//! Bilibili, SoundCloud, …), pasted into search as a link. A song's id is
+//! its page's URL; there is no searching by words.
+
+use std::{io, path::PathBuf, sync::Arc};
+
+use engine::Opened;
+use protocol::SourceStatus;
+
+use crate::{
+    Album, Item, Source, Track,
+    online::is_link,
+    ytdlp::{Fetches, YtDlp},
+};
+
+pub struct Links {
+    fetches: Fetches<()>,
+}
+
+impl Links {
+    /// Fetches songs into `dir`, emptied first.
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            fetches: Fetches::new(dir),
+        }
+    }
+
+    fn look_up(&self, url: &str) -> Result<Item, String> {
+        YtDlp::find()
+            .map_err(|status| format!("{status:?}"))?
+            .look_up(url)
+    }
+}
+
+impl Source for Links {
+    fn id(&self) -> &'static str {
+        "links"
+    }
+
+    fn name(&self) -> &'static str {
+        "Other sites (yt-dlp)"
+    }
+
+    fn status(&self) -> SourceStatus {
+        match YtDlp::find() {
+            Ok(_) => SourceStatus::Working,
+            Err(status) => status,
+        }
+    }
+
+    fn takes_links(&self) -> bool {
+        true
+    }
+
+    fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
+        match is_link(query) {
+            true => Ok(vec![self.look_up(query)?]),
+            false => Ok(Vec::new()),
+        }
+    }
+
+    fn track(&self, id: &str, _: Option<&str>) -> Result<Track, String> {
+        match self.look_up(id)? {
+            Item::Track(track) => Ok(track),
+            _ => Err("that link is a playlist, not a song".into()),
+        }
+    }
+
+    fn album(&self, id: &str, _: Option<&str>) -> Result<Album, String> {
+        match self.look_up(id)? {
+            Item::Album(album) => Ok(album),
+            _ => Err("that link is a song, not a playlist".into()),
+        }
+    }
+
+    fn open(&self, id: &str, _: Option<&str>) -> io::Result<Opened> {
+        let (download, ()) = self.fetches.get(id, |file| {
+            let ytdlp = YtDlp::find().map_err(|status| io::Error::other(format!("{status:?}")))?;
+            Ok((ytdlp.fetch(id, "bestaudio/best", file)?, ()))
+        })?;
+        Ok(Opened::Bytes(Box::new(Arc::clone(&download).reader())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays links for real, through yt-dlp on PATH:
+    /// `cargo test -p sources -- --ignored`.
+    #[test]
+    #[ignore = "reaches Niconico and Mixcloud; needs a recent yt-dlp"]
+    fn niconico_and_mixcloud_links_play() {
+        let dir = std::env::temp_dir().join(format!("motif-links-{}", std::process::id()));
+        let links = Arc::new(Links::new(dir.clone()));
+        for (link, seconds) in [
+            ("https://www.nicovideo.jp/watch/sm9", 320.0),
+            ("https://www.mixcloud.com/dholbach/cryptkeeper/", 3723.0),
+        ] {
+            let found = links.search(link, None).unwrap();
+            let [Item::Track(song)] = &found[..] else {
+                panic!("one song: {found:?}");
+            };
+            assert_eq!(song.id, link);
+            let opener = links.clone();
+            let id = song.id.clone();
+            let stream = engine::Source::Stream {
+                name: format!("links:{link}"),
+                open: Arc::new(move || opener.open(&id, None)),
+                streamed: tokio::sync::watch::channel(None).1,
+                observe: None,
+            };
+            let plugins = engine::audio::decoder::all();
+            let mut song = engine::audio::decoder::open(&stream, &plugins).unwrap();
+            let (rate, channels) = (song.sample_rate() as f64, song.channels() as f64);
+            let reached = song.seek(std::time::Duration::from_secs(60)).unwrap();
+            assert!(reached.as_secs_f64() > 59.0, "seeks: {reached:?}");
+            let mut out = Vec::new();
+            while song.decode(&mut out).unwrap() {}
+            let heard = 60.0 + out.len() as f64 / (rate * channels);
+            assert!(
+                (heard - seconds).abs() < 3.0,
+                "{link}: {heard} s of {seconds}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
