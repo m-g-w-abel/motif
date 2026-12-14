@@ -33,6 +33,8 @@ const AFTER_FAILING: Duration = Duration::from_secs(10 * 60);
 /// The most bytes read of one file (yt-dlp's builds are about 40 MB).
 const MAX_FILE: u64 = 256 << 20;
 /// Its mtime is when the copy was last checked.
+/// Touched when a check for an update ends well; holds when the release
+/// installed was signed (seconds since 1970), so an older one isn't put back.
 const STAMP: &str = "checked";
 /// Where to get the Android companion app.
 pub const COMPANION_PAGE: &str = "https://github.com/m-g-w-abel/motif/releases/latest";
@@ -96,12 +98,24 @@ impl Companion {
     /// unpacked into `files` (once per `version` of the app), with `tmp`
     /// for temporary files.
     pub fn unpacked(lib: &Path, version: &str, files: &Path, tmp: &Path) -> Result<Self, String> {
+        /// Unpacks that failed, by folder and version: not tried again
+        /// (each try rewrites tens of MB) until the companion changes.
+        static FAILED: Mutex<Vec<(PathBuf, String, String)>> = Mutex::new(Vec::new());
         let into = files.join("ytdlp-python");
         let stamp = into.join(".version");
+        // Held while unpacking: everything asking at once waits for one unpack.
+        let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((.., err)) = failed.iter().find(|(i, v, _)| *i == into && v == version) {
+            return Err(err.clone());
+        }
         if std::fs::read_to_string(&stamp).ok().as_deref() != Some(version) {
             let _ = std::fs::remove_dir_all(&into);
-            unpack(&lib.join("libpython.zip.so"), &into)?;
-            std::fs::write(&stamp, version).map_err(|e| e.to_string())?;
+            let unpacked = unpack(&lib.join("libpython.zip.so"), &into)
+                .and_then(|()| std::fs::write(&stamp, version).map_err(|e| e.to_string()));
+            if let Err(err) = unpacked {
+                failed.push((into, version.to_owned(), err.clone()));
+                return Err(err);
+            }
         }
         Ok(Self {
             python: lib.join("libpython.so"),
@@ -113,25 +127,25 @@ impl Companion {
 }
 
 /// Unpacks zip file `zip` into `into`, its symlinks as symlinks. Nothing
-/// may land outside `into`, nor point out of it.
+/// may land outside `into`, nor point out of it, nor overwrite anything.
 fn unpack(zip: &Path, into: &Path) -> Result<(), String> {
     let file = std::fs::File::open(zip).map_err(|e| format!("{}: {e}", zip.display()))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(into).map_err(|e| e.to_string())?;
+    let real = into.canonicalize().map_err(|e| e.to_string())?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let shown = entry.name().map(|n| n.into_owned()).unwrap_or_default();
         let name = entry
             .enclosed_name()
             .ok_or_else(|| format!("{shown} would land outside"))?;
-        let path = into.join(&name);
         if entry.is_dir() {
-            std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+            folder(into, &real, &name).map_err(|e| format!("{shown}: {e}"))?;
             continue;
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
+        let parent = folder(into, &real, name.parent().unwrap_or(Path::new("")))
+            .map_err(|e| format!("{shown}: {e}"))?;
+        let path = parent.join(name.file_name().unwrap_or_default());
         if entry.is_symlink() {
             let mut target = String::new();
             entry
@@ -145,7 +159,8 @@ fn unpack(zip: &Path, into: &Path) -> Result<(), String> {
             std::os::unix::fs::symlink(&target, &path).map_err(|e| e.to_string())?;
             continue;
         }
-        let mut out = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+        // Never through a link already there.
+        let mut out = std::fs::File::create_new(&path).map_err(|e| format!("{shown}: {e}"))?;
         std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
@@ -155,6 +170,28 @@ fn unpack(zip: &Path, into: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Folder `rel` in `into` (really at `real`), made where missing: an error
+/// if it is reached through a link that leads outside (links pointing
+/// within, one through another, can).
+fn folder(into: &Path, real: &Path, rel: &Path) -> Result<PathBuf, String> {
+    let mut at = into.to_owned();
+    for part in rel.components() {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_symlink() => {
+                let to = at.canonicalize().map_err(|e| e.to_string())?;
+                if !to.starts_with(real) || !to.is_dir() {
+                    return Err("a link leads outside".into());
+                }
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err("not a folder".into()),
+            Err(_) => std::fs::create_dir(&at).map_err(|e| e.to_string())?,
+        }
+    }
+    Ok(at)
 }
 
 /// Whether relative path `path` stays in its folder, `..` and all.
@@ -343,7 +380,14 @@ impl AddOn {
         }
         let sums = (self.fetch)(&format!("{RELEASES}SHA2-256SUMS"))?;
         let signature = (self.fetch)(&format!("{RELEASES}SHA2-256SUMS.sig"))?;
-        verify(&sums, &signature)?;
+        let signed = verify(&sums, &signature)?;
+        let stamp = self.dir.join(STAMP);
+        let had = std::fs::read_to_string(&stamp)
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok());
+        if had.is_some_and(|had| signed < had) {
+            return Err("yt-dlp's release is older than the one installed; not installed".into());
+        }
         let sums = String::from_utf8(sums).map_err(|_| "yt-dlp's checksums aren't text")?;
         let want =
             hash_for(&sums, asset).ok_or(format!("yt-dlp's checksums don't list {asset}"))?;
@@ -351,7 +395,7 @@ impl AddOn {
         if let Some((name, want)) = self.quickjs {
             self.put(name, &format!("{QUICKJS}{name}"), want)?;
         }
-        std::fs::write(self.dir.join(STAMP), b"").map_err(|e| e.to_string())
+        std::fs::write(stamp, signed.to_string()).map_err(|e| e.to_string())
     }
 
     /// Fetches `url` into `name` unless it is there with SHA-256 `want`.
@@ -391,13 +435,19 @@ fn install(path: &Path, bytes: &[u8], want: &str) -> Result<(), String> {
 }
 
 /// Whether `signature` is a good signature of `sums` by yt-dlp's key.
-fn verify(sums: &[u8], signature: &[u8]) -> Result<(), String> {
+/// Checks `signature` on `sums` against yt-dlp's key: when it was signed,
+/// in seconds since 1970.
+fn verify(sums: &[u8], signature: &[u8]) -> Result<u32, String> {
     let (key, _) = SignedPublicKey::from_string(KEY).map_err(|e| format!("yt-dlp's key: {e}"))?;
     let signature = DetachedSignature::from_bytes(signature)
         .map_err(|e| format!("yt-dlp's checksums have no signature: {e}"))?;
     signature
         .verify(&key, sums)
-        .map_err(|_| "yt-dlp's checksums aren't signed by yt-dlp; not installed".into())
+        .map_err(|_| "yt-dlp's checksums aren't signed by yt-dlp; not installed")?;
+    let signed = signature.signature.created();
+    signed
+        .map(|t| t.as_secs())
+        .ok_or_else(|| "yt-dlp's signature isn't dated".into())
 }
 
 /// The SHA-256 SHA2-256SUMS lists for file `name`.
@@ -511,6 +561,20 @@ mod tests {
     }
 
     #[test]
+    fn a_release_older_than_the_one_installed_isnt_put_back() {
+        let (add_on, asked) = served(
+            "older",
+            vec![("SUMS", SUMS.to_vec()), ("SUMS.sig", SIGNATURE.to_vec())],
+        );
+        std::fs::create_dir_all(&add_on.dir).unwrap();
+        let signed = verify(SUMS, SIGNATURE).unwrap();
+        std::fs::write(add_on.dir.join(STAMP), (signed + 1).to_string()).unwrap();
+        let err = add_on.update().unwrap_err();
+        assert!(err.contains("older"), "{err}");
+        assert_eq!(asked.lock().unwrap().len(), 2, "the program isn't fetched");
+    }
+
+    #[test]
     fn checksums_not_signed_by_yt_dlp_fetch_nothing() {
         let mut forged = SUMS.to_vec();
         forged.extend_from_slice(b"\n");
@@ -605,15 +669,43 @@ mod tests {
             ("escape", vec![("../evil", "x", false)]),
             ("absolute-link", vec![("usr/lib/x", "/etc/passwd", true)]),
             ("climbing-link", vec![("usr/x", "../../x", true)]),
+            // Each link stays within as written, but through the first the
+            // second climbs out.
+            (
+                "chained-links",
+                vec![
+                    ("a/b", "..", true),
+                    ("a/b/c", "..", true),
+                    ("a/b/c/motif-chained-escape", "x", false),
+                ],
+            ),
         ] {
             let into = scratch(&format!("unpack-{name}"));
             let err = unpack(&zipped(name, &entries), &into).unwrap_err();
             assert!(err.contains("outside"), "{name}: {err}");
             assert!(!into.join("../evil").exists());
+            assert!(!into.join("../motif-chained-escape").exists());
         }
         let into = scratch("unpack-inside");
         unpack(&zipped("inside", &[("usr/lib/x", "../bin/y", true)]), &into).unwrap();
         assert!(into.join("usr/lib/x").is_symlink(), "a link within stays");
+    }
+
+    #[test]
+    fn a_companion_that_wont_unpack_isnt_tried_again_until_it_changes() {
+        let lib = scratch("broken-lib");
+        let files = scratch("broken-files");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("libpython.zip.so"), "not a zip").unwrap();
+        assert!(Companion::unpacked(&lib, "1", &files, Path::new("/tmp")).is_err());
+        let zip = zipped("mended", &[("usr/bin/python3", "#!", false)]);
+        std::fs::rename(&zip, lib.join("libpython.zip.so")).unwrap();
+        assert!(
+            Companion::unpacked(&lib, "1", &files, Path::new("/tmp")).is_err(),
+            "tried again"
+        );
+        Companion::unpacked(&lib, "2", &files, Path::new("/tmp")).unwrap();
+        assert!(files.join("ytdlp-python/usr/bin/python3").exists());
     }
 
     /// Fetches the real release and QuickJS: `cargo test -p sources -- --ignored`.

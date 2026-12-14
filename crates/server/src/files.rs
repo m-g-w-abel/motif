@@ -154,8 +154,10 @@ pub(crate) struct Pace {
 }
 
 /// Whether the engine with a key may have this engine's track with an id:
-/// a linked one any, a jam guest playing along what plays (listen.rs).
-pub(crate) type May = Arc<dyn Fn(&str, i64) -> bool + Send + Sync>;
+/// a linked one any, a jam guest playing along what plays (listen.rs). With
+/// no id, whether it is a linked engine that syncs: only those may have
+/// links looked up and sources' songs fetched here.
+pub(crate) type May = Arc<dyn Fn(&str, Option<i64>) -> bool + Send + Sync>;
 
 /// Answers range requests on `conn` from a linked engine (while `may` says
 /// it is) until it closes.
@@ -187,11 +189,11 @@ pub(crate) async fn serve(
                 // Takes seconds: it holds no slot.
                 Ok(Ok(Ask::LookUp(look_up))) => {
                     drop(slot);
-                    let allowed = may(&peer, 0);
+                    let allowed = may(&peer, None);
                     answer_look_up(&store, allowed, look_up.look_up, send).await
                 }
                 Ok(Ok(Ask::Range(range))) => {
-                    let allowed = may(&peer, range.id);
+                    let allowed = may(&peer, Some(range.id));
                     if let Some(pace) = &pace {
                         pace.served
                             .lock()
@@ -206,7 +208,9 @@ pub(crate) async fn serve(
                 // Lasts as long as the track plays: it holds no slot.
                 Ok(Ok(Ask::Opus(opus))) => {
                     drop(slot);
-                    let allowed = may(&peer, opus.id);
+                    // A source's song is fetched for linked engines only: a
+                    // jam guest naming the playing id mustn't send yt-dlp anywhere.
+                    let allowed = may(&peer, opus.song.is_none().then_some(opus.id));
                     encode(library, store, allowed, opus, send).await
                 }
                 Ok(Err(err)) => Err(err),
@@ -2891,6 +2895,65 @@ pub(crate) mod tests {
         for dir in [dir_a, dir_b] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jam_guest_cant_have_a_sources_song_or_a_link_looked_up() {
+        use sources::{Sources, Tone};
+        let (library, dir) = library("guest", &[("a.wav", wav(1))]).await;
+        let playing = ids(&library)[0];
+        let ask = |guest: bool| {
+            let library = library.clone();
+            async move {
+                let (owner, reader) = (endpoint(1).await, endpoint(2).await);
+                let store = test_store();
+                let tone = Tone::new("links", false).taking_links();
+                store.set_sources(Sources::offline(vec![Arc::new(tone)]));
+                // A jam guest may have what plays; a linked engine anything.
+                let may: May = Arc::new(move |_, id| !guest || id == Some(playing));
+                let serving = owner.clone();
+                tokio::spawn(async move {
+                    while let Some((_, conn)) = serving.accept().await {
+                        tokio::spawn(serve(
+                            library.clone(),
+                            conn,
+                            may.clone(),
+                            None,
+                            store.clone(),
+                        ));
+                    }
+                });
+                let conn = reader
+                    .connect(&owner.key(), &loopback(&owner), Alpn::Files)
+                    .await
+                    .unwrap();
+                let (mut send, mut recv) = conn.open_bi().await.unwrap();
+                let song = SourceSong {
+                    source: "links".into(),
+                    id: "440".into(),
+                };
+                let opus = Opus {
+                    id: playing,
+                    from_ms: 0,
+                    quality: Quality::Opus128,
+                    song: Some(song),
+                };
+                write(&mut send, &opus).await.unwrap();
+                send.finish().unwrap();
+                let sent: Result<Sent, String> = read(&mut recv).await.unwrap();
+                let (mut send, mut recv) = conn.open_bi().await.unwrap();
+                let link = LookUp {
+                    look_up: "https://tone.test/440".into(),
+                };
+                write(&mut send, &link).await.unwrap();
+                send.finish().unwrap();
+                let found: Result<protocol::OnlineResults, String> = read(&mut recv).await.unwrap();
+                (sent.is_ok(), found.is_ok())
+            }
+        };
+        assert_eq!(ask(false).await, (true, true), "a linked engine is refused");
+        assert_eq!(ask(true).await, (false, false), "a jam guest isn't refused");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Frames in a browser guest's audio messages ([`crate::listen::audio`]).

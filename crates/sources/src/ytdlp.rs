@@ -30,6 +30,11 @@ const OLDEST_NODE: u32 = 22;
 const STALL: Duration = Duration::from_secs(30);
 /// How often a read waiting for bytes looks again.
 const POLL: Duration = Duration::from_millis(25);
+/// The most of a song of no known size fetched whole before it plays: a
+/// stream that goes on (a live one slipping past) mustn't fill the disk.
+const MAX_WHOLE: u64 = 1 << 30;
+/// How long looking a link up may take (a linked engine asking waits as long).
+const LOOK_UP: Duration = Duration::from_secs(90);
 
 /// A recent yt-dlp here, and the JS runtime it runs, if any.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,12 +145,9 @@ impl YtDlp {
     /// The song or songs at `url`, as yt-dlp sees them: a playlist's songs
     /// listed without looking each up. Blocks on the network.
     pub fn look_up(&self, url: &str) -> Result<Item, String> {
-        let out = self
-            .command()
-            .args(["--no-warnings", "-J", "--flat-playlist", "--", url])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("can't run yt-dlp: {e}"))?;
+        let mut command = self.command();
+        command.args(["--no-warnings", "-J", "--flat-playlist", "--", url]);
+        let out = output_within(command, LOOK_UP).map_err(|e| format!("can't run yt-dlp: {e}"))?;
         if !out.status.success() {
             return Err(last_error(&String::from_utf8_lossy(&out.stderr)));
         }
@@ -194,6 +196,8 @@ impl YtDlp {
                 "never",
             ])
             .args(["-f", format])
+            // A live stream never ends: it can't be fetched whole.
+            .args(["--match-filter", "!is_live"])
             .args(["--print", "before_dl:%(filesize|NA)s"])
             .arg("--no-simulate")
             .arg("-o")
@@ -240,7 +244,7 @@ impl YtDlp {
             }
             // shortcut: no known size (an approximate one would cut it short) plays once fetched whole; streams as it grows if the engine learns unknown lengths.
             Ok(said) if said == "NA" => {
-                fetch.whole()?;
+                fetch.whole(MAX_WHOLE)?;
                 fetch.len = fetch.here();
                 Ok(fetch)
             }
@@ -251,10 +255,9 @@ impl YtDlp {
                     std::thread::sleep(POLL);
                 }
                 Err(io::Error::other(
-                    fetch
-                        .ended()
-                        .and_then(Result::err)
-                        .unwrap_or_else(|| "yt-dlp found no audio stream of a known size".into()),
+                    fetch.ended().and_then(Result::err).unwrap_or_else(|| {
+                        "yt-dlp found no audio stream (live ones can't play)".into()
+                    }),
                 ))
             }
             Err(_) => Err(io::Error::new(
@@ -295,8 +298,9 @@ impl Download {
         self.path.metadata().map_or(0, |m| m.len())
     }
 
-    /// Waits for the fetch to end well: an error if it fails or stalls.
-    fn whole(&self) -> io::Result<()> {
+    /// Waits for the fetch to end well: an error if it fails, stalls or
+    /// grows past `max` bytes.
+    fn whole(&self, max: u64) -> io::Result<()> {
         let (mut had, mut since) = (0, Instant::now());
         loop {
             match self.ended() {
@@ -305,6 +309,9 @@ impl Download {
                 None => {}
             }
             let here = self.here();
+            if here > max {
+                return Err(io::Error::other("too long to fetch whole (a live stream?)"));
+            }
             if here != had {
                 (had, since) = (here, Instant::now());
             } else if since.elapsed() > STALL {
@@ -399,7 +406,14 @@ impl<T: Clone> Fetches<T> {
 fn parse_info(json: &[u8]) -> Result<Item, String> {
     let info: Value = serde_json::from_slice(json).map_err(|e| format!("yt-dlp printed {e}"))?;
     let text = |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let live = |v: &Value| {
+        v["is_live"].as_bool() == Some(true)
+            || matches!(v["live_status"].as_str(), Some("is_live" | "is_upcoming"))
+    };
     let track = |v: &Value| -> Option<Track> {
+        if live(v) {
+            return None;
+        }
         let id = text(v, "webpage_url").or_else(|| text(v, "url"))?;
         Some(Track {
             title: text(v, "track")
@@ -428,6 +442,7 @@ fn parse_info(json: &[u8]) -> Result<Item, String> {
                 .filter_map(track)
                 .collect(),
         })),
+        _ if live(&info) => Err("live streams can't play".into()),
         _ => track(&info)
             .map(Item::Track)
             .ok_or_else(|| "yt-dlp found no page for it".into()),
@@ -598,6 +613,44 @@ fn node_recent_enough(version: &str) -> bool {
     major.and_then(|m| m.parse::<u32>().ok()) >= Some(OLDEST_NODE)
 }
 
+/// What `command` printed, once it ends; killed if it takes over `limit`.
+fn output_within(mut command: Command, limit: Duration) -> io::Result<std::process::Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = read(child.stdout.take().map(|p| Box::new(p) as _));
+    let stderr = read(child.stderr.take().map(|p| Box::new(p) as _));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "it took too long"));
+        }
+        std::thread::sleep(POLL);
+    };
+    let joined = |t: std::thread::JoinHandle<Vec<u8>>| t.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout: joined(stdout),
+        stderr: joined(stderr),
+    })
+}
+
 /// yt-dlp's last `ERROR:` line, else its last line.
 fn last_error(stderr: &str) -> String {
     let mut lines = stderr.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -654,6 +707,8 @@ mod tests {
         );
         assert_eq!(mix.duration_ms, Some(3_723_400));
         assert!(parse_info(b"{}").is_err(), "no page, nothing to play");
+        let live = br#"{"_type": "video", "id": "l", "is_live": true, "webpage_url": "https://example.org/l"}"#;
+        assert_eq!(parse_info(live), Err("live streams can't play".into()));
         assert!(parse_info(b"WARNING: x").is_err());
     }
 
@@ -662,7 +717,8 @@ mod tests {
         let uploads = br#"{"_type": "playlist", "id": "dholbach_uploads", "title": "dholbach (uploads)", "webpage_url": "https://www.mixcloud.com/dholbach/", "entries": [
             {"_type": "url", "id": "dholbach_one", "title": null, "url": "https://www.mixcloud.com/dholbach/one/"},
             {"_type": "url", "id": "dholbach_two", "title": "Two", "duration": 60, "url": "https://www.mixcloud.com/dholbach/two/"},
-            {"_type": "url", "id": "no_page"}]}"#;
+            {"_type": "url", "id": "no_page"},
+            {"_type": "url", "id": "on_air", "live_status": "is_live", "url": "https://www.mixcloud.com/live/dholbach/"}]}"#;
         let Item::Album(album) = parse_info(uploads).unwrap() else {
             panic!("an album");
         };
@@ -733,6 +789,20 @@ mod tests {
     }
 
     #[test]
+    fn a_look_up_that_takes_too_long_is_stopped() {
+        let mut quick = Command::new("echo");
+        quick.arg("hi");
+        let out = output_within(quick, Duration::from_secs(5)).unwrap();
+        assert_eq!(out.stdout, b"hi\n");
+        let mut slow = Command::new("sleep");
+        slow.arg("30");
+        let started = Instant::now();
+        let err = output_within(slow, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5), "not stopped");
+    }
+
+    #[test]
     fn yt_dlps_error_is_its_last_error_line() {
         let stderr = "WARNING: a warning\nERROR: [youtube] x: Video unavailable\n";
         assert_eq!(last_error(stderr), "[youtube] x: Video unavailable");
@@ -781,6 +851,18 @@ mod tests {
         drop(reader);
         drop(download);
         assert!(!path.exists(), "the file goes with the last reader");
+    }
+
+    #[test]
+    fn a_song_of_no_known_size_that_grows_too_long_is_given_up() {
+        let path = scratch("endless");
+        let download = growing(&path, 0);
+        std::fs::write(&path, [0; 9]).unwrap();
+        let err = download.whole(8).unwrap_err();
+        assert!(err.to_string().contains("too long"), "{err}");
+        std::fs::write(&path, [0; 8]).unwrap();
+        *download.done.lock().unwrap() = Some(Ok(()));
+        download.whole(8).unwrap();
     }
 
     #[test]
