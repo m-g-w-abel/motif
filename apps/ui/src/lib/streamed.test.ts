@@ -46,7 +46,9 @@ describe('streamed songs', () => {
     const engine = { query } as unknown as EngineClient;
     await addStreamed(engine, [online('1', 'One', 1)]);
     expect(query).toHaveBeenCalledWith({ type: 'add_streamed', songs: [online('1', 'One', 1)] });
-    const [, , action] = show.mock.lastCall!;
+    const [message, , action] = show.mock.lastCall!;
+    // True whether or not the library had it already.
+    expect(message).toBe('In your library: One');
     expect(action?.label).toBe('Add album');
     await action!.run();
     expect(query).toHaveBeenCalledWith({ type: 'album_online', artist: 'Band', title: 'Hits' });

@@ -93,18 +93,20 @@ pub(crate) const COLUMNS: &str = "title, artist, album, album_artist, track_no, 
 /// Writes `t` as the row at `path`, held by `device` (a linked engine's key,
 /// or [`crate::streamed::STREAM`]).
 pub(crate) fn upsert(conn: &Connection, path: &str, device: &str, t: &CatalogTrack) -> Result<()> {
-    let sets = COLUMNS
-        .split(", ")
-        .map(|c| format!("{c} = excluded.{c}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    conn.prepare_cached(&format!(
-        "INSERT INTO tracks (path, size, mtime, device, {COLUMNS})
-         VALUES (?1, 0, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                 ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
-         ON CONFLICT (path) DO UPDATE SET {sets}"
-    ))?
-    .execute(params![
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let sets = COLUMNS
+            .split(", ")
+            .map(|c| format!("{c} = excluded.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "INSERT INTO tracks (path, size, mtime, device, {COLUMNS})
+             VALUES (?1, 0, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+             ON CONFLICT (path) DO UPDATE SET {sets}"
+        )
+    });
+    conn.prepare_cached(&SQL)?.execute(params![
         path,
         device,
         t.title,
@@ -240,6 +242,8 @@ impl Library {
         }
         if changed {
             self.shared.update(|s| s.revision += 1);
+            // A linked engine's copy may hold a song added from a stream.
+            self.retire_streamed()?;
         }
         Ok(())
     }
@@ -309,7 +313,8 @@ impl Library {
         if !valid_art_key(key) || self.art_source(key).is_ok_and(|path| path.exists()) {
             return None;
         }
-        self.db()
+        let conn = self.db();
+        let linked = conn
             .query_row(
                 "SELECT device FROM tracks WHERE art = ?1 AND device NOT IN ('', 'stream') LIMIT 1",
                 [key],
@@ -317,7 +322,8 @@ impl Library {
             )
             .optional()
             .ok()
-            .flatten()
+            .flatten();
+        linked.or_else(|| crate::streamed::art_owner(&conn, key, &self.device()))
     }
 
     /// The cover of this engine's own copy of the album that artwork `key`

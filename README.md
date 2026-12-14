@@ -163,7 +163,9 @@ control isn't an add-on: it's the normal code path.
   in playlists, favourites and ratings, scrobbles, and shows and plays on
   every linked engine. Adding a song offers its whole album, and a setting
   fills albums you own part of with their other songs, dimmed and streamed,
-  until you add them.
+  until you add them. A file of the song found later (scanned here, or on a
+  linked engine) takes its place, with its favourite, rating, playlist
+  entries and plays.
 - A **Downloaded** group per device: playlists (following their edits),
   albums, artists (later albums too) and single songs from linked engines
   are downloaded to Music/Motif at the download quality (Opus 256 by

@@ -262,11 +262,28 @@ impl Sources {
             }) else {
                 continue;
             };
-            for item in items {
-                let Item::Album(found) = item else { continue };
-                if !title_ok(title, &found.title) || !overlaps(&wanted, &found.artist) {
-                    continue;
+            // How close each album's title is: the same title, then the same but
+            // for brackets, then one only containing it ("Hits" in "Hits Live").
+            let closeness = |got: &str| {
+                if norm(got) == norm(title) {
+                    Some(0)
+                } else if core(got) == core(title) {
+                    Some(1)
+                } else {
+                    title_ok(title, got).then_some(2)
                 }
+            };
+            let mut albums: Vec<_> = (items.into_iter())
+                .filter_map(|item| match item {
+                    Item::Album(a) if overlaps(&wanted, &a.artist) => {
+                        Some((closeness(&a.title)?, a))
+                    }
+                    _ => None,
+                })
+                .collect();
+            // Stable: the source's own order among albums as close.
+            albums.sort_by_key(|(close, _)| *close);
+            for (_, found) in albums {
                 let Ok(found) = self.call(id, |s, secret| s.album(&found.id, secret)) else {
                     continue;
                 };
@@ -1079,6 +1096,64 @@ mod tests {
                     && s.album_artist.as_deref() == Some("Band"))
         );
         assert!(sources.album_online("Band", "Nothing Like It").is_empty());
+    }
+
+    #[test]
+    fn an_album_online_of_exactly_that_title_wins_over_one_that_only_contains_it() {
+        let fake = Arc::new(Fake {
+            id: "direct",
+            answers: HashMap::from(["Band Hits", "Band Hits (Deluxe)"].map(|q| {
+                answer(
+                    q,
+                    vec![
+                        Item::Album(album("live", "Hits Live", "Band", vec![])),
+                        Item::Album(album("bracketed", "Hits (Deluxe)", "Band", vec![])),
+                        Item::Album(album("hits", "Hits", "Band", vec![])),
+                    ],
+                )
+            })),
+            albums: HashMap::from([
+                (
+                    "live".to_owned(),
+                    album(
+                        "live",
+                        "Hits Live",
+                        "Band",
+                        vec![song("l1", "One (Live)", "Band", 100.0)],
+                    ),
+                ),
+                (
+                    "bracketed".to_owned(),
+                    album(
+                        "bracketed",
+                        "Hits (Deluxe)",
+                        "Band",
+                        vec![song("b1", "One", "Band", 100.0)],
+                    ),
+                ),
+                (
+                    "hits".to_owned(),
+                    album(
+                        "hits",
+                        "Hits",
+                        "Band",
+                        vec![song("t1", "One", "Band", 100.0)],
+                    ),
+                ),
+            ]),
+            ..Default::default()
+        });
+        let (musicbrainz, _) = musicbrainz(&[], 0, 1);
+        let sources = host(&[fake], musicbrainz);
+        let ids = |artist, title| -> Vec<String> {
+            sources
+                .album_online(artist, title)
+                .into_iter()
+                .map(|s| s.track.id)
+                .collect()
+        };
+        assert_eq!(ids("Band", "Hits"), ["t1"]);
+        assert_eq!(ids("Band", "Hits (Deluxe)"), ["b1"]);
     }
 
     #[test]

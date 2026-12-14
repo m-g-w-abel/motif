@@ -60,6 +60,10 @@ pub fn run(
                 tracing::error!(%err, "library scan failed");
                 shared.update(|s| s.error = Some(err.to_string()));
             }
+            // A file scanned in may hold a song added from a stream.
+            if let Err(err) = crate::streamed::retire(&conn, &shared) {
+                tracing::warn!(%err, "can't retire streamed songs");
+            }
             thumbs = missing_bar_thumbs(&shared, &conn);
         }
         // Make bar thumbnails, then hash, in the background, one file at a

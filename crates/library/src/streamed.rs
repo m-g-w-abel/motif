@@ -4,7 +4,7 @@
 //! linked engine, with a match (matches.rs) that plays it there.
 
 use protocol::StreamedSong;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::{
     Error, Library, Match, Named, Result, Where,
@@ -29,6 +29,37 @@ fn at(path: &str) -> Option<Where> {
     })
 }
 
+/// The engine that last added a streamed song showing artwork `key`, which
+/// fetched it then; `None` if that is this one (its log `own`) or none.
+pub(crate) fn art_owner(conn: &Connection, key: &str, own: &str) -> Option<String> {
+    let path: String = conn
+        .query_row(
+            "SELECT path FROM tracks WHERE art = ?1 AND device = ?2 LIMIT 1",
+            [key, STREAM],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    let at = at(&path)?;
+    let log: String = conn
+        .query_row(
+            "SELECT device FROM stamps WHERE key = ?1",
+            [stamp_key(&at)],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    // A log is its engine's key, and since #363 `@` when it began.
+    let engine = log.split('@').next()?;
+    (log != own && engine != own.split('@').next()?).then(|| engine.to_owned())
+}
+
+fn stamp_key(at: &Where) -> String {
+    format!("stream/{}/{}", at.source.as_str(), at.id.as_str())
+}
+
 /// Applies an [`Op::Streamed`]; whether it changed anything. Last writer wins.
 pub(crate) fn apply(
     conn: &Connection,
@@ -36,7 +67,7 @@ pub(crate) fn apply(
     track: Option<&CatalogTrack>,
     stamp: &sync::Stamp,
 ) -> Result<bool> {
-    let key = format!("stream/{}/{}", at.source.as_str(), at.id.as_str());
+    let key = stamp_key(at);
     if !sync::wins(conn, &key, stamp)? {
         return Ok(false);
     }
@@ -48,12 +79,95 @@ pub(crate) fn apply(
             true
         }
         None => {
+            // Its plays become those of the file or copy that took its place, if any.
+            if let Some(held) =
+                sync::track_at(conn, &path)?.and_then(|t| sync::locate_held(conn, &t))
+            {
+                conn.execute(
+                    "UPDATE OR IGNORE plays SET track_path = ?2, hash = ?3 WHERE track_path = ?1",
+                    rusqlite::params![path, held, sync::hash_of(conn, &held)?],
+                )?;
+            }
             conn.execute(
                 "DELETE FROM tracks WHERE path = ?1 AND device = ?2",
                 [&path, STREAM],
             )? > 0
         }
     })
+}
+
+/// The playlist entry a retired streamed song's entry `item` becomes: the
+/// same on every engine, so engines that retire it at once add it once.
+fn held_item(item: &str) -> String {
+    format!("{item}+held")
+}
+
+/// Retires every streamed song that a file here or a linked engine's copy
+/// now holds (a scan or a sync found it): its favourite, rating and
+/// playlist entries go to that song, through synced ops, and its plays with
+/// it. Safe to repeat.
+pub(crate) fn retire(conn: &Connection, shared: &crate::Shared) -> Result<()> {
+    let device = shared.device.lock().unwrap().clone();
+    let mut retired = false;
+    {
+        let tx = crate::db::write_tx(conn)?;
+        let paths: Vec<String> = tx
+            .prepare("SELECT path FROM tracks WHERE device = ?1")?
+            .query_map([STREAM], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for path in paths {
+            let (Some(at), Some(track)) = (at(&path), sync::track_at(&tx, &path)?) else {
+                continue;
+            };
+            let Some(held) = sync::locate_held(&tx, &track) else {
+                continue;
+            };
+            let Some(found) = sync::track_at(&tx, &held)? else {
+                continue;
+            };
+            let marks = crate::ratings::marks(&tx, &path)?;
+            let theirs = crate::ratings::marks(&tx, found.hash.as_deref().unwrap_or(&held))?;
+            let entries: Vec<(String, String, f64)> = tx
+                .prepare("SELECT playlist, item, pos FROM playlist_items WHERE file = ?1")?
+                .query_map([&path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut ops = vec![Op::Streamed { at, track: None }];
+            if marks.favourite && !theirs.favourite {
+                let track = found.clone();
+                ops.push(Op::Favourite { track, on: true });
+            }
+            if marks.rating.is_some() && theirs.rating.is_none() {
+                let track = found.clone();
+                ops.push(Op::Rating {
+                    track,
+                    rating: marks.rating,
+                });
+            }
+            for (playlist, item, pos) in entries {
+                let (to, track) = (playlist.clone(), found.clone());
+                ops.push(Op::Add {
+                    playlist: to,
+                    item: held_item(&item),
+                    track,
+                    pos,
+                });
+                ops.push(Op::Remove { playlist, item });
+            }
+            for op in ops {
+                sync::record(&tx, &device, op, Some(&held))?;
+            }
+            retired = true;
+        }
+        tx.commit()?;
+    }
+    if retired {
+        shared.update(|s| {
+            s.revision += 1;
+            s.playlists += 1;
+            s.ratings += 1;
+        });
+    }
+    Ok(())
 }
 
 impl Library {
@@ -83,6 +197,9 @@ impl Library {
                     id: named(&t.id)?,
                 };
                 let found = Track::from(t);
+                if !crate::matches::knowable(&found) {
+                    return Err(crate::matches::unknowable());
+                }
                 if sync::locate(&tx, &found).is_some() {
                     continue;
                 }
@@ -130,6 +247,12 @@ impl Library {
             });
         }
         Ok(added)
+    }
+
+    /// Retires every streamed song that a file here or a linked engine's copy
+    /// now holds ([`retire`]). Safe to repeat.
+    pub(crate) fn retire_streamed(&self) -> Result<()> {
+        retire(&self.db(), &self.shared)
     }
 
     /// Takes the streamed songs at `paths` out of the library; other paths
@@ -271,6 +394,12 @@ mod tests {
         local.track.source = "local".into();
         assert!(a.library.add_streamed(&[local]).is_err());
         assert!(a.library.add_streamed(&[song(" ", "A", 1)]).is_err());
+        // Nothing to know it by, so nothing would ever play it.
+        let mut nameless = song("v9", "A", 1);
+        nameless.track.keys = TrackKeys::default();
+        nameless.track.artist = None;
+        let err = a.library.add_streamed(&[nameless]).unwrap_err();
+        assert!(err.to_string().contains("title and artist"), "{err}");
         assert!(ids(&a).is_empty());
     }
 
@@ -331,6 +460,157 @@ mod tests {
         a.library.add_streamed(&[song("v1", "First", 1)]).unwrap();
         meet(&a, &b);
         assert_eq!(ids(&b), ["stream:youtube:v1"]);
+    }
+
+    #[test]
+    fn a_linked_engine_asks_the_one_that_added_a_song_for_its_cover() {
+        let (a, b) = (engine("a"), engine("b"));
+        let key = "0123456789abcdef0123456789abcdef";
+        let mut with_art = song("v1", "First", 1);
+        with_art.track.art = Some(key.into());
+        a.library.add_streamed(&[with_art]).unwrap();
+        // The adding engine has it already (the server fetches it as it adds).
+        a.library.save_remote_art(key, PNG).unwrap();
+        assert_eq!(a.library.art_owner(key), None);
+        meet(&a, &b);
+        assert_eq!(b.library.art_owner(key).as_deref(), Some("a"));
+    }
+
+    /// The smallest PNG: one transparent pixel.
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn a_played_streamed_song_is_scrobbled() {
+        let a = engine("a");
+        a.library.add_streamed(&[song("v1", "First", 1)]).unwrap();
+        let track = tracks(&a).remove(0).track;
+        assert!(a.library.record_play(&track, 5_000).unwrap());
+        let plays = a.library.unscrobbled("lastfm", 0).unwrap();
+        assert_eq!(plays.len(), 1);
+        assert_eq!(plays[0].track.title.as_deref(), Some("First"));
+        assert_eq!(plays[0].track.artist.as_deref(), Some("Stream Band"));
+    }
+
+    /// A file of `title` by Stream Band, as a scan finds it.
+    fn scanned(engine: &Engine, title: &str) -> String {
+        let path = format!("/{}/{title}.flac", engine.name);
+        engine
+            .library
+            .db()
+            .execute(
+                "INSERT INTO tracks (path, size, mtime, title, artist, album, duration_ms, audio_hash)
+                 VALUES (?1, 1, 1, ?2, 'Stream Band', 'Online', 200000, ?3)",
+                rusqlite::params![path, title, format!("hash-{title}")],
+            )
+            .unwrap();
+        path
+    }
+
+    fn played(engine: &Engine) -> Vec<String> {
+        let QueryResult::Played { plays, .. } = engine
+            .library
+            .query(LibraryQuery::RecentlyPlayed {
+                offset: 0,
+                limit: 10,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        plays.into_iter().map(|p| p.track.track.id).collect()
+    }
+
+    fn playlist(engine: &Engine, id: &str) -> Vec<String> {
+        let QueryResult::PlaylistTracks { entries } = engine
+            .library
+            .query(LibraryQuery::PlaylistTracks { id: id.into() })
+            .unwrap()
+        else {
+            panic!()
+        };
+        entries.into_iter().map(|e| e.track.track.id).collect()
+    }
+
+    #[test]
+    fn a_file_found_later_takes_a_streamed_songs_place_marks_playlists_and_plays() {
+        let (a, b) = (engine("a"), engine("b"));
+        let stream = "stream:youtube:v1".to_string();
+        a.library.add_streamed(&[song("v1", "First", 1)]).unwrap();
+        a.library
+            .set_favourite(std::slice::from_ref(&stream), true)
+            .unwrap();
+        a.library
+            .set_rating(std::slice::from_ref(&stream), Some(8))
+            .unwrap();
+        for id in ["p", "q"] {
+            a.library
+                .query(LibraryQuery::CreatePlaylist {
+                    id: id.into(),
+                    name: id.into(),
+                    paths: vec![stream.clone()],
+                })
+                .unwrap();
+        }
+        let track = tracks(&a).remove(0).track;
+        a.library.record_play(&track, 5_000).unwrap();
+        meet(&a, &b);
+
+        let file = scanned(&a, "First");
+        a.library.retire_streamed().unwrap();
+        let held = tracks(&a);
+        assert_eq!(
+            held.iter().map(|t| t.track.id.as_str()).collect::<Vec<_>>(),
+            [file.as_str()]
+        );
+        assert!(held[0].favourite);
+        assert_eq!(held[0].rating, Some(8));
+        assert_eq!(playlist(&a, "p"), std::slice::from_ref(&file));
+        assert_eq!(played(&a), std::slice::from_ref(&file));
+        // Safe to repeat.
+        a.library.retire_streamed().unwrap();
+        assert_eq!(playlist(&a, "q"), std::slice::from_ref(&file));
+
+        // A linked engine with its own file of it ends the same, whichever retires it too.
+        let theirs = scanned(&b, "First");
+        b.library.retire_streamed().unwrap();
+        meet(&a, &b);
+        let there = tracks(&b);
+        assert_eq!(
+            there
+                .iter()
+                .map(|t| t.track.id.as_str())
+                .collect::<Vec<_>>(),
+            [theirs.as_str()]
+        );
+        assert!(there[0].favourite);
+        assert_eq!(
+            playlist(&b, "p"),
+            std::slice::from_ref(&theirs),
+            "one entry, not one per engine"
+        );
+        assert_eq!(played(&b), std::slice::from_ref(&theirs));
+        assert_eq!(playlist(&a, "p"), [file]);
+    }
+
+    #[test]
+    fn a_song_added_elsewhere_that_a_file_here_holds_is_retired_here() {
+        let (a, b) = (engine("a"), engine("b"));
+        let file = scanned(&b, "First");
+        a.library.add_streamed(&[song("v1", "First", 1)]).unwrap();
+        meet(&a, &b);
+        assert_eq!(
+            tracks(&b)
+                .iter()
+                .map(|t| t.track.id.as_str())
+                .collect::<Vec<_>>(),
+            [file.as_str()]
+        );
     }
 
     #[test]

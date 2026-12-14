@@ -61,7 +61,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// State shared between the handle and the scanner thread.
-struct Shared {
+pub(crate) struct Shared {
     status: watch::Sender<LibraryStatus>,
     art_dir: PathBuf,
     db_path: PathBuf,
@@ -81,11 +81,11 @@ struct Shared {
     /// When LRCLIB last failed (see [`lyrics::BACKOFF`]).
     lrclib_failed: Mutex<Option<std::time::Instant>>,
     /// The log changes here go to ([`Library::set_device`]).
-    device: Mutex<String>,
+    pub(crate) device: Mutex<String>,
 }
 
 impl Shared {
-    fn update(&self, f: impl FnOnce(&mut LibraryStatus)) {
+    pub(crate) fn update(&self, f: impl FnOnce(&mut LibraryStatus)) {
         self.status.send_modify(f);
     }
 }
