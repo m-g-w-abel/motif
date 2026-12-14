@@ -226,7 +226,10 @@ async fn keep_links(
                     (Alpn::Files, Some(library)) => {
                         let gate = pairing.clone();
                         let may: files::May =
-                            Arc::new(move |key, id| gate.syncs_here(key) || gate.jam_may_fetch(key, id));
+                            Arc::new(move |key, id| {
+                                gate.syncs_here(key)
+                                    || id.is_some_and(|id| gate.jam_may_fetch(key, id))
+                            });
                         let store = pairing.store();
                         tasks.spawn(files::serve(library.clone(), conn, may, None, store));
                     }

@@ -308,11 +308,15 @@ impl Search<'_> {
         if !(self.wanted)() {
             return;
         }
+        // A pasted link is looked up where it can be, and nowhere else.
+        let link = is_link(search.trim()).then(|| search.trim());
+        let search = link.unwrap_or(search);
         // The sources first: they answer in well under a second.
         let mut albums = Vec::new();
         let mut artists = Vec::new();
+        let ready = self.ready().into_iter();
         // shortcut: one source after another; in parallel once several are slow.
-        for source in self.ready() {
+        for source in ready.filter(|s| link.is_none() || s.takes_links()) {
             if !(self.wanted)() {
                 return;
             }
@@ -355,7 +359,14 @@ impl Search<'_> {
             }
         }
         (self.results.albums, self.results.artists) = (albums, artists.clone());
+        if link.is_some() {
+            self.results.musicbrainz = MusicBrainzStatus::Done;
+            self.results.done = true;
+        }
         self.show();
+        if link.is_some() {
+            return;
+        }
 
         if let Some(found) = self.musicbrainz(
             "recording",
@@ -721,6 +732,12 @@ fn artists_of(found: &Value, direct: Vec<OnlineArtist>) -> Vec<OnlineArtist> {
     artists
 }
 
+/// Whether `search` is a web link rather than words.
+pub fn is_link(search: &str) -> bool {
+    (search.starts_with("https://") || search.starts_with("http://"))
+        && !search.contains(char::is_whitespace)
+}
+
 fn song(track: &Track, plays: Vec<OnlineAt>) -> OnlineSong {
     OnlineSong {
         title: track.title.clone(),
@@ -883,6 +900,7 @@ mod tests {
         id: &'static str,
         kind: Option<SourceKind>,
         isrc: bool,
+        links: bool,
         answers: HashMap<String, Vec<Item>>,
         albums: HashMap<String, Album>,
         asked: Mutex<Vec<String>>,
@@ -900,6 +918,9 @@ mod tests {
         }
         fn searches_isrc(&self) -> bool {
             self.isrc
+        }
+        fn takes_links(&self) -> bool {
+            self.links
         }
         fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
             self.asked.lock().unwrap().push(query.to_owned());
@@ -1023,6 +1044,39 @@ mod tests {
                 .any(|q| q.contains("Bad Apple")),
             "a source that already has it isn't asked again"
         );
+    }
+
+    #[test]
+    fn a_pasted_link_goes_only_to_the_sources_that_take_links() {
+        let link = "https://www.nicovideo.jp/watch/sm9";
+        let links = Arc::new(Fake {
+            id: "links",
+            links: true,
+            answers: HashMap::from([answer(
+                link,
+                vec![Item::Track(song(
+                    link,
+                    "Let's Go! Onmyoji",
+                    "nakano",
+                    320.0,
+                ))],
+            )]),
+            ..Default::default()
+        });
+        let words = Arc::new(Fake {
+            id: "words",
+            ..Default::default()
+        });
+        let (musicbrainz, asked) = musicbrainz(&[], 0, 1);
+        let sources = host(&[links.clone(), words.clone()], musicbrainz);
+        let last = run(&sources, &format!("  {link} ")).pop().unwrap();
+        assert!(last.done);
+        assert_eq!(last.songs.len(), 1);
+        assert_eq!(plays(&last.songs[0]), [format!("links:{link}")]);
+        assert_eq!(*links.asked.lock().unwrap(), [link], "asked once, trimmed");
+        assert!(words.asked.lock().unwrap().is_empty());
+        assert!(asked.lock().unwrap().is_empty(), "MusicBrainz isn't asked");
+        assert_eq!(last.musicbrainz, MusicBrainzStatus::Done);
     }
 
     #[test]

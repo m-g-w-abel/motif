@@ -5,6 +5,13 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Links from other sites**: paste a link from a video site, a mix site
+  or an audio-sharing site into search and it plays, through the optional
+  yt-dlp add-on. A computer uses its own yt-dlp if it has a recent one;
+  otherwise Settings → Sources gets Motif's own copy, checked against
+  yt-dlp's signature, which keeps itself up to date ("Update now" too). On
+  a phone, the add-on is a separate app; without it, these songs play
+  through a linked computer.
 - **Settings → Sources**: where streaming sources are turned on and off and
   signed in to, each with whether it works or what it needs. Sign-ins are
   kept in your system's keyring, never in a settings file. The sources
@@ -12,7 +19,7 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 - **The first streaming source**: a large video site's music catalogue.
   Its songs, albums and artists are searched and looked up by Motif itself;
   on a computer they play once a recent yt-dlp is installed (with Deno or
-  Node). The next song is fetched while this one plays, so it starts
+  Node), or with the yt-dlp add-on. The next song is fetched while this one plays, so it starts
   without a gap even after a long pause. The parts of music videos that
   aren't music are skipped (a setting in Settings → Sources, on by default).
 - **Several sources per song**: a song plays from the best place that has

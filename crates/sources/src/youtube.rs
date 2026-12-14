@@ -6,14 +6,13 @@
 //! paused, the next song is already here.
 
 use std::{
-    collections::{HashMap, VecDeque},
     future::Future,
     io,
     ops::Range,
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -29,28 +28,16 @@ use tokio::sync::watch;
 
 use crate::{
     Album, Artist, Item, Source, Switch, Track,
-    ytdlp::{Download, YtDlp},
+    ytdlp::{Download, Fetches, YtDlp},
 };
 
 /// The switch that skips the parts of music videos that aren't music.
 pub const SKIP_OFF_TOPIC: &str = "skip_off_topic";
 
 pub struct YouTube {
-    /// Where songs are fetched to.
-    dir: PathBuf,
     client: OnceLock<Result<Client, String>>,
-    /// Songs being fetched, shared by every stream of each, and the parts
-    /// of it to skip.
-    songs: Mutex<HashMap<String, (Weak<Download>, Skip)>>,
-    /// The songs opened last, kept a while with no stream open: the engine
-    /// opens a song, drops it and opens it again to find its decoder, and
-    /// going back a song or two should not fetch it again.
-    kept: Mutex<VecDeque<Arc<Download>>>,
-    /// One fetch starting per song at a time: a second open (a preload and
-    /// a play, a retry) waits for it and shares it.
-    starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// Numbers each fetch's file.
-    fetches: AtomicU64,
+    /// Songs being fetched, and the parts of each to skip.
+    fetches: Fetches<Skip>,
     skip_off_topic: AtomicBool,
 }
 
@@ -65,14 +52,9 @@ struct Client {
 impl YouTube {
     /// Fetches songs into `dir`, emptied first (a crash leaves files there).
     pub fn new(dir: PathBuf) -> Self {
-        let _ = std::fs::remove_dir_all(&dir);
         Self {
-            dir,
             client: OnceLock::new(),
-            songs: Mutex::default(),
-            starting: Mutex::default(),
-            kept: Mutex::default(),
-            fetches: AtomicU64::new(0),
+            fetches: Fetches::new(dir),
             skip_off_topic: AtomicBool::new(true),
         }
     }
@@ -115,52 +97,19 @@ impl YouTube {
 
     /// Song `id` being fetched, or fetched from now, and where to skip in it.
     fn song(&self, id: &str) -> io::Result<(Arc<Download>, Skip)> {
-        let gate = {
-            let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
-            starting.retain(|_, gate| Arc::strong_count(gate) > 1);
-            starting.entry(id.to_owned()).or_default().clone()
-        };
-        let _one = gate.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((download, skip)) = songs.get(id)
-                && let Some(download) = download.upgrade()
-                && !matches!(download.ended(), Some(Err(_)))
-            {
-                self.keep(&download);
-                return Ok((download, skip.clone()));
-            }
-        }
-        let ytdlp = YtDlp::find().map_err(|status| io::Error::other(format!("{status:?}")))?;
-        // Asked meanwhile, as yt-dlp takes seconds.
-        let skip = self
-            .skip_off_topic
-            .load(Ordering::Relaxed)
-            .then(|| self.off_topic(id));
-        std::fs::create_dir_all(&self.dir)?;
-        let n = self.fetches.fetch_add(1, Ordering::Relaxed);
-        let file = self.dir.join(format!("{n}"));
-        let url = format!("https://music.youtube.com/watch?v={id}");
-        let download = Arc::new(ytdlp.fetch(&url, &file)?);
-        let skip = skip
-            .map(|s| s.recv().unwrap_or_default())
-            .unwrap_or_default();
-        let mut songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
-        songs.retain(|_, (d, _)| d.strong_count() > 0);
-        songs.insert(id.to_owned(), (Arc::downgrade(&download), skip.clone()));
-        drop(songs);
-        self.keep(&download);
-        Ok((download, skip))
-    }
-
-    /// Keeps `download` as the newest of the last three songs opened.
-    fn keep(&self, download: &Arc<Download>) {
-        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        kept.retain(|d| !Arc::ptr_eq(d, download));
-        kept.push_back(download.clone());
-        if kept.len() > 3 {
-            kept.pop_front();
-        }
+        self.fetches.get(id, |file| {
+            let ytdlp = YtDlp::find().map_err(|status| io::Error::other(format!("{status:?}")))?;
+            // Asked meanwhile, as yt-dlp takes seconds.
+            let skip = self
+                .skip_off_topic
+                .load(Ordering::Relaxed)
+                .then(|| self.off_topic(id));
+            let url = format!("https://music.youtube.com/watch?v={id}");
+            // Opus first (YouTube's best audio), then AAC.
+            let download = ytdlp.fetch(&url, "251/bestaudio[acodec=opus]/140/bestaudio", file)?;
+            let skip = skip.map(|s| s.recv().unwrap_or_default());
+            Ok((download, skip.unwrap_or_default()))
+        })
     }
 
     /// Asks SponsorBlock where video `id` isn't music; none if it can't say.
@@ -212,7 +161,8 @@ impl Source for YouTube {
 
     fn status(&self) -> SourceStatus {
         match YtDlp::find() {
-            Ok(_) => SourceStatus::Working,
+            Ok(ytdlp) if ytdlp.has_js() => SourceStatus::Working,
+            Ok(_) => SourceStatus::NeedsJsRuntime,
             Err(status) => status,
         }
     }
@@ -789,7 +739,11 @@ mod tests {
             (126.0..131.0).contains(&seconds),
             "120 s to 249 s: {seconds}"
         );
-        assert_eq!(source.fetches.load(Ordering::Relaxed), 1, "fetched once");
+        assert_eq!(
+            source.fetches.count.load(Ordering::Relaxed),
+            1,
+            "fetched once"
+        );
         drop(song);
 
         // A song with nothing to skip, opened as the engine does: it asks
@@ -804,7 +758,7 @@ mod tests {
         };
         let song = engine::audio::decoder::open(&stream, &engine::audio::decoder::all()).unwrap();
         assert_eq!(
-            source.fetches.load(Ordering::Relaxed),
+            source.fetches.count.load(Ordering::Relaxed),
             2,
             "fetched once more"
         );

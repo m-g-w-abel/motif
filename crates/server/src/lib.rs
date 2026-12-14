@@ -119,6 +119,7 @@ pub async fn bind(
     let live = live::Live::new(engine.clone());
     let mpd = mpd::serve(live.clone(), config.library.clone(), config.pairing.clone());
     let (pairing, library) = (config.pairing.clone(), config.library.clone());
+    pairing.store().set_sources(config.sources.clone());
     let app = app(live, config);
     let (tunnels, tunnelled) = tunnel::serve(app.clone());
     if let Some(library) = &library {
@@ -1174,6 +1175,28 @@ fn spawn_online_search(
     let (found, mut results) = watch::channel(protocol::OnlineResults::default());
     results.mark_unchanged();
     let (sources, settings) = (state.sources.clone(), state.integrations.subscribe());
+    let link = search.trim();
+    if sources::is_link(link) && !sources.takes_links_here() {
+        // No yt-dlp here: a linked engine with it looks the link up (#382).
+        let (pairing, link) = (state.pairing.clone(), link.to_owned());
+        return tokio::spawn(async move {
+            let results = match crate::files::look_up(&pairing, &link).await {
+                Ok(found) => protocol::OnlineResults { search, ..found },
+                Err(err) => protocol::OnlineResults {
+                    search,
+                    failed: vec![err],
+                    musicbrainz: protocol::MusicBrainzStatus::Done,
+                    done: true,
+                    ..Default::default()
+                },
+            };
+            let _ = out
+                .send(ServerMessage::Event {
+                    event: Event::Online { results },
+                })
+                .await;
+        });
+    }
     tokio::task::spawn_blocking(move || {
         let wanted = || !found.is_closed() && settings.borrow().online_search;
         sources.search_online(&search, &wanted, &mut |r| {
