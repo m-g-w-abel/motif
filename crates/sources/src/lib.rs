@@ -3,6 +3,8 @@
 //! sign-ins and turns a source's song into something the engine plays. The
 //! engine knows none of this: the server's resolver asks [`Sources::stream`].
 
+mod addon;
+mod links;
 mod online;
 mod tone;
 mod youtube;
@@ -24,7 +26,9 @@ use protocol::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-pub use online::MusicBrainz;
+pub use addon::{COMPANION_PAGE, Companion, set_companion};
+pub use links::Links;
+pub use online::{MusicBrainz, is_link};
 pub use tone::Tone;
 pub use youtube::YouTube;
 
@@ -33,10 +37,14 @@ pub use youtube::YouTube;
 const FILE: &str = "sources.json";
 
 /// The sources this build has, with `dir` the data directory: YouTube
-/// Music, and the test tone in dev builds.
+/// Music, other sites' links, and the test tone in dev builds.
 pub fn built_in(dir: &Path) -> Vec<Arc<dyn Source>> {
-    let mut sources: Vec<Arc<dyn Source>> =
-        vec![Arc::new(YouTube::new(dir.join("sources").join("youtube")))];
+    addon::init(dir.join("addons").join("yt-dlp"));
+    let dir = dir.join("sources");
+    let mut sources: Vec<Arc<dyn Source>> = vec![
+        Arc::new(YouTube::new(dir.join("youtube"))),
+        Arc::new(Links::new(dir.join("links"))),
+    ];
     if cfg!(debug_assertions) {
         sources.push(Arc::new(Tone::new("tone", true)));
     }
@@ -139,6 +147,12 @@ pub trait Source: Send + Sync + 'static {
 
     /// Whether [`Source::search`] finds a song by its ISRC, given in quotes.
     fn searches_isrc(&self) -> bool {
+        false
+    }
+
+    /// Whether [`Source::search`] looks up a pasted link (`https://…`):
+    /// a link is searched for on these sources only.
+    fn takes_links(&self) -> bool {
         false
     }
 
@@ -248,16 +262,28 @@ impl Sources {
                 sources: Vec::new(),
                 ranking: Ranking::default(),
                 secrets_unencrypted: unencrypted,
+                add_on: Default::default(),
             }),
             musicbrainz,
         };
         let sources = Self(Arc::new(host));
+        if let Some(add_on) = addon::add_on() {
+            let host = Arc::downgrade(&sources.0);
+            add_on.listen(move || {
+                if let Some(host) = host.upgrade() {
+                    Self(host).publish();
+                }
+            });
+        }
         sources.publish();
         sources
     }
 
     /// The sources as Settings shows them, now and whenever they change.
     pub fn subscribe(&self) -> watch::Receiver<SourcesState> {
+        // Looked at afresh for each client: what nothing here is told of
+        // (the add-on app installed meanwhile) may have changed.
+        self.publish();
         self.0.state.subscribe()
     }
 
@@ -268,6 +294,11 @@ impl Sources {
             .find(&change.source)
             .ok_or_else(|| format!("no source {:?} here", change.source))?;
         let id = source.id();
+        if change.update_add_on == Some(true) {
+            addon::add_on()
+                .ok_or("no yt-dlp add-on here")?
+                .update_soon();
+        }
         let signed = change
             .sign_in
             .map(|credential| -> Result<Option<String>, String> {
@@ -372,6 +403,26 @@ impl Sources {
         }))
     }
 
+    /// Whether `track` is a song of a source here that is on (and signed
+    /// in) but can't play for want of its add-on (yt-dlp, a JS runtime) or
+    /// as that is broken: a linked engine may play it instead (#382).
+    pub fn lacks_add_on(&self, track: &TrackRef) -> bool {
+        self.find(&track.source).is_some_and(|source| {
+            self.usable(source.as_ref()).is_ok()
+                && matches!(
+                    source.status(),
+                    SourceStatus::NeedsAddOn { .. }
+                        | SourceStatus::NeedsJsRuntime
+                        | SourceStatus::Broken { .. }
+                )
+        })
+    }
+
+    /// Whether a source that can play here looks up pasted links.
+    pub fn takes_links_here(&self) -> bool {
+        (self.0.sources.iter()).any(|s| s.takes_links() && self.ready(s.as_ref()).is_ok())
+    }
+
     /// Runs `call` on source `id` with its sign-in, if it is on and signed
     /// in: searching and looking up go through here. Its status isn't
     /// asked: one that can't play now (lacking an add-on) may still search.
@@ -469,9 +520,24 @@ impl Sources {
                 .collect();
             (sources, ranking)
         };
+        let add_on = addon::add_on().map(|add_on| {
+            let found = ytdlp::YtDlp::find().ok();
+            let (updating, error) = add_on.doing();
+            let needs_companion = cfg!(target_os = "android") && addon::companion().is_none();
+            protocol::AddOnState {
+                version: found.as_ref().map(|y| y.version.clone()),
+                own_copy: found.is_some_and(|y| y.own),
+                can_fetch: add_on.can_fetch(),
+                companion: needs_companion.then(|| addon::COMPANION_PAGE.into()),
+                updating,
+                error,
+            }
+        });
+        let add_on = add_on.unwrap_or_default();
         self.0.state.send_if_modified(|state| {
-            let changed = state.sources != sources || state.ranking != ranking;
-            (state.sources, state.ranking) = (sources, ranking);
+            let changed =
+                state.sources != sources || state.ranking != ranking || state.add_on != add_on;
+            (state.sources, state.ranking, state.add_on) = (sources, ranking, add_on);
             changed
         });
     }
@@ -523,6 +589,7 @@ mod tests {
             enabled,
             sign_in: sign_in.map(Into::into),
             switch: None,
+            update_add_on: None,
         }
     }
 
@@ -685,6 +752,31 @@ mod tests {
         let sources = open(&again);
         assert_eq!(*again.0.lock().unwrap(), [false], "told at start");
         assert!(!info(&sources, "switched").switches[0].on);
+    }
+
+    #[test]
+    fn a_song_whose_add_on_is_missing_may_play_elsewhere() {
+        let lacking = Tone::new("lacking", false).needing_add_on().taking_links();
+        let sources = Sources::new(
+            None,
+            vec![
+                Arc::new(lacking),
+                Arc::new(Tone::new("plays", false).taking_links()),
+            ],
+        );
+        assert!(sources.lacks_add_on(&song("lacking")));
+        assert!(!sources.lacks_add_on(&song("plays")), "it plays here");
+        assert!(!sources.lacks_add_on(&song("elsewhere")), "no such source");
+        assert!(sources.takes_links_here());
+        sources
+            .change(change("lacking", Some(false), None))
+            .unwrap();
+        assert!(
+            !sources.lacks_add_on(&song("lacking")),
+            "off: plays nowhere"
+        );
+        sources.change(change("plays", Some(false), None)).unwrap();
+        assert!(!sources.takes_links_here());
     }
 
     #[test]

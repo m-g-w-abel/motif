@@ -394,6 +394,35 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   - **Game music matching (#375):** MusicBrainz aliases, a release-first
     search, and ±5 s duration for YouTube.
   - **VGMdb (#388)** is P2.
+- **yt-dlp add-on (#382, 2026-12-13):**
+  - Desktop uses a recent system yt-dlp, else a managed copy from yt-dlp's
+    GitHub release: checked against SHA2-256SUMS, whose GPG signature is
+    verified against yt-dlp's key pinned in Motif. Its JS runtime is
+    QuickJS-NG, version and SHA-256s pinned in Motif.
+  - Updates are checked at most once a day while a yt-dlp song plays, at
+    once when a song fails, and from "Update now" in Settings → Sources.
+  - Android: a companion APK (`apps/ytdlp-addon`) with youtubedl-android's
+    prebuilt Python and QuickJS; Motif fetches and updates the yt-dlp script
+    the same way and runs it with the add-on's Python. Settings links to the
+    APK on the GitHub release. The prebuilt Python means F-Droid can't build
+    the add-on as it stands.
+  - A phone without it streams those songs, and looks up pasted links,
+    through a linked desktop (a P2P request for a source's song).
+  - Measured (2026-12-13, desktop): yt-dlp 2026.12.12 finds a YouTube song
+    in about 13 s with QuickJS-NG 0.18 against 4 s with Node 24 (three
+    songs each), so a system Deno or Node is still used first. Most other
+    sites (Niconico, Mixcloud, SoundCloud) need no JS runtime; their HLS
+    streams have no known size and are fetched whole before playing (a
+    one-hour mix took about 20 s).
+  - Measured on the phone (2026-12-14, debug build): Motif runs the
+    add-on's Python from the add-on's own library folder (SELinux allows
+    it); "Get yt-dlp" took 3 s. Time to sound, phone alone: Niconico 8 to
+    18 s, a one-hour Mixcloud mix 40 s, YouTube 23 s (QuickJS). Cold
+    Niconico songs come slowly one HLS fragment at a time, so yt-dlp fetches
+    four at once (`--concurrent-fragments 4`: 14 to 18 s instead of 33 to
+    45 s on desktop). Through a linked desktop, Niconico and Mixcloud
+    started in 5.5 to 6.3 s; the phone now waits up to 3 minutes for the
+    desktop to fetch a song, where 5 s had made every one fail.
 
 ## UI rework decisions (2026-11-08)
 

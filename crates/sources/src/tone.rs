@@ -1,7 +1,7 @@
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use engine::{ByteSource, Opened};
-use protocol::SourceKind;
+use protocol::{SourceKind, SourceStatus};
 
 use crate::{Album, Item, SignedIn, Source, Track};
 
@@ -17,6 +17,12 @@ pub struct Tone {
     signs_in: bool,
     kind: SourceKind,
     fails: bool,
+    needs_add_on: bool,
+    links: bool,
+    /// How long opening the first song takes, as fetching it whole with
+    /// yt-dlp does (opened again, it is there).
+    slow: std::time::Duration,
+    opened: std::sync::Arc<std::sync::Once>,
 }
 
 impl Tone {
@@ -26,6 +32,10 @@ impl Tone {
             signs_in,
             kind: SourceKind::OtherWeb,
             fails: false,
+            needs_add_on: false,
+            links: false,
+            slow: std::time::Duration::ZERO,
+            opened: std::sync::Arc::new(std::sync::Once::new()),
         }
     }
 
@@ -35,6 +45,29 @@ impl Tone {
             fails: true,
             ..self
         }
+    }
+
+    /// The same, but lacking the add-on it plays with, as one with no
+    /// yt-dlp here.
+    pub fn needing_add_on(self) -> Self {
+        Self {
+            needs_add_on: true,
+            ..self
+        }
+    }
+
+    /// The same, but looking up links too: `https://tone.test/440` is its
+    /// song `440`.
+    pub fn taking_links(self) -> Self {
+        Self {
+            links: true,
+            ..self
+        }
+    }
+
+    /// The same, but the first song opened taking `slow` to.
+    pub fn slow(self, slow: std::time::Duration) -> Self {
+        Self { slow, ..self }
     }
 
     /// The same, ranked as a source of `kind`: for testing the ranking.
@@ -60,6 +93,19 @@ impl Source for Tone {
         self.kind
     }
 
+    fn status(&self) -> SourceStatus {
+        match self.needs_add_on {
+            true => SourceStatus::NeedsAddOn {
+                add_on: "yt-dlp".into(),
+            },
+            false => SourceStatus::Working,
+        }
+    }
+
+    fn takes_links(&self) -> bool {
+        self.links
+    }
+
     fn sign_in(&self, credential: &str) -> Result<SignedIn, String> {
         match credential {
             "wrong" => Err("wrong password".into()),
@@ -73,6 +119,10 @@ impl Source for Tone {
     /// Its songs (220, 440 and 880 Hz) and their album whose title or
     /// artist has every word of `query`.
     fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
+        let query = match query.strip_prefix("https://tone.test/") {
+            Some(hertz) if self.links => hertz,
+            _ => query,
+        };
         let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
         let has = |text: String| words.iter().all(|w| text.to_lowercase().contains(w));
         let album = tones();
@@ -97,6 +147,7 @@ impl Source for Tone {
     }
 
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
+        self.opened.call_once(|| std::thread::sleep(self.slow));
         if self.fails {
             return Err(io::Error::other("the site refused the stream"));
         }

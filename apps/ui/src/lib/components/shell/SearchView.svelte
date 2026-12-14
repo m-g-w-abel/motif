@@ -152,7 +152,9 @@
   // Search online (#375): the host searches MusicBrainz and its sources. Off in Settings, it asks nothing.
   let online = $state(false);
   const onlineAllowed = $derived(engine.can('playback') && !engine.guest && engine.integrations?.online_search !== false);
-  const showOnline = $derived(online && onlineAllowed);
+  // A pasted link is looked up online (#382): it can't be in the library by its address.
+  const pastedLink = $derived(/^https?:\/\/\S+$/.test(searched?.trim() ?? ''));
+  const showOnline = $derived((online || pastedLink) && onlineAllowed);
   $effect(() => {
     const text = showOnline && searched ? searched : null;
     // Waits longer than the library: each search asks the sites again.

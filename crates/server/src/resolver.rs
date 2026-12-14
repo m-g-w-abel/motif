@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use engine::{Playable, Resolver, Source};
 use library::Library;
 use protocol::{MobileData, Ranking, SourceKind, StreamQuality, TrackRef};
+use tokio::runtime::Handle;
 
 use crate::{Pairing, files};
 
@@ -175,6 +176,24 @@ impl LibraryResolver {
                 let (key, id) = &copies[0];
                 let gain = library.replay_gain(Path::new(&format!("remote:{key}:{id}")));
                 Some(Ok((files::source(pairing.clone(), copies, runtime), gain)))
+            }
+            // No yt-dlp here: a linked engine with it plays it (#382).
+            Way::Stream(song) if self.sources.lacks_add_on(&song) => {
+                let (pairing, runtime) = (self.pairing.as_ref(), Handle::try_current().ok());
+                let linked = pairing
+                    .zip(runtime)
+                    .and_then(|(p, rt)| files::stream_source(p, &song, rt));
+                let gain = self
+                    .library
+                    .as_ref()
+                    .map(|l| l.stream_gain(&stream_key(&song)));
+                match linked {
+                    Some(source) => Some(Ok((source, gain.unwrap_or_default()))),
+                    None => self
+                        .sources
+                        .stream(&song)
+                        .map(|s| s.map(|s| (s, Default::default()))),
+                }
             }
             Way::Stream(song) => Some(self.sources.stream(&song)?.map(|mut source| {
                 let key = stream_key(&song);
@@ -476,6 +495,7 @@ mod tests {
             enabled: Some(on),
             sign_in: None,
             switch: None,
+            update_add_on: None,
         }
     }
 

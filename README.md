@@ -128,13 +128,26 @@ control isn't an add-on: it's the normal code path.
   and signs it in; sign-ins go to the OS keyring (the Android Keystore on
   phones), never a settings file. The first, a large video site's music
   catalogue, searches and looks up songs, albums and artists in Rust and
-  plays through a recent yt-dlp on the desktop (a managed copy and the phone
-  come next). A stream's address expires within hours, so it is found only
+  plays through yt-dlp. A stream's address expires within hours, so it is found only
   when the song opens: the engine opens the next song while this one plays,
   and the song is fetched whole into a file at once, so after a long pause
   the next one still starts without a gap. Seeking reads from that file.
   Parts of music videos that aren't music (crowd-sourced segments) are
   skipped, a setting that is on by default.
+- yt-dlp is an optional add-on. It plays the video site's songs, and a link
+  from any site it knows (video sites, mix and audio-sharing sites), pasted
+  into search, plays at once. A recent system yt-dlp is used if there is
+  one; otherwise Settings → Sources fetches Motif's own copy from yt-dlp's
+  latest release, installed only if the release's checksums carry a good
+  signature by yt-dlp's key pinned in Motif and the file matches them, with
+  QuickJS-NG (about 2.5 MB, SHA-256s pinned) as its JavaScript runtime. It
+  checks for updates at most once a day while it plays, at once when a song
+  fails, and from "Update now". Android won't run a downloaded program, so
+  on phones the add-on is a separate app (`apps/ytdlp-addon`, about 15 MB:
+  Python 3.12 and QuickJS as native libraries) that Motif runs only if it
+  is signed with Motif's own key; Motif keeps yt-dlp itself up to date the
+  same way. A phone without it plays those songs, and looks up pasted
+  links, through a linked computer, which encodes them to Opus for it.
 - A song keeps every place it was found: its own file, downloaded copies,
   linked engines (on the LAN or over the internet) and each streaming source
   it matched, with quality, match score and when it was checked. Each time it
@@ -306,14 +319,16 @@ in [docs/PLAN.md](docs/PLAN.md).
 | `apps/ui` | Svelte 5 UI used by the desktop window, Android and browsers |
 | `apps/desktop` | Tauri 2 shell embedding the engine (desktop and Android) |
 | `apps/headless` | Engine daemon without a window, for a NAS or Raspberry Pi |
+| `apps/ytdlp-addon` | Android companion app holding Python and QuickJS for the yt-dlp add-on |
 
 ## Building
 
 Prerequisites:
 - Rust (stable, 1.90+) via [rustup](https://rustup.rs)
 - Node.js 24+
-- To play from the video-site source: a recent [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-  (2025.11.12 or newer) on `PATH`, and Deno or Node 22+
+- Optional: a recent [yt-dlp](https://github.com/yt-dlp/yt-dlp) (2025.11.12
+  or newer) on `PATH`, with Deno or Node 22+; without one, Settings → Sources
+  fetches Motif's own copy
 - Linux: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev`
   (see the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for other platforms)
 
@@ -355,6 +370,23 @@ npm test
 ```
 
 `cargo test -p protocol` also regenerates the TypeScript protocol bindings.
+
+### The Android yt-dlp add-on
+
+`apps/ytdlp-addon` is a second, code-free Android app: youtubedl-android's
+prebuilt Python and QuickJS (fetched from Maven Central by the build, its
+SHA-256 pinned), unpacked on install where Motif can run them. Motif uses it
+only if both are signed with the same key, so sign a release with Motif's.
+Because those binaries are prebuilt, F-Droid can't build this add-on as it
+stands (Motif itself doesn't need it).
+
+```bash
+cd apps/ytdlp-addon && ./gradlew assembleDebug
+```
+
+```bash
+adb install -r apps/ytdlp-addon/app/build/outputs/apk/debug/app-debug.apk
+```
 
 ### The jam page
 
