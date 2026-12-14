@@ -140,6 +140,10 @@ const DIAL: Duration = Duration::from_secs(5);
 const DIRECT: Duration = Duration::from_secs(1);
 /// How long the owner may take to look up a link (yt-dlp takes seconds).
 const LOOK_UP: Duration = Duration::from_secs(90);
+/// How long the owner may take to start sending a source's song, in place
+/// of [`DIAL`] and [`STALL`]: yt-dlp fetches most sites' songs whole first
+/// (an hour's mix in about 40 s on a phone).
+const OPEN_SONG: Duration = Duration::from_secs(180);
 /// How often a download tells how far it is.
 const TELL: Duration = Duration::from_millis(250);
 
@@ -757,7 +761,8 @@ async fn dial(
         let store = pairing.store();
         let want = (&quality as _, download.is_some());
         let connected = connect(&store, &net, (&key, &addr), (id, song), locate, want, from);
-        match tokio::time::timeout(DIAL, connected).await {
+        let limit = if song.is_some() { OPEN_SONG } else { DIAL };
+        match tokio::time::timeout(limit, connected).await {
             Ok(Ok(opened)) => return Ok(opened),
             Ok(Err(err)) => reasons.push(err),
             Err(_) => reasons.push("no answer".into()),
@@ -1639,6 +1644,7 @@ async fn ask(
     from: Duration,
     quality: Quality,
 ) -> Result<Option<Started>, String> {
+    let limit = if song.is_some() { OPEN_SONG } else { STALL };
     let asked = async {
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
         let from_ms = from.as_millis() as u64;
@@ -1670,7 +1676,7 @@ async fn ask(
             }),
         })
     };
-    tokio::time::timeout(STALL, asked)
+    tokio::time::timeout(limit, asked)
         .await
         .unwrap_or_else(|_| Err("the linked engine stopped sending".into()))
 }
@@ -2832,7 +2838,10 @@ pub(crate) mod tests {
                 .unwrap();
         }
         // A, a computer with yt-dlp; B, a phone without it.
-        let plays = Arc::new(Tone::new("links", false).taking_links()) as Arc<dyn sources::Source>;
+        // Slower to open than dialling and a first answer may take, as
+        // yt-dlp fetching a song whole is.
+        let slow = Tone::new("links", false).taking_links().slow(DIAL + STALL);
+        let plays = Arc::new(slow) as Arc<dyn sources::Source>;
         a.store().set_sources(Sources::offline(vec![plays]));
         let lacking = Tone::new("links", false).needing_add_on().taking_links();
         let here = Sources::offline(vec![Arc::new(lacking)]);

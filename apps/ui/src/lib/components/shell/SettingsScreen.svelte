@@ -97,6 +97,16 @@
   const storage = androidStorage();
   let allFilesAccess = $state(storage?.hasAllFilesAccess() ?? true);
 
+  /** Back from another app (the system's settings, installing the yt-dlp add-on): looks again at what it may have changed. */
+  function backInView() {
+    allFilesAccess = storage?.hasAllFilesAccess() ?? true;
+    const sources = engine.sources;
+    // An unchanged source change makes the engine look for the add-on app again.
+    if (document.visibilityState === 'visible' && sources?.add_on.companion && sources.sources.length) {
+      engine.setSource({ source: sources.sources[0].id });
+    }
+  }
+
   // Devices come and go; refresh the list whenever Playback shows.
   $effect(() => {
     if (group === 'playback' && engine.status === 'open') engine.run({ type: 'list_outputs' });
@@ -328,7 +338,7 @@
 </script>
 
 <svelte:window onkeydown={(e) => active && e.key === 'Escape' && settingsView.close()} />
-<svelte:document onvisibilitychange={() => (allFilesAccess = storage?.hasAllFilesAccess() ?? true)} />
+<svelte:document onvisibilitychange={backInView} />
 
 <!--
   To add a setting: put a `<div class="row">` with a `<span class="label">` and

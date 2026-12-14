@@ -281,6 +281,9 @@ impl Sources {
 
     /// The sources as Settings shows them, now and whenever they change.
     pub fn subscribe(&self) -> watch::Receiver<SourcesState> {
+        // Looked at afresh for each client: what nothing here is told of
+        // (the add-on app installed meanwhile) may have changed.
+        self.publish();
         self.0.state.subscribe()
     }
 

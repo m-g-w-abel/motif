@@ -19,6 +19,10 @@ pub struct Tone {
     fails: bool,
     needs_add_on: bool,
     links: bool,
+    /// How long opening the first song takes, as fetching it whole with
+    /// yt-dlp does (opened again, it is there).
+    slow: std::time::Duration,
+    opened: std::sync::Arc<std::sync::Once>,
 }
 
 impl Tone {
@@ -30,6 +34,8 @@ impl Tone {
             fails: false,
             needs_add_on: false,
             links: false,
+            slow: std::time::Duration::ZERO,
+            opened: std::sync::Arc::new(std::sync::Once::new()),
         }
     }
 
@@ -57,6 +63,11 @@ impl Tone {
             links: true,
             ..self
         }
+    }
+
+    /// The same, but the first song opened taking `slow` to.
+    pub fn slow(self, slow: std::time::Duration) -> Self {
+        Self { slow, ..self }
     }
 
     /// The same, ranked as a source of `kind`: for testing the ranking.
@@ -132,6 +143,7 @@ impl Source for Tone {
     }
 
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
+        self.opened.call_once(|| std::thread::sleep(self.slow));
         if self.fails {
             return Err(io::Error::other("the site refused the stream"));
         }
