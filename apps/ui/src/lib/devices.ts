@@ -4,6 +4,8 @@ import type { LinkedEngine } from './protocol/LinkedEngine';
 import type { LinkState } from './protocol/LinkState';
 import type { PairedDevice } from './protocol/PairedDevice';
 import type { Reach } from './protocol/Reach';
+import type { SourceInfo } from './protocol/SourceInfo';
+import { streamedFrom } from './streamed';
 import type { TrackRef } from './protocol/TrackRef';
 
 /** Whether a track's audio is on linked engines, not this one: a row of their catalog (`remote:<key>:<id>`). */
@@ -34,8 +36,17 @@ function heldOn(keys: string[], linked: LinkedEngine[] | null): string {
 
 const holders = (keys: string[], linked: LinkedEngine[] | null) => keys.map((key) => linked?.find((d) => d.key === key));
 
-/** A row's device mark: what its tooltip says, and whether the row dims; null for a song here. */
-export function deviceMark(track: LibraryTrack | undefined, linked: LinkedEngine[] | null): { title: string; away: boolean } | null {
+/**
+ * A row's device mark: what its tooltip says, and whether the row dims; null for a song here. A streamed song
+ * (#376) is marked with its source, named as `sources` (the host's) name it.
+ */
+export function deviceMark(
+  track: LibraryTrack | undefined,
+  linked: LinkedEngine[] | null,
+  sources?: Pick<SourceInfo, 'id' | 'name'>[],
+): { title: string; away: boolean } | null {
+  const from = track && streamedFrom(track.track);
+  if (from) return { title: `Streamed from ${sources?.find((s) => s.id === from)?.name ?? from}`, away: false };
   if (!track || !elsewhere(track)) return null;
   const away = cantReach(track, linked);
   return away ? { title: `On ${away}, which can’t be reached now`, away: true } : { title: `On ${heldOn(track.devices, linked)}`, away: false };

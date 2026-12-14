@@ -148,6 +148,16 @@ impl Song {
     }
 }
 
+/// Why a song with nothing to know it by can't have a source.
+pub(crate) fn unknowable() -> Error {
+    Error::Other("a song needs a title and artist or an identity key".into())
+}
+
+/// Whether `track` has something to know it by, so a match can be kept for it.
+pub(crate) fn knowable(track: &Track) -> bool {
+    Song::of(track).is_some()
+}
+
 fn json<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|e| Error::Other(e.to_string()))
 }
@@ -413,9 +423,7 @@ impl Library {
     pub fn add_match(&self, track: &TrackRef, found: Match) -> Result<bool> {
         let track = Track::from(track);
         let Some(song) = Song::of(&track) else {
-            return Err(Error::Other(
-                "a song needs a title and artist or an identity key".into(),
-            ));
+            return Err(unknowable());
         };
         let conn = self.db();
         let tx = crate::db::write_tx(&conn)?;

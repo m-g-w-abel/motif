@@ -3,7 +3,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use engine::{ByteSource, Opened};
 use protocol::{SourceKind, SourceStatus};
 
-use crate::{Item, SignedIn, Source, Track};
+use crate::{Album, Item, SignedIn, Source, Track};
 
 const RATE: u32 = 44_100;
 const SECONDS: u32 = 2;
@@ -116,30 +116,34 @@ impl Source for Tone {
         }
     }
 
-    /// Its songs (220, 440 and 880 Hz) whose title or artist has every word
-    /// of `query`.
+    /// Its songs (220, 440 and 880 Hz) and their album whose title or
+    /// artist has every word of `query`.
     fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
         let query = match query.strip_prefix("https://tone.test/") {
             Some(hertz) if self.links => hertz,
             _ => query,
         };
         let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
-        Ok([220, 440, 880]
-            .into_iter()
-            .map(|hertz| Track {
-                id: hertz.to_string(),
-                title: format!("Tone {hertz} Hz"),
-                artist: "Motif test tones".into(),
-                album: Some("Test tones".into()),
-                duration_ms: Some(u64::from(SECONDS) * 1000),
-                art: None,
-            })
-            .filter(|t| {
-                let text = format!("{} {}", t.title, t.artist).to_lowercase();
-                words.iter().all(|w| text.contains(w))
-            })
+        let has = |text: String| words.iter().all(|w| text.to_lowercase().contains(w));
+        let album = tones();
+        let mut found: Vec<_> = (album.tracks.iter())
+            .filter(|t| has(format!("{} {}", t.title, t.artist)))
+            .cloned()
             .map(Item::Track)
-            .collect())
+            .collect();
+        if has(format!("{} {}", album.title, album.artist)) {
+            found.push(Item::Album(Album {
+                tracks: Vec::new(),
+                ..album
+            }));
+        }
+        Ok(found)
+    }
+
+    fn album(&self, id: &str, _: Option<&str>) -> Result<Album, String> {
+        Some(tones())
+            .filter(|a| a.id == id)
+            .ok_or_else(|| "no such album".into())
     }
 
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
@@ -157,6 +161,27 @@ impl Source for Tone {
             .parse()
             .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "no such tone"))?;
         Ok(Opened::Bytes(Box::new(Wav(Cursor::new(wav(hertz))))))
+    }
+}
+
+/// The album of all its songs.
+fn tones() -> Album {
+    let (title, artist) = ("Test tones", "Motif test tones");
+    Album {
+        id: "tones".into(),
+        title: title.into(),
+        artist: artist.into(),
+        tracks: [220, 440, 880]
+            .into_iter()
+            .map(|hertz| Track {
+                id: hertz.to_string(),
+                title: format!("Tone {hertz} Hz"),
+                artist: artist.into(),
+                album: Some(title.into()),
+                duration_ms: Some(u64::from(SECONDS) * 1000),
+                art: None,
+            })
+            .collect(),
     }
 }
 
@@ -215,11 +240,28 @@ mod tests {
     fn its_songs_are_found_by_every_word() {
         let tone = Tone::new("t", false);
         let found = |q| tone.search(q, None).unwrap();
-        assert_eq!(found("tone").len(), 3);
+        let songs = |q| {
+            found(q)
+                .iter()
+                .filter(|i| matches!(i, Item::Track(_)))
+                .count()
+        };
+        assert_eq!(songs("tone"), 3);
         let Item::Track(only) = &found("TONE 440")[0] else {
             panic!("songs");
         };
         assert!(tone.open(&only.id, None).is_ok(), "and play");
         assert!(found("tone 441").is_empty());
+    }
+
+    #[test]
+    fn its_album_holds_every_song() {
+        let tone = Tone::new("t", false);
+        let found = tone.search("test tones", None).unwrap();
+        let Some(Item::Album(album)) = found.last() else {
+            panic!("an album");
+        };
+        assert_eq!(tone.album(&album.id, None).unwrap().tracks.len(), 3);
+        assert!(tone.album("other", None).is_err());
     }
 }

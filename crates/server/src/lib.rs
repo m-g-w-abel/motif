@@ -515,7 +515,25 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         });
         return Ok(QueryResult::Heard { heard });
     }
+    if let LibraryQuery::AlbumOnline { artist, title } = query {
+        if !state.integrations.borrow().online_search {
+            return Err("Search online is off in Settings".into());
+        }
+        let sources = state.sources.clone();
+        let songs = tokio::task::spawn_blocking(move || sources.album_online(&artist, &title));
+        let songs = songs.await.map_err(|e| e.to_string())?;
+        return Ok(QueryResult::AlbumOnline { songs });
+    }
     let library = state.library.clone().ok_or("this engine has no library")?;
+    // Covers found online are known only till the engine stops: keep added songs' now.
+    if let LibraryQuery::AddStreamed { songs } = &query
+        && state.integrations.borrow().online_search
+    {
+        for key in songs.iter().filter_map(|s| s.track.art.clone()) {
+            let (sources, library) = (state.sources.clone(), library.clone());
+            tokio::spawn(async move { online_art(&sources, &library, &key).await });
+        }
+    }
     // The song played along to (listen.rs) is the host's: its details came with it.
     if let LibraryQuery::Lookup { paths } = &query
         && let Some(along) = state.pairing.along().and_then(|a| a.details)
@@ -625,6 +643,8 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::PlaylistTracks { .. }
             | LibraryQuery::Downloaded
             | LibraryQuery::Heard => None,
+            // The host looks it up on the web, as it would play the songs.
+            LibraryQuery::AlbumOnline { .. } => Some(Scope::Playback),
             LibraryQuery::Play { .. }
             | LibraryQuery::PlayAlbum { .. }
             | LibraryQuery::PlayFolder { .. }
@@ -638,6 +658,8 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::SetRating { .. }
             | LibraryQuery::PinSource { .. }
             | LibraryQuery::WrongMatch { .. }
+            | LibraryQuery::AddStreamed { .. }
+            | LibraryQuery::RemoveStreamed { .. }
             | LibraryQuery::CreatePlaylist { .. }
             | LibraryQuery::RenamePlaylist { .. }
             | LibraryQuery::DeletePlaylist { .. }
@@ -1512,6 +1534,30 @@ mod tests {
             "offline here"
         );
 
+        // An album's songs as a source streams them, named as asked.
+        let album = r#"{"id":3,"query":{"type":"album_online","artist":"Motif test tones","title":"Test tones"}}"#;
+        ws.send(send(album)).await.unwrap();
+        let songs = loop {
+            if let ServerMessage::QueryResult { id: 3, result, .. } = next_message(&mut ws).await {
+                let Some(QueryResult::AlbumOnline { songs }) = result else {
+                    panic!("{result:?}")
+                };
+                break songs;
+            }
+        };
+        let got: Vec<_> = songs
+            .iter()
+            .map(|s| (s.track.id.as_str(), s.track_no, s.track.album.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("220", Some(1), Some("Test tones")),
+                ("440", Some(2), Some("Test tones")),
+                ("880", Some(3), Some("Test tones"))
+            ]
+        );
+
         integrations.send_modify(|s| s.online_search = false);
         ws.send(send(r#"{"id":2,"search_online":"tone"}"#))
             .await
@@ -1519,6 +1565,16 @@ mod tests {
         loop {
             if let ServerMessage::Response { id: 2, error } = next_message(&mut ws).await {
                 assert!(error.unwrap().contains("off"));
+                break;
+            }
+        }
+        ws.send(send(album)).await.unwrap();
+        loop {
+            if let ServerMessage::QueryResult { id: 3, error, .. } = next_message(&mut ws).await {
+                assert!(
+                    error.unwrap().contains("off"),
+                    "looked up only while search online is on"
+                );
                 break;
             }
         }

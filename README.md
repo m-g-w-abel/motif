@@ -170,6 +170,15 @@ control isn't an add-on: it's the normal code path.
   Rows stay put as results fill in, and covers (a source's own picture, else
   the Cover Art Archive's) come through the engine like library art, so
   phones and remotes never contact those sites themselves.
+- Streamed songs join the library: a song added from search online is a
+  library song without a file, marked with its source, and an ordinary
+  synced change (an op in the log, with the source as its match), so it goes
+  in playlists, favourites and ratings, scrobbles, and shows and plays on
+  every linked engine. Adding a song offers its whole album, and a setting
+  fills albums you own part of with their other songs, dimmed and streamed,
+  until you add them. A file of the song found later (scanned here, or on a
+  linked engine) takes its place, with its favourite, rating, playlist
+  entries and plays.
 - A **Downloaded** group per device: playlists (following their edits),
   albums, artists (later albums too) and single songs from linked engines
   are downloaded to Music/Motif at the download quality (Opus 256 by

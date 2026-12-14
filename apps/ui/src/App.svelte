@@ -580,6 +580,10 @@
   {#each toasts.items as toast (toast.id)}
     <div class="toast {toast.kind}">
       <button class="message selectable" onclick={() => !getSelection()?.toString() && toasts.dismiss(toast.id)}>{toast.message}</button>
+      {#if toast.action}
+        {@const action = toast.action}
+        <button class="action" onclick={() => (toasts.dismiss(toast.id), action.run())}>{action.label}</button>
+      {/if}
       {#if toast.kind === 'error'}<CopyButton text={toast.message} />{/if}
     </div>
   {/each}
@@ -710,6 +714,22 @@
 
   .toast.error {
     border-color: var(--danger);
+  }
+
+  .toast .action {
+    flex: none;
+    padding: var(--space-1) var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .toast .action:hover {
+    background: var(--hover);
   }
 
   @media (max-width: 700px) {

@@ -51,6 +51,13 @@ describe('tracks on other devices', () => {
     expect(deviceMark(away, null)).toEqual({ title: 'On another device', away: false });
   });
 
+  it('mark a streamed song with the source it streams from, never dimmed', () => {
+    const streamed = track('stream:youtube:abc', []);
+    const sources = [{ id: 'youtube', name: 'YouTube Music' }];
+    expect(deviceMark(streamed, pairing({}), sources)).toEqual({ title: 'Streamed from YouTube Music', away: false });
+    expect(deviceMark(streamed, null)).toEqual({ title: 'Streamed from youtube', away: false });
+  });
+
   it('mark a page when any of its songs is elsewhere, dimmed while none of those can be reached', () => {
     const desk = track('remote:k-desk:2', ['k-desk']);
     expect(pageMark([here, undefined], pairing({}))).toBeNull();

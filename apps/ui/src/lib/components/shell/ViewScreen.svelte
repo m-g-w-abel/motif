@@ -14,10 +14,10 @@
   import { NO_FILTER, type LibraryTracks, type Shown } from '../../library.svelte';
   import { libraryMenu } from '../../menus';
   import type { Downloadable } from '../../protocol/Downloadable';
-  import type { LibraryTrack } from '../../protocol/LibraryTrack';
   import type { TrackFilter } from '../../protocol/TrackFilter';
-  import type { TrackRef } from '../../protocol/TrackRef';
   import { albumLine, matches } from '../../songs';
+  import { withMissing, type AlbumRow } from '../../streamed';
+  import type { StreamedSong } from '../../protocol/StreamedSong';
   import { DEFAULT_RULES, sortRules, viewSort } from '../../sort.svelte';
   import { fixedData, playedData, trackListData } from '../../sources.svelte';
   import { viewOptions, type OptionsKey } from '../../viewOptions';
@@ -111,7 +111,7 @@
   }
 
   // An album's or playlist's songs are all fetched; the page's search filters them here.
-  let rows = $state.raw<{ track: TrackRef; details?: LibraryTrack; item?: string }[]>([]);
+  let rows = $state.raw<AlbumRow[]>([]);
   /** The page's songs have arrived (a screen sliding in waits for them). */
   let arrived = $state(false);
   $effect(() => {
@@ -141,11 +141,34 @@
         .catch(() => {});
     }
   });
-  const shown = $derived(rows.filter((r) => matches(r.track, area.browse.search)));
-  // Unfiltered pages play the album or playlist itself, which the engine keeps up to date; a search's result plays as listed.
+  // With Missing songs on, an album's page also shows the songs it lacks, as a source streams them (#376).
+  let online = $state.raw<StreamedSong[]>([]);
+  $effect(() => {
+    const asks = view.kind === 'album' && !isDemo && settings.current.missingSongs && engine.can('playback') && !engine.guest;
+    if (!asks || engine.integrations?.online_search === false || engine.status !== 'open' || !arrived) {
+      // Turned off: the missing songs go.
+      online = [];
+      return;
+    }
+    // Asked once a page: songs added from it come back as library rows, which leave them out.
+    const first = untrack(() => rows[0]);
+    const artist = first?.details?.album_artist ?? first?.track.artist;
+    const album = first?.track.album;
+    if (!artist || !album) return;
+    engine
+      .query({ type: 'album_online', artist, title: album })
+      .then((r) => (online = r.type === 'album_online' ? r.songs : []))
+      .catch(() => {});
+  });
+  const all = $derived(online.length ? withMissing(rows, online) : rows);
+  const shown = $derived(all.filter((r) => matches(r.track, area.browse.search)));
+  // Unfiltered pages play the album or playlist itself, which the engine keeps up to date; a search's result,
+  // or an album with songs it lacks, plays as listed.
   function playRows(start: number) {
-    if (shown.length === rows.length && view.kind === 'playlist') return playlists.play(view.id, start);
-    if (shown.length === rows.length && view.kind === 'album' && !isDemo) {
+    // Lengths, not identity: the missing songs merged in make another array even when none is missing.
+    const whole = shown.length === all.length && all.length === rows.length;
+    if (whole && view.kind === 'playlist') return playlists.play(view.id, start);
+    if (whole && view.kind === 'album' && !isDemo) {
       return engine.query({ type: 'play_album', album: view.key, sort: [], start, filter: library.scope() }).catch((e: Error) => (engine.error = e.message));
     }
     const kind = view.kind === 'album' ? 'album' : 'list';

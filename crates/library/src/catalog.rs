@@ -90,6 +90,54 @@ pub(crate) const COLUMNS: &str = "title, artist, album, album_artist, track_no, 
     musicbrainz_recording, musicbrainz_album, isrc, audio_hash, art, rg_track_gain, rg_track_peak, \
     rg_album_gain, rg_album_peak, added";
 
+/// Writes `t` as the row at `path`, held by `device` (a linked engine's key,
+/// or [`crate::streamed::STREAM`]).
+pub(crate) fn upsert(conn: &Connection, path: &str, device: &str, t: &CatalogTrack) -> Result<()> {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let sets = COLUMNS
+            .split(", ")
+            .map(|c| format!("{c} = excluded.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "INSERT INTO tracks (path, size, mtime, device, {COLUMNS})
+             VALUES (?1, 0, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+             ON CONFLICT (path) DO UPDATE SET {sets}"
+        )
+    });
+    conn.prepare_cached(&SQL)?.execute(params![
+        path,
+        device,
+        t.title,
+        t.artist,
+        t.album,
+        t.album_artist,
+        t.track_no,
+        t.disc_no,
+        t.year,
+        t.original_year,
+        t.genre,
+        t.duration_ms.map(|d| d as i64),
+        t.codec,
+        t.sample_rate,
+        t.bit_depth,
+        t.channels,
+        t.bitrate,
+        t.musicbrainz_recording,
+        t.musicbrainz_album,
+        t.isrc,
+        t.audio_hash,
+        t.art,
+        t.rg_track_gain,
+        t.rg_track_peak,
+        t.rg_album_gain,
+        t.rg_album_peak,
+        t.added,
+    ])?;
+    Ok(())
+}
+
 impl Library {
     /// What this engine holds of `device`'s catalog.
     pub fn catalog_seen(&self, device: &str) -> Result<Seen> {
@@ -168,17 +216,6 @@ impl Library {
                     0
                 }
             };
-            let sets = COLUMNS
-                .split(", ")
-                .map(|c| format!("{c} = excluded.{c}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut upsert = tx.prepare(&format!(
-                "INSERT INTO tracks (path, size, mtime, device, {COLUMNS})
-                 VALUES (?1, 0, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
-                 ON CONFLICT (path) DO UPDATE SET {sets}"
-            ))?;
             for change in page.changes {
                 if change.version <= version {
                     continue;
@@ -192,40 +229,11 @@ impl Library {
                     continue;
                 };
                 let hash = t.audio_hash.clone().filter(|h| !h.is_empty());
-                upsert.execute(params![
-                    path,
-                    device,
-                    t.title,
-                    t.artist,
-                    t.album,
-                    t.album_artist,
-                    t.track_no,
-                    t.disc_no,
-                    t.year,
-                    t.original_year,
-                    t.genre,
-                    t.duration_ms.map(|d| d as i64),
-                    t.codec,
-                    t.sample_rate,
-                    t.bit_depth,
-                    t.channels,
-                    t.bitrate,
-                    t.musicbrainz_recording,
-                    t.musicbrainz_album,
-                    t.isrc,
-                    t.audio_hash,
-                    t.art,
-                    t.rg_track_gain,
-                    t.rg_track_peak,
-                    t.rg_album_gain,
-                    t.rg_album_peak,
-                    t.added,
-                ])?;
+                upsert(&tx, &path, device, &t)?;
                 if let Some(hash) = hash {
                     crate::downloads::source_hashed(&tx, &path, &hash)?;
                 }
             }
-            drop(upsert);
             tx.execute(
                 "INSERT OR REPLACE INTO catalogs (device, epoch, version) VALUES (?1, ?2, ?3)",
                 params![device, page.epoch, version as i64],
@@ -234,6 +242,8 @@ impl Library {
         }
         if changed {
             self.shared.update(|s| s.revision += 1);
+            // A linked engine's copy may hold a song added from a stream.
+            self.retire_streamed()?;
         }
         Ok(())
     }
@@ -245,7 +255,7 @@ impl Library {
             let conn = self.db();
             let tx = crate::db::write_tx(&conn)?;
             let dropped = tx.execute(
-                "DELETE FROM tracks WHERE device != ''
+                "DELETE FROM tracks WHERE device NOT IN ('', 'stream')
                  AND device NOT IN (SELECT value FROM json_each(?1))",
                 [&devices],
             )?;
@@ -303,15 +313,17 @@ impl Library {
         if !valid_art_key(key) || self.art_source(key).is_ok_and(|path| path.exists()) {
             return None;
         }
-        self.db()
+        let conn = self.db();
+        let linked = conn
             .query_row(
-                "SELECT device FROM tracks WHERE art = ?1 AND device != '' LIMIT 1",
+                "SELECT device FROM tracks WHERE art = ?1 AND device NOT IN ('', 'stream') LIMIT 1",
                 [key],
                 |r| r.get(0),
             )
             .optional()
             .ok()
-            .flatten()
+            .flatten();
+        linked.or_else(|| crate::streamed::art_owner(&conn, key, &self.device()))
     }
 
     /// The cover of this engine's own copy of the album that artwork `key`
@@ -425,7 +437,7 @@ impl Library {
     pub fn linked_id(&self, path: &str) -> Option<i64> {
         self.db()
             .query_row(
-                "SELECT id FROM tracks WHERE path = ?1 AND device != '' AND missing = 0",
+                "SELECT id FROM tracks WHERE path = ?1 AND device NOT IN ('', 'stream') AND missing = 0",
                 [path],
                 |r| r.get(0),
             )
@@ -443,7 +455,7 @@ impl Library {
     /// A linked engine's track `id` here, its path `remote:…`: what a jam
     /// guest playing along is passed on from the copy fetched here.
     pub fn linked_file(&self, id: i64) -> Option<OwnFile> {
-        self.file(id, "device != ''")
+        self.file(id, "device NOT IN ('', 'stream')")
     }
 
     fn file(&self, id: i64, held: &str) -> Option<OwnFile> {

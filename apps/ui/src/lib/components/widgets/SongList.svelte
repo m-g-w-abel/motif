@@ -14,6 +14,7 @@
   import { menu, runItem } from '../../contextMenu.svelte';
   import { playTracks, queueTracks, trackMenu } from '../../menus';
   import { starsLabel, starsOf } from '../../ratings';
+  import type { StreamedSong } from '../../protocol/StreamedSong';
   import type { TrackRef } from '../../protocol/TrackRef';
   import { ordered, span, toggle, type ItemAt } from '../../selection';
   import { deviceMark } from '../../devices';
@@ -67,6 +68,11 @@
   } = $props();
 
   const { engine, library, settings, playlists, views, downloads } = getApp();
+  /** The mark of a song the album lacks, streamed from its source. */
+  const onlineMark = ({ track }: StreamedSong) => {
+    const name = engine.sources?.sources.find((s) => s.id === track.source)?.name ?? track.source;
+    return { title: `Not in your library: streams from ${name}`, away: false };
+  };
   const view = getViewState();
   $effect(() => data.sync?.());
 
@@ -258,7 +264,9 @@
         {@const details = data.details?.(i)}
         {@const key = data.key(i)}
         {@const error = data.error?.(i)}
-        {@const mark = deviceMark(details, engine.linked)}
+        <!-- A song of the album the library lacks (#376), streamed: dimmed, marked with its source. -->
+        {@const online = data.streamed?.(i)}
+        {@const mark = online ? onlineMark(online) : deviceMark(details, engine.linked, engine.sources?.sources)}
         {@const song = track ? downloads.song(track) : null}
         <li>
           {#if track}
@@ -268,6 +276,7 @@
               class:picked={picked.has(key)}
               class:unplayable={!!error}
               class:away={mark?.away}
+              class:online={!!online}
               data-index={i}
               tabindex={i === tabStop ? 0 : -1}
               aria-pressed={selecting ? picked.has(key) : undefined}
@@ -457,6 +466,11 @@
 
   .song.unplayable .title {
     color: var(--text-muted);
+  }
+
+  /* A song the album lacks, streamed: there to play, a little behind the songs you have. */
+  .song.online > :not(.lead) {
+    opacity: 0.7;
   }
 
   /* On linked devices, none reachable now. */

@@ -127,6 +127,12 @@ pub enum Op {
         track: Track,
         at: Option<crate::Where>,
     },
+    /// A song `at` streams added to the library (streamed.rs), or taken
+    /// out with `None`. Last writer wins.
+    Streamed {
+        at: crate::Where,
+        track: Option<Box<crate::catalog::CatalogTrack>>,
+    },
 }
 
 /// A play a service may still lack ([`Library::unscrobbled`]).
@@ -270,7 +276,8 @@ impl Library {
     /// Applies ops from another engine. Ones already here are skipped, so a
     /// sync interrupted halfway resumes; each engine's must come in order.
     pub fn merge(&self, ops: Vec<Logged>) -> Result<()> {
-        let (mut plays, mut playlists, mut ratings, mut sources) = (false, false, false, false);
+        let (mut plays, mut playlists, mut ratings, mut sources, mut tracks) =
+            (false, false, false, false, false);
         {
             let conn = self.db();
             let tx = crate::db::write_tx(&conn)?;
@@ -307,6 +314,7 @@ impl Library {
                         Op::Matched { .. } | Op::WrongMatch { .. } | Op::Pin { .. } => {
                             sources = true
                         }
+                        Op::Streamed { .. } => tracks = true,
                         // Nothing a client shows.
                         Op::Scrobbled { .. } => {}
                         _ => playlists = true,
@@ -315,8 +323,13 @@ impl Library {
             }
             tx.commit()?;
         }
-        if plays || playlists || ratings || sources {
+        // A song another engine added from a stream may be one held here.
+        if tracks {
+            self.retire_streamed()?;
+        }
+        if plays || playlists || ratings || sources || tracks {
             self.shared.update(|s| {
+                s.revision += tracks as u64;
                 s.plays += plays as u64;
                 s.playlists += playlists as u64;
                 s.ratings += ratings as u64;
@@ -455,7 +468,7 @@ pub(crate) fn tombstoned(conn: &Connection, key: &str) -> Result<bool> {
 }
 
 /// The file's audio hash, if the scanner has made it.
-fn hash_of(conn: &Connection, path: &str) -> Result<Option<String>> {
+pub(crate) fn hash_of(conn: &Connection, path: &str) -> Result<Option<String>> {
     let hash = conn
         .query_row(
             "SELECT nullif(audio_hash, '') FROM tracks WHERE path = ?1",
@@ -491,12 +504,25 @@ pub(crate) fn track_at(conn: &Connection, path: &str) -> Result<Option<Track>> {
 
 /// A present track holding `track`, matched by audio hash, MusicBrainz
 /// recording or ISRC, else by artist, title and duration; a file here
-/// before another engine's copy (catalog.rs).
+/// before another engine's copy (catalog.rs), and both before a streamed
+/// song (streamed.rs).
 pub(crate) fn locate(conn: &Connection, track: &Track) -> Option<String> {
+    locate_in(conn, track, "1")
+}
+
+/// [`locate`] among files and linked engines' copies only: not streamed songs.
+pub(crate) fn locate_held(conn: &Connection, track: &Track) -> Option<String> {
+    locate_in(conn, track, "device != 'stream'")
+}
+
+fn locate_in(conn: &Connection, track: &Track, rows: &str) -> Option<String> {
     let by = |column: &str, value: &Option<String>| -> Option<String> {
         let value = value.as_ref().filter(|v| !v.is_empty())?;
         conn.query_row(
-            &format!("SELECT path FROM tracks WHERE {column} = ?1 AND missing = 0 ORDER BY device LIMIT 1"),
+            &format!(
+                "SELECT path FROM tracks WHERE {column} = ?1 AND missing = 0 AND {rows}
+                 ORDER BY device = 'stream', device LIMIT 1"
+            ),
             [value],
             |r| r.get(0),
         )
@@ -511,11 +537,14 @@ pub(crate) fn locate(conn: &Connection, track: &Track) -> Option<String> {
             let (title, artist) = (track.title.as_ref()?, track.artist.as_ref()?);
             let duration = track.duration_ms.map_or(-1, |d| d as i64);
             conn.query_row(
-                "SELECT path FROM tracks
-                 WHERE missing = 0 AND lower(title) = lower(?1)
-                   AND lower(coalesce(artist, album_artist)) = lower(?2)
-                   AND (?3 < 0 OR abs(coalesce(duration_ms, ?3) - ?3) <= 2000)
-                 ORDER BY device, lower(coalesce(album, '')) = lower(coalesce(?4, '')) DESC LIMIT 1",
+                &format!(
+                    "SELECT path FROM tracks
+                     WHERE missing = 0 AND {rows} AND lower(title) = lower(?1)
+                       AND lower(coalesce(artist, album_artist)) = lower(?2)
+                       AND (?3 < 0 OR abs(coalesce(duration_ms, ?3) - ?3) <= 2000)
+                     ORDER BY device = 'stream', device,
+                       lower(coalesce(album, '')) = lower(coalesce(?4, '')) DESC LIMIT 1"
+                ),
                 params![title.trim(), artist.trim(), duration, track.album],
                 |r| r.get(0),
             )
@@ -539,6 +568,7 @@ fn apply(conn: &Connection, op: &Op, stamp: &Stamp, here: Option<&str>) -> Resul
         Op::Matched { .. } | Op::WrongMatch { .. } | Op::Pin { .. } => {
             crate::matches::apply(conn, op, stamp)?
         }
+        Op::Streamed { at, track } => crate::streamed::apply(conn, at, track.as_deref(), stamp)?,
         Op::Play { track, started } => {
             let (hash, path) = file(track)?;
             // A track not here is found by its audio once it is (db::resolve).

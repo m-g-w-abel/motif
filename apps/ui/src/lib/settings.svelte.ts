@@ -42,6 +42,8 @@ export interface Settings {
   outputDelay: number;
   /** The static guest page jam links open (`jam.ts` JAM_PAGE); empty for Motif's own. */
   jamPage: string;
+  /** An album page also shows the songs the library lacks, as a source streams them (#376). */
+  missingSongs: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -63,6 +65,7 @@ export const DEFAULT_SETTINGS: Settings = {
   thisDevice: false,
   outputDelay: 0,
   jamPage: '',
+  missingSongs: false,
 };
 
 const KEY = 'settings';

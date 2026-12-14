@@ -19,6 +19,7 @@ mod lyrics;
 mod matches;
 mod playlists;
 mod scan;
+mod streamed;
 pub mod sync;
 mod tags;
 pub mod transcode;
@@ -60,7 +61,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// State shared between the handle and the scanner thread.
-struct Shared {
+pub(crate) struct Shared {
     status: watch::Sender<LibraryStatus>,
     art_dir: PathBuf,
     db_path: PathBuf,
@@ -80,11 +81,11 @@ struct Shared {
     /// When LRCLIB last failed (see [`lyrics::BACKOFF`]).
     lrclib_failed: Mutex<Option<std::time::Instant>>,
     /// The log changes here go to ([`Library::set_device`]).
-    device: Mutex<String>,
+    pub(crate) device: Mutex<String>,
 }
 
 impl Shared {
-    fn update(&self, f: impl FnOnce(&mut LibraryStatus)) {
+    pub(crate) fn update(&self, f: impl FnOnce(&mut LibraryStatus)) {
         self.status.send_modify(f);
     }
 }
@@ -483,6 +484,19 @@ impl Library {
                 drop(conn);
                 self.wrong_match(&track, Where::try_from(&source)?, wrong)?;
                 QueryResult::Done
+            }
+            LibraryQuery::AddStreamed { songs } => {
+                drop(conn);
+                self.add_streamed(&songs)?;
+                QueryResult::Done
+            }
+            LibraryQuery::RemoveStreamed { paths } => {
+                drop(conn);
+                self.remove_streamed(&paths)?;
+                QueryResult::Done
+            }
+            LibraryQuery::AlbumOnline { .. } => {
+                return Err(Error::Other("the sources look albums up".into()));
             }
             LibraryQuery::Waveform { .. }
             | LibraryQuery::RecentlyPlayed { .. }
@@ -1203,13 +1217,14 @@ const TRACK_COLUMNS: &str = concat!(
     // The engines holding the audio ([`LibraryTrack::devices`]), this one
     // under its own key: the row's, those of rows with its audio hash, and a
     // downloaded copy's source (whatever the two are hashed as).
+    // Streamed songs (streamed.rs) are on none.
     "(SELECT group_concat(d, ' ') FROM (
          SELECT CASE device WHEN '' THEN (SELECT value FROM settings WHERE key = 'device') ELSE device END AS d
          FROM tracks t WHERE t.id = tracks.id
          UNION SELECT CASE device WHEN '' THEN (SELECT value FROM settings WHERE key = 'device') ELSE device END
          FROM tracks t WHERE t.audio_hash = nullif(tracks.audio_hash, '')
          UNION SELECT s.device FROM tracks s JOIN downloads ON downloads.source = s.path
-         WHERE downloads.path = tracks.path AND s.missing = 0))"
+         WHERE downloads.path = tracks.path AND s.missing = 0) WHERE d != 'stream')"
 );
 
 #[cfg(not(windows))]
@@ -1239,7 +1254,8 @@ fn words_match(search: &[String], text: &str) -> bool {
 }
 
 /// An album's [`LibraryAlbum::devices`]: its rows from linked engines' catalogs.
-pub(crate) const ALBUM_DEVICES: &str = "group_concat(DISTINCT nullif(device, ''))";
+pub(crate) const ALBUM_DEVICES: &str =
+    "group_concat(DISTINCT nullif(nullif(device, ''), 'stream'))";
 
 fn library_album(r: &Row<'_>) -> rusqlite::Result<LibraryAlbum> {
     Ok(LibraryAlbum {
