@@ -162,6 +162,70 @@ fn stream(file: &str) -> Source {
     }
 }
 
+/// A source's stream that says the bitrate it picked.
+struct Said(Held, u32);
+
+impl Read for Said {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Seek for Said {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+impl ByteSource for Said {
+    fn byte_len(&self) -> u64 {
+        self.0.byte_len()
+    }
+    fn kbps(&self) -> Option<u32> {
+        Some(self.1)
+    }
+}
+
+/// A stream says what it decodes (#402): its codec, rate and size, and the
+/// bitrate its source said; a file leaves that to the library's tags.
+#[test]
+fn streams_say_what_they_decode() {
+    let fixture = |file: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(file)
+    };
+    for (file, codec, rate) in [("sine.mp3", "MP3", 44_100), ("sine.opus", "OPUS", 48_000)] {
+        let bytes = std::fs::read(fixture(file)).unwrap();
+        let len = bytes.len() as u64;
+        let format = decoder::open(&stream(file), &decoder::all())
+            .unwrap()
+            .format();
+        let expected = |kbps| decoder::Format {
+            codec: codec.into(),
+            sample_rate: rate,
+            kbps,
+            bytes: Some(len),
+        };
+        assert_eq!(format, Some(expected(None)), "{file}");
+        let said = Source::Stream {
+            name: file.into(),
+            open: Arc::new(move || {
+                Ok(Opened::Bytes(Box::new(Said(
+                    Held(Cursor::new(bytes.clone())),
+                    160,
+                ))))
+            }),
+            streamed: tokio::sync::watch::channel(None).1,
+            observe: None,
+        };
+        let format = decoder::open(&said, &decoder::all()).unwrap().format();
+        assert_eq!(format, Some(expected(Some(160))), "{file}");
+        let file = decoder::open(&fixture(file).into(), &decoder::all()).unwrap();
+        assert_eq!(file.format(), None);
+    }
+}
+
 #[test]
 fn streams_decode_and_seek_like_files() {
     for (file, expected) in [("sine.flac", 44_100), ("sine.opus", 48_000)] {

@@ -114,6 +114,9 @@ pub struct Player {
     /// A device that couldn't be reached, while it matters.
     unreachable: Option<Unreachable>,
     skip_unreachable: bool,
+    /// What the audio output decodes for the entries it opened last (the
+    /// current one and the preloaded next), by entry id.
+    decoded: VecDeque<(u64, decoder::Format)>,
 }
 
 impl Default for Player {
@@ -145,6 +148,7 @@ impl Default for Player {
             replay_gain: ReplayGainSettings::default(),
             unreachable: None,
             skip_unreachable: false,
+            decoded: VecDeque::new(),
         }
     }
 }
@@ -311,6 +315,7 @@ impl Player {
                 Some(Some(StreamState::Streams(streamed))) => Some(streamed),
                 _ => None,
             },
+            decoding: self.decoding(),
             unreachable: self.unreachable.clone(),
             skip_unreachable: self.skip_unreachable,
         }
@@ -604,6 +609,31 @@ impl Player {
 
     /// What the current entry resolved to, once [`Self::resolve_current`] has run.
     /// Says how the current track streams, if it streams.
+    /// The audio output opened entry `item` and decodes `format`.
+    pub fn decoded(&mut self, item: u64, format: decoder::Format) {
+        self.decoded.retain(|(id, _)| *id != item);
+        if self.decoded.len() == 2 {
+            self.decoded.pop_front();
+        }
+        self.decoded.push_back((item, format));
+    }
+
+    /// What is decoded for the current entry: the bitrate its source said, else its size over its length.
+    fn decoding(&self) -> Option<protocol::Decoding> {
+        let current = self.current_item()?;
+        let (_, format) = self.decoded.iter().find(|(id, _)| *id == current.id)?;
+        let average = format
+            .bytes
+            .zip(current.track.duration_ms.filter(|&ms| ms > 0))
+            // Bytes × 8 over milliseconds is kilobits a second.
+            .map(|(bytes, ms)| (bytes * 8 / ms) as u32);
+        Some(protocol::Decoding {
+            codec: format.codec.clone(),
+            sample_rate: format.sample_rate,
+            kbps: format.kbps.or(average),
+        })
+    }
+
     pub fn streamed(&self) -> Option<&tokio::sync::watch::Receiver<Option<StreamState>>> {
         match self.playable()? {
             Playable::File(crate::Source::Stream { streamed, .. }, _) => Some(streamed),
@@ -1188,6 +1218,40 @@ mod tests {
                 current
             })
             .collect()
+    }
+
+    #[test]
+    fn reports_what_it_decodes_for_the_current_entry_only() {
+        let t0 = Instant::now();
+        let mut p = player_with(&[("a", 200_000), ("b", 1000)], t0);
+        p.apply(Command::Play, t0).unwrap();
+        let a = p.current_item().unwrap().id;
+        let b = p.context_window().1.iter().find(|i| i.id != a).unwrap().id;
+        let format = |kbps, bytes| decoder::Format {
+            codec: "AAC".into(),
+            sample_rate: 44_100,
+            kbps,
+            bytes,
+        };
+        let decoding = |p: &Player| p.snapshot(t0, 0).decoding;
+        assert_eq!(decoding(&p), None);
+        // The preloaded next one's waits till it plays.
+        p.decoded(b, format(Some(256), None));
+        assert_eq!(decoding(&p), None);
+        // Without the source's bitrate, its size over its length: 4 MB in 200 s.
+        p.decoded(a, format(None, Some(4_000_000)));
+        let shown = |kbps| {
+            Some(protocol::Decoding {
+                codec: "AAC".into(),
+                sample_rate: 44_100,
+                kbps,
+            })
+        };
+        assert_eq!(decoding(&p), shown(Some(160)));
+        p.decoded(a, format(Some(128), Some(4_000_000)));
+        assert_eq!(decoding(&p), shown(Some(128)));
+        p.apply(Command::Next, t0).unwrap();
+        assert_eq!(decoding(&p), shown(Some(256)));
     }
 
     #[test]

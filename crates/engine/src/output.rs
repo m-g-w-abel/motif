@@ -394,6 +394,7 @@ impl Output {
                     None => player.fail(item, reason, now),
                 }
             }
+            AudioEvent::Decoded { item, format } => player.decoded(item, format),
             AudioEvent::DeviceLost(reason) => {
                 tracing::warn!(%reason, "audio output lost");
                 // Reopened (perhaps on another device) when playback resumes.

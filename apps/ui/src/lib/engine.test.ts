@@ -21,6 +21,7 @@ describe('PlaybackPosition', () => {
       replay_gain: { mode: 'auto', preamp_db: 0, prevent_clipping: true, untagged_db: 0 },
       gain_db: null,
       streamed: null,
+      decoding: null,
       unreachable: null,
       skip_unreachable: false,
     };

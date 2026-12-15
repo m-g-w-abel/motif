@@ -4,6 +4,7 @@
   import { getApp, getViewState } from '../../context';
   import { formatTime, playedFormat, trackFormat, trackTitle } from '../../format';
   import { elsewhere } from '../../devices';
+  import { streamedFrom } from '../../streamed';
   import { marquee } from '../../marquee';
   import { DURATION } from '../../motion/transition';
   import type { InfoStyle } from '../../layout/model';
@@ -34,11 +35,15 @@
   /** Hero names that don't fit one line (phones) scroll once per track while the sheet is open. */
   // Held where it is while the sheet moves (its change starts from the text as drawn), put back once it is closed.
   const scrolling = $derived(style === 'hero' && playing && track ? (sheet.rest ? track.id : sheet.moving ? false : null) : null);
+  /** A song a source streams has no tags to tell its format: what the engine decodes, and the source's name (#402). */
+  const decoding = $derived(playing ? engine.player?.decoding : null);
+  const sourceId = $derived(track && (streamedFrom(track) ?? (track.source === 'local' || track.source === 'jam' ? null : track.source)));
+  const sourceName = $derived(sourceId ? (engine.sources?.sources.find((s) => s.id === sourceId)?.name ?? sourceId) : '');
   /** What arrives (Opus if it is transcoded), and a stream's device: known at once for a song preloaded for gapless, else faded in once it is. */
   const shown = $derived(
     playedFormat(
-      details,
-      details?.codec ?? (track ? trackFormat(track) : ''),
+      { sample_rate: details?.sample_rate ?? decoding?.sample_rate, bitrate: details?.bitrate ?? decoding?.kbps },
+      details?.codec ?? decoding?.codec ?? (track ? trackFormat(track) : ''),
       playing ? engine.player?.streamed : null,
       playing && !!track && elsewhere({ track }),
     ),
@@ -65,7 +70,7 @@
   const loading = $derived(playing && details === undefined);
   /** Where a stream comes from, or why it stopped: its device couldn't be reached. */
   const unreachable = $derived(playing ? engine.player?.unreachable : null);
-  const device = $derived(unreachable?.stopped ? `${unreachable.from} can't be reached` : shown.device);
+  const device = $derived(unreachable?.stopped ? `${unreachable.from} can't be reached` : shown.device || sourceName);
   let held = { rates: '', format: '' };
   const badge = $derived.by(() => (waiting || loading ? held : (held = { rates, format })));
   /** Kept in place, unseen: nothing to show yet. */
@@ -88,7 +93,7 @@
             ['Bitrate', shown.bitrate],
             ['ReplayGain', playing && gain != null ? `${gain > 0 ? '+' : ''}${gain.toFixed(2)} dB` : ''],
             ['File', track.source === 'local' ? track.id : ''],
-            ['Device', shown.device],
+            ['Device', shown.device || sourceName],
           ] as [string, string][]
         ).filter(([, value]) => value)
       : [],

@@ -200,7 +200,7 @@ impl YtDlp {
             .args(["--concurrent-fragments", "4"])
             // A live stream never ends: it can't be fetched whole.
             .args(["--match-filter", "!is_live"])
-            .args(["--print", "before_dl:%(filesize|NA)s"])
+            .args(["--print", "before_dl:%(filesize|NA)s %(abr|NA)s"])
             .arg("--no-simulate")
             .arg("-o")
             .arg(to)
@@ -236,10 +236,21 @@ impl YtDlp {
         let mut fetch = Download {
             path: to.to_owned(),
             len: 0,
+            kbps: None,
             child,
             done,
         };
-        match size.recv_timeout(Duration::from_secs(60)) {
+        // Its size, then the bitrate it picked (#402), "NA" for either it doesn't know.
+        let said = size.recv_timeout(Duration::from_secs(60)).map(|line| {
+            let mut words = line.split_whitespace();
+            let size = words.next().unwrap_or_default().to_owned();
+            fetch.kbps = words
+                .next()
+                .and_then(|abr| abr.parse::<f64>().ok())
+                .map(|k| k.round() as u32);
+            size
+        });
+        match said {
             Ok(said) if said.parse::<u64>().is_ok() => {
                 fetch.len = said.parse().unwrap_or_default();
                 Ok(fetch)
@@ -275,6 +286,8 @@ impl YtDlp {
 pub struct Download {
     path: PathBuf,
     len: u64,
+    /// The bitrate of the stream it picked, if it said.
+    kbps: Option<u32>,
     child: Arc<Mutex<Child>>,
     /// How yt-dlp ended, once it has.
     done: Arc<Mutex<Option<Result<(), String>>>>,
@@ -535,6 +548,10 @@ impl ByteSource for Reader {
     fn byte_len(&self) -> u64 {
         self.download.len
     }
+
+    fn kbps(&self) -> Option<u32> {
+        self.download.kbps
+    }
 }
 
 /// A JS runtime on the system for yt-dlp: Deno, or a recent Node.
@@ -741,7 +758,7 @@ mod tests {
     fn fake(name: &str, size: &str) -> YtDlp {
         let program = scratch(name);
         let script = format!(
-            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\necho {size}\nprintf abc > \"$2\"\nsleep 0.3\nprintf def >> \"$2\"\n"
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\necho '{size}'\nprintf abc > \"$2\"\nsleep 0.3\nprintf def >> \"$2\"\n"
         );
         // Written by a child: a file this process has open for writing
         // can't run while another test forks ("text file busy").
@@ -774,6 +791,21 @@ mod tests {
         download.reader().read_to_end(&mut got).unwrap();
         assert_eq!(got, b"abcdef");
         assert_eq!(download.reader().byte_len(), 6);
+    }
+
+    #[test]
+    fn the_bitrate_yt_dlp_picked_is_told() {
+        let ytdlp = fake("abr", "6 159.6");
+        let download = Arc::new(ytdlp.fetch("x", "bestaudio", &scratch("abr-out")).unwrap());
+        assert_eq!(download.reader().kbps(), Some(160));
+        assert_eq!(download.reader().byte_len(), 6);
+        let ytdlp = fake("no-abr", "6 NA");
+        let download = Arc::new(
+            ytdlp
+                .fetch("x", "bestaudio", &scratch("no-abr-out"))
+                .unwrap(),
+        );
+        assert_eq!(download.reader().kbps(), None);
     }
 
     #[test]
@@ -820,6 +852,7 @@ mod tests {
         Arc::new(Download {
             path: path.to_owned(),
             len,
+            kbps: None,
             child: Arc::new(Mutex::new(child)),
             done: Arc::default(),
         })

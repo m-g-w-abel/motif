@@ -80,6 +80,10 @@ pub enum Opened {
 /// A seekable reader of a stream's bytes.
 pub trait ByteSource: Read + Seek + Send + Sync {
     fn byte_len(&self) -> u64;
+    /// The bitrate of the stream the source picked, where it knows it.
+    fn kbps(&self) -> Option<u32> {
+        None
+    }
 }
 
 impl Source {

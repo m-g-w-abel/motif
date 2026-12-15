@@ -927,6 +927,9 @@ pub struct PlayerState {
     /// How the current track comes from a linked engine, while it streams
     /// from one (`None` for this device's files).
     pub streamed: Option<Streamed>,
+    /// What the engine decodes for the current track while it streams from a
+    /// source, which has no library tags to tell it (#402).
+    pub decoding: Option<Decoding>,
     /// A device that couldn't be reached, while it matters: playback stopped
     /// on its song, or songs were skipped past it.
     pub unreachable: Option<Unreachable>,
@@ -966,6 +969,7 @@ impl Default for PlayerState {
             replay_gain: ReplayGainSettings::default(),
             gain_db: None,
             streamed: None,
+            decoding: None,
             unreachable: None,
             skip_unreachable: false,
         }
@@ -2224,6 +2228,17 @@ pub struct Streamed {
     /// The original, or the Opus it encodes the file to.
     pub sent: Quality,
     pub route: Route,
+}
+
+/// What the engine decodes for a track a source streams (#402).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Decoding {
+    /// The codec, upper case: "AAC", "OPUS".
+    pub codec: String,
+    pub sample_rate: u32,
+    /// The bitrate the source said it picked, else the stream's average.
+    pub kbps: Option<u32>,
 }
 
 /// How a connection to a linked engine runs.

@@ -41,6 +41,8 @@ pub enum AudioEvent {
     Failed { item: u64, reason: String },
     /// The output device failed (e.g. unplugged).
     DeviceLost(String),
+    /// Queue item `item` was opened and decodes `format` (#402).
+    Decoded { item: u64, format: decoder::Format },
 }
 
 /// State shared with the device callback. Atomics only: the callback must
@@ -1080,6 +1082,10 @@ impl Feeder {
     fn loaded(&self, open: &Opening, opened: Decoded) -> Option<(Loaded, Duration)> {
         opened
             .map(|(decoder, reached)| {
+                if let Some(format) = decoder.format() {
+                    let item = open.item;
+                    let _ = self.events.send(AudioEvent::Decoded { item, format });
+                }
                 let watch = match &open.source {
                     Source::Stream {
                         observe: Some(observe),
