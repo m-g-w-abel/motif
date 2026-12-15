@@ -46,6 +46,7 @@ const QUERY_SCOPES: Record<LibraryQuery['type'], Scope | null> = {
   album_tracks: null,
   waveform: null,
   lyrics: null,
+  streamed_lyrics: null,
   song_sources: null,
   playlists: null,
   playlist_tracks: null,

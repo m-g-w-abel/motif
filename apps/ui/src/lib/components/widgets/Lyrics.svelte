@@ -9,13 +9,15 @@
   import { getApp } from '../../context';
   import { isDemo } from '../../demo';
   import { formatTime } from '../../format';
-  import { fetchLyrics, lineAt, lyricsOffsets, nextStart } from '../../lyrics.svelte';
+  import { fetchLyrics, lineAt, lyricsKey, lyricsOffsets, nextStart } from '../../lyrics.svelte';
   import type { Lyrics } from '../../protocol/Lyrics';
   import Scrollbar from '../Scrollbar.svelte';
 
   const { engine, position } = getApp();
-  /** The playing library track, by path. */
-  const path = $derived(engine.current?.track.source === 'local' && !isDemo ? engine.current.track.id : null);
+  /** The playing track's `lyricsKey`: its library path, or what a streamed song's would be. */
+  const path = $derived(engine.current && !isDemo ? lyricsKey(engine.current.track) : null);
+  /** A streamed song has no file to save a sidecar beside. */
+  const saveable = $derived(!path?.startsWith('stream:'));
   /** `undefined` while it is looked up. */
   let lyrics = $state<Lyrics | null | undefined>(null);
   const synced = $derived(lyrics?.lines[0]?.time_ms != null ? lyrics.lines : null);
@@ -25,7 +27,7 @@
     const asked = path;
     if (!asked) return void (lyrics = null);
     lyrics = undefined;
-    fetchLyrics(engine, asked, fresh)
+    fetchLyrics(engine, engine.current!.track, asked, fresh)
       .catch(() => null)
       .then((found) => {
         if (path === asked) lyrics = found;
@@ -140,9 +142,9 @@
           <button class="value" title="Offset; click to reset" disabled={!offset} onclick={() => path && lyricsOffsets.set(path, 0)}>{seconds(offset)}</button>
           <button class="icon-button" aria-label="Show lyrics later" title="Later (+0.1 s)" onclick={() => nudge(100)}>+</button>
         </span>
-        <button class="save" title="Write these lyrics, offset included, to a .lrc file beside the track" disabled={lyrics.source === 'sidecar' && !offset} onclick={save}>
+        {#if saveable}<button class="save" title="Write these lyrics, offset included, to a .lrc file beside the track" disabled={lyrics.source === 'sidecar' && !offset} onclick={save}>
           Save to sidecar
-        </button>
+        </button>{/if}
       {/if}
     </footer>
   {/if}
