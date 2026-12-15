@@ -507,7 +507,9 @@ impl Library {
             | LibraryQuery::PlayPlaylist { .. } => {
                 return Err(Error::Other("play queries go through selection()".into()));
             }
-            LibraryQuery::Lyrics { .. } | LibraryQuery::SaveLyrics { .. } => {
+            LibraryQuery::Lyrics { .. }
+            | LibraryQuery::StreamedLyrics { .. }
+            | LibraryQuery::SaveLyrics { .. } => {
                 return Err(Error::Other(
                     "lyrics queries go through lyrics() and save_lyrics()".into(),
                 ));
@@ -901,14 +903,49 @@ impl Library {
         {
             return found(local);
         }
+        // Not hashed yet: a FLAC's hash is free; others are asked for uncached
+        // until the scanner hashes them. A streamed song (#376) is cached by its path.
+        let hash = hash
+            .filter(|h| !h.is_empty())
+            .or_else(|| path.starts_with("stream:").then(|| path.to_owned()))
+            .or_else(|| hash::flac_hash(file));
+        self.lrclib_lyrics(local, lrclib, (title, artist, album, duration_ms), hash)
+    }
+
+    /// The lyrics of a song a source streams that isn't in the library: LRCLIB's,
+    /// cached under the key its library row would have (`stream:<source>:<id>`).
+    pub fn streamed_lyrics(
+        &self,
+        track: &TrackRef,
+        lrclib: Option<&str>,
+    ) -> Result<Option<Lyrics>> {
+        let key = format!("stream:{}:{}", track.source, track.id);
+        let duration = track.duration_ms.map(|d| d as i64);
+        let tags = (
+            track.title.clone(),
+            track.artist.clone(),
+            track.album.clone(),
+            duration,
+        );
+        self.lrclib_lyrics(None, lrclib, tags, Some(key))
+    }
+
+    /// The best of `local` and LRCLIB's lyrics for the song with `tags` (title, artist, album,
+    /// duration), cached under `hash` when there is one.
+    fn lrclib_lyrics(
+        &self,
+        local: Option<(LyricsSource, Vec<LyricsLine>)>,
+        lrclib: Option<&str>,
+        tags: (Option<String>, Option<String>, Option<String>, Option<i64>),
+        hash: Option<String>,
+    ) -> Result<Option<Lyrics>> {
+        let (title, artist, album, duration_ms) = tags;
+        let found = |best: Option<(LyricsSource, Vec<LyricsLine>)>| {
+            Ok(best.map(|(source, lines)| Lyrics { source, lines }))
+        };
         let (Some(base), Some(title), Some(artist)) = (lrclib, title, artist) else {
             return found(local);
         };
-        // Not hashed yet: a FLAC's hash is free; others are asked for uncached
-        // until the scanner hashes them.
-        let hash = hash
-            .filter(|h| !h.is_empty())
-            .or_else(|| hash::flac_hash(file));
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
@@ -939,7 +976,7 @@ impl Library {
                 {
                     Ok(fetched) => fetched.unwrap_or_default(),
                     Err(err) => {
-                        tracing::warn!(path, %err, "can't ask LRCLIB for lyrics");
+                        tracing::warn!(title, %err, "can't ask LRCLIB for lyrics");
                         *self.shared.lrclib_failed.lock().unwrap() =
                             Some(std::time::Instant::now());
                         return found(local);

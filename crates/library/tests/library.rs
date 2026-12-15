@@ -887,6 +887,55 @@ fn synced_lyrics_win_then_sidecars_then_tags_then_lrclib() {
 }
 
 #[test]
+fn streamed_songs_get_lrclib_lyrics_cached_by_source_and_id() {
+    use protocol::{Lyrics, LyricsLine, LyricsSource, TrackKeys, TrackRef};
+    let library = Library::open(&temp_dir("data")).unwrap();
+    let (lrclib, seen) = fake_lrclib(vec![(
+        200,
+        r#"{"plainLyrics":"Plain","syncedLyrics":"[00:01.00]Streamed","instrumental":false}"#,
+    )]);
+    let song = TrackRef {
+        source: "youtube".into(),
+        id: "abc".into(),
+        keys: TrackKeys::default(),
+        title: Some("Song".into()),
+        artist: Some("Someone".into()),
+        album: None,
+        duration_ms: Some(200_000),
+        art: None,
+    };
+    let fetched = Some(Lyrics {
+        source: LyricsSource::Lrclib,
+        lines: vec![LyricsLine {
+            time_ms: Some(1000),
+            text: "Streamed".into(),
+        }],
+    });
+    assert_eq!(library.streamed_lyrics(&song, None).unwrap(), None);
+    assert_eq!(
+        library.streamed_lyrics(&song, Some(&lrclib)).unwrap(),
+        fetched
+    );
+    assert!(
+        seen.lock().unwrap()[0]
+            .starts_with("GET /api/get?artist_name=Someone&track_name=Song&duration=200"),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    // Cached by its source and id: asked once.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while library
+        .streamed_lyrics(&song, Some("http://127.0.0.1:9"))
+        .unwrap()
+        != fetched
+    {
+        assert!(Instant::now() < deadline, "never cached");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn embedded_covers_are_read_from_the_track_not_copied() {
     use lofty::{
         config::WriteOptions,

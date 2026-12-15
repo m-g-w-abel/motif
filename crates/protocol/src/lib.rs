@@ -1224,6 +1224,11 @@ pub enum LibraryQuery {
     Lyrics {
         path: String,
     },
+    /// The lyrics of a song a source streams that isn't in the library: LRCLIB's
+    /// when that setting is on (fetched once, then cached).
+    StreamedLyrics {
+        track: TrackRef,
+    },
     /// The streaming sources `track` was found on, best match first.
     SongSources {
         track: TrackRef,

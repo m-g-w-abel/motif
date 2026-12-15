@@ -157,7 +157,8 @@
     if (!engine.player) return undefined;
     if (!engine.current) return null;
     const details = library.details(engine.current.track);
-    return details === undefined ? undefined : (details?.art ?? null);
+    // A streamed song isn't in the library (or has no cover there): its own art, as Artwork shows it.
+    return details === undefined ? undefined : (details?.art ?? engine.current.track.art ?? null);
   });
   $effect(() => {
     const id = artId;

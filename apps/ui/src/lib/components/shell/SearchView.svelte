@@ -5,11 +5,13 @@
   import { contextMenu, menu, type MenuItem } from '../../contextMenu.svelte';
   import { formatTime } from '../../format';
   import { type LibraryTracks, type Shown } from '../../library.svelte';
-  import { queueTracks } from '../../menus';
+  import { playTracks, queueTracks } from '../../menus';
+  import type { OnlineSong } from '../../protocol/OnlineSong';
+  import { streamedSong } from '../../streamed';
   import type { LibraryAlbum } from '../../protocol/LibraryAlbum';
   import type { LibraryArtist } from '../../protocol/LibraryArtist';
   import type { LibraryFolder } from '../../protocol/LibraryFolder';
-  import { trackListData } from '../../sources.svelte';
+  import { fixedData, trackListData } from '../../sources.svelte';
   import { viewOptions } from '../../viewOptions';
   import Icon from '../Icon.svelte';
   import DownloadMark from '../DownloadMark.svelte';
@@ -17,7 +19,6 @@
   import Artwork from '../player/Artwork.svelte';
   import AlbumGrid from '../widgets/AlbumGrid.svelte';
   import SongList from '../widgets/SongList.svelte';
-  import OnlineResults from './OnlineResults.svelte';
 
   // The Search view: a field, filter chips, a toolbar acting on the results, and the results.
   const { engine, library, views, downloads } = getApp();
@@ -162,6 +163,35 @@
     return () => clearTimeout(wait);
   });
   $effect(() => () => untrack(() => engine.searchOnline(null)));
+
+  // Online results laid out as the library's: the best artist, albums, then songs as streamed rows.
+  const found = $derived(engine.online);
+  const onlineTrack = (song: OnlineSong) => ({
+    source: song.plays[0].source,
+    id: song.plays[0].id,
+    keys: { musicbrainz_recording: song.musicbrainz, isrc: song.isrc, audio_hash: null },
+    title: song.title,
+    artist: song.artist,
+    album: song.album,
+    duration_ms: song.duration_ms,
+    art: song.art ?? undefined,
+  });
+  const onlineSongs = $derived.by(() => {
+    // A shown song keeps its place as more arrive (the engine sees to it), so its index is its key.
+    const rows = (found?.songs ?? []).map((song, i) => {
+      const track = onlineTrack(song);
+      return { track, item: `${i}`, streamed: streamedSong(track) };
+    });
+    const none = found?.done && !found.albums.length && !found.artists.length;
+    return fixedData(engine, 'Found online', rows, (i) => playTracks(engine, [rows[i].track]), none ? `Nothing found online for “${found.search}”.` : '');
+  });
+  const onlineStatus = $derived.by(() => {
+    const mb = found?.musicbrainz;
+    if (!found || mb?.type === 'searching') return 'Searching MusicBrainz…';
+    if (mb?.type === 'busy') return `MusicBrainz is busy; asking again in ${mb.retry_s} s`;
+    if (mb?.type === 'failed') return `MusicBrainz didn't answer: ${mb.reason}`;
+    return found.done ? null : 'Finding more…';
+  });
 </script>
 
 {#snippet albumRow(album: LibraryAlbum)}
@@ -208,6 +238,34 @@
     {/if}
   {/if}
   {#if songs.count}<h2 class="sub">Songs</h2>{/if}
+{/snippet}
+
+{#snippet onlineHeader()}
+  {#if onlineStatus}<p class="empty" role="status">{onlineStatus}</p>{/if}
+  {#each found?.failed ?? [] as failed (failed)}<p class="empty">{failed}</p>{/each}
+  {#if found?.artists[0]}
+    {@const artist = found.artists[0]}
+    <div class="best">
+      <span class="kind">artist</span>
+      <span class="name static" title={artist.about ?? undefined}>{artist.name}</span>
+    </div>
+  {/if}
+  {#if found?.albums.length}
+    <h2 class="sub">Albums</h2>
+    <ul class="albums">
+      {#each found.albums as album, i (i)}
+        <li class="album static">
+          <span class="cover"><Artwork track={undefined} art={null} title={album.title} /></span>
+          <span class="lines">
+            <span class="title">{album.title}</span>
+            <span class="artist">{album.artist}</span>
+            <span class="meta">{album.on.map((a) => a.name).join(', ') || 'MusicBrainz'}</span>
+          </span>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  {#if found?.songs.length}<h2 class="sub">Songs</h2>{/if}
 {/snippet}
 
 {#snippet nameRow(name: string, line: string, art: string | null, onclick: () => void, items: () => MenuItem[] = () => [], member?: Downloadable)}
@@ -296,7 +354,7 @@
     {#if !searched}
       <p class="empty">{showOnline ? 'Search for songs, albums and artists that aren’t in your library.' : 'Search songs, albums, artists, folders and playlists.'}</p>
     {:else if showOnline}
-      <OnlineResults />
+      <SongList data={onlineSongs} mode="covers" header={onlineHeader} />
     {:else if songsHere}
       {#key filter}
         <SongList
@@ -618,6 +676,13 @@
     color: var(--text-muted);
     font-size: 0.9em;
     font-weight: normal;
+  }
+
+  /* Online albums and artists open nothing yet. */
+  .best .static,
+  .album.static:hover {
+    background: none;
+    cursor: default;
   }
 
   .more-link {

@@ -585,6 +585,9 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         LibraryQuery::Lyrics { path } => library
             .lyrics(&path, lrclib)
             .map(|lyrics| QueryResult::Lyrics { lyrics }),
+        LibraryQuery::StreamedLyrics { track } => library
+            .streamed_lyrics(&track, lrclib)
+            .map(|lyrics| QueryResult::Lyrics { lyrics }),
         LibraryQuery::SaveLyrics { path, offset_ms } => library
             .save_lyrics(&path, offset_ms, lrclib)
             .map(|()| QueryResult::Done),
@@ -638,6 +641,7 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::AlbumTracks { .. }
             | LibraryQuery::Waveform { .. }
             | LibraryQuery::Lyrics { .. }
+            | LibraryQuery::StreamedLyrics { .. }
             | LibraryQuery::SongSources { .. }
             | LibraryQuery::Playlists
             | LibraryQuery::PlaylistTracks { .. }
@@ -718,6 +722,7 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
                 | LibraryQuery::PlaylistTracks { .. }
                 | LibraryQuery::Waveform { .. }
                 | LibraryQuery::Lyrics { .. }
+                | LibraryQuery::StreamedLyrics { .. }
         ),
         ClientMessage::Subscribe { .. }
         | ClientMessage::Clock { .. }

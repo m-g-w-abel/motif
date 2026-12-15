@@ -1,6 +1,7 @@
 import type { EngineClient } from './engine.svelte';
 import type { Lyrics } from './protocol/Lyrics';
 import type { LyricsLine } from './protocol/LyricsLine';
+import type { TrackRef } from './protocol/TrackRef';
 
 /**
  * The synced line showing at `ms` into the track with the lines moved
@@ -57,10 +58,20 @@ export const lyricsOffsets = new Offsets();
 /** The last lookup, shared so a layout's widget and the sheet's ask once per track. */
 let last: { path: string; lyrics: Promise<Lyrics | null> } | undefined;
 
-/** The lyrics of the library track at `path`; `fresh` asks again (after a save). */
-export function fetchLyrics(engine: EngineClient, path: string, fresh = false): Promise<Lyrics | null> {
+/**
+ * What a track's lyrics and offset are kept under: a library track's path, or for a song a source streams the
+ * path it would have in the library (#376); null for one with none to find (a jam's, the demo's).
+ */
+export function lyricsKey(track: TrackRef): string | null {
+  if (track.source === 'local') return track.id;
+  return track.source === 'jam' ? null : `stream:${track.source}:${track.id}`;
+}
+
+/** The lyrics of `track`, kept under `path` (its `lyricsKey`); `fresh` asks again (after a save). */
+export function fetchLyrics(engine: EngineClient, track: TrackRef, path: string, fresh = false): Promise<Lyrics | null> {
   if (fresh || last?.path !== path) {
-    const lyrics = engine.query({ type: 'lyrics', path }).then((r) => (r.type === 'lyrics' ? r.lyrics : null));
+    const query = track.source === 'local' ? ({ type: 'lyrics', path } as const) : ({ type: 'streamed_lyrics', track } as const);
+    const lyrics = engine.query(query).then((r) => (r.type === 'lyrics' ? r.lyrics : null));
     // A failed lookup is asked again next time.
     lyrics.catch(() => last?.lyrics === lyrics && (last = undefined));
     last = { path, lyrics };
