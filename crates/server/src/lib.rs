@@ -1129,9 +1129,14 @@ async fn session(
                     task.abort();
                 }
                 let error = match search_online {
-                    Some(_) if !state.integrations.borrow().online_search => {
-                        Some("Search online is off in Settings".to_owned())
-                    }
+                    Some(_) if !state.integrations.borrow().online_search => Some(
+                        match who {
+                            // Not a setting it has.
+                            Who::Guest(_) => "The host has Search online off",
+                            _ => "Search online is off in Settings",
+                        }
+                        .to_owned(),
+                    ),
                     Some(search) => {
                         online = Some(spawn_online_search(&state, search, out_tx.clone()));
                         None
@@ -1503,6 +1508,7 @@ mod tests {
 
     #[tokio::test]
     async fn online_search_sends_what_it_finds_and_obeys_the_setting() {
+        let pairing = Pairing::in_memory();
         let (integrations, _) = watch::channel(IntegrationSettings::default());
         let config = Config {
             addr: "127.0.0.1:0".parse().unwrap(),
@@ -1510,7 +1516,7 @@ mod tests {
             library: None,
             integrations: integrations.clone(),
             sources: sources::Sources::offline(vec![Arc::new(sources::Tone::new("tone", false))]),
-            pairing: Pairing::in_memory(),
+            pairing: pairing.clone(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
             .await
@@ -1585,6 +1591,17 @@ mod tests {
                 break;
             }
         }
+
+        // A jam guest is told it's the host's setting, not one of its own (#383).
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let body = format!(r#"{{"secret":"{}","name":"Ann"}}"#, jam_secret(&pairing));
+        let response = http(addr, "POST", "/jam", &body).await;
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        let joined: protocol::JamJoined = serde_json::from_str(body).unwrap();
+        let url = format!("ws://{addr}/ws?token={}", joined.token);
+        let (mut guest, _) = connect_async(&url).await.unwrap();
+        let error = reply_error(&mut guest, r#"{"id":1,"search_online":"tone"}"#).await;
+        assert_eq!(error.as_deref(), Some("The host has Search online off"));
     }
 
     /// Serves to clients that all appear to come from another machine, with
