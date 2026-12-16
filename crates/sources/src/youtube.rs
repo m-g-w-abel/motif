@@ -170,12 +170,19 @@ impl Source for YouTube {
     }
 
     fn sign_in_kind(&self) -> Option<protocol::SignInKind> {
-        Some(protocol::SignInKind::YouTube)
+        let browsers = ytdlp::browsers().into_iter().map(Into::into).collect();
+        Some(protocol::SignInKind::YouTube { browsers })
     }
 
     /// Only for yt-dlp: search and look-ups (rustypipe) pass no bot check.
+    /// A browser's sign-in is checked by reading its cookies once.
     fn sign_in(&self, credential: &str) -> Result<SignedIn, String> {
         let sign_in = SignIn::parse(credential)?;
+        if let SignIn::Browser(browser) = &sign_in {
+            let ytdlp = YtDlp::find().map_err(|_| "get yt-dlp first (below)".to_string())?;
+            let jar = self.fetches.scratch().map_err(|e| e.to_string())?;
+            ytdlp.check_browser(browser, &jar)?;
+        }
         ytdlp::forget_bot_check();
         Ok(SignedIn {
             user: sign_in.user(),

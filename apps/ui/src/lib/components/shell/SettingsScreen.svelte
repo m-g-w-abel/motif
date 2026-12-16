@@ -303,9 +303,9 @@
         return `Not working: ${status.reason}`;
     }
   }
-  /** The browsers yt-dlp reads a YouTube sign-in from (`BROWSERS` in `crates/sources/src/ytdlp.rs`). */
-  const BROWSERS = ['firefox', 'chrome', 'chromium', 'brave', 'edge', 'opera', 'vivaldi', 'safari', 'whale'];
-  let youTubeBrowser = $state('firefox');
+  /** The browser picked to use the YouTube sign-in of: the first one found if none is. */
+  let youTubeBrowser = $state('');
+  const browserName = (id: string) => (id === 'edge' ? 'Edge' : id[0].toUpperCase() + id.slice(1));
   let cookiesInput = $state<HTMLInputElement>();
   /** Signs source `id` in to YouTube with an imported cookies.txt. */
   async function importCookies(id: string, files: FileList | null) {
@@ -1144,7 +1144,8 @@
                   </div>
                 </div>
               {/each}
-              {#if source.sign_in === 'youtube'}
+              {#if source.sign_in?.kind === 'youtube'}
+                {@const browsers = source.sign_in.browsers}
                 {#if source.user}
                   <div class="actions">
                     <p class="status">Signed in to YouTube {source.user}.</p>
@@ -1155,17 +1156,21 @@
                     {#if androidStorage()}
                       <button class="button" onclick={() => signInOnPhone(source.id)}>Sign in to YouTube</button>
                     {:else}
-                      <select class="select" aria-label="Browser to use the YouTube sign-in of" bind:value={youTubeBrowser}>
-                        {#each BROWSERS as browser (browser)}<option value={browser}>{browser[0].toUpperCase() + browser.slice(1)}</option>{/each}
-                      </select>
-                      <button class="button" onclick={() => engine.setSource({ source: source.id, sign_in: `browser:${youTubeBrowser}` })}>Use its YouTube sign-in</button>
+                      {#if browsers.length}
+                        {@const picked = browsers.includes(youTubeBrowser) ? youTubeBrowser : browsers[0]}
+                        <select class="select" aria-label="Browser to use the YouTube sign-in of" value={picked} onchange={(e) => (youTubeBrowser = e.currentTarget.value)}>
+                          {#each browsers as browser (browser)}<option value={browser}>{browserName(browser)}</option>{/each}
+                        </select>
+                        <button class="button" onclick={() => engine.setSource({ source: source.id, sign_in: `browser:${picked}` })}>Use its YouTube sign-in</button>
+                      {/if}
                     {/if}
                     <button class="button" onclick={() => cookiesInput?.click()}>Import cookies.txt…</button>
                     <input bind:this={cookiesInput} type="file" accept=".txt,text/plain" hidden onchange={(e) => importCookies(source.id, e.currentTarget.files)} />
                   </div>
-                  <p class="status">Off until set. Only for when YouTube asks this device to prove it isn't a bot: {androidStorage() ? 'sign in on YouTube’s page' : 'Motif reads the browser’s YouTube sign-in on the computer running it'}, or imports a cookies.txt exported from a browser signed in to YouTube. Only YouTube gets them.</p>
+                  <p class="status">Off until set. Only for when YouTube asks this device to prove it isn't a bot: {androidStorage() ? 'sign in on YouTube’s page' : 'Motif reads the browser’s YouTube sign-in on the computer running it'}, or imports a cookies.txt exported from a browser signed in to YouTube. Either is checked for a YouTube sign-in first. Only YouTube gets them.</p>
+                  {#if !androidStorage() && !browsers.length}<p class="status">No browser Motif can read a sign-in from was found on the computer running it; import a cookies.txt instead.</p>{/if}
                 {/if}
-              {:else if source.sign_in === 'password'}
+              {:else if source.sign_in?.kind === 'password'}
                 {#if source.user}
                   <div class="actions">
                     <p class="status">Signed in as {source.user}.</p>

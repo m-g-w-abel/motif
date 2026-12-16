@@ -609,8 +609,8 @@ pub struct SourceInfo {
 }
 
 /// How a source signs in ([`SourceChange::sign_in`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]
 pub enum SignInKind {
     /// A password; it plays only once signed in.
@@ -618,7 +618,10 @@ pub enum SignInKind {
     /// Optional, for YouTube's bot check (#404): `browser:<name>` to use
     /// that browser's sign-in on the engine's computer, or a cookies.txt's text.
     #[serde(rename = "youtube")]
-    YouTube,
+    YouTube {
+        /// The browsers with a cookie store on the engine's computer.
+        browsers: Vec<String>,
+    },
 }
 
 /// A setting of one source, on or off.

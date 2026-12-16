@@ -85,6 +85,84 @@ const BROWSERS: [(&str, &str); 9] = [
     ("whale", "Whale"),
 ];
 
+/// YouTube's login cookies: one of them is there once signed in.
+const LOGIN: [&str; 3] = ["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"];
+
+/// `browser`'s name, as shown.
+fn browser_name(browser: &str) -> &str {
+    BROWSERS
+        .iter()
+        .find(|(id, _)| *id == browser)
+        .map_or(browser, |(_, name)| name)
+}
+
+/// The browsers with a cookie store in their usual place on this
+/// computer, the ones yt-dlp finds by name.
+pub fn browsers() -> Vec<&'static str> {
+    dirs::home_dir()
+        .map(|home| browsers_in(&home))
+        .unwrap_or_default()
+}
+
+/// [`browsers`], with `home` the user's home folder.
+fn browsers_in(home: &Path) -> Vec<&'static str> {
+    (BROWSERS.iter())
+        .filter(|(id, _)| cookie_stores(id).iter().any(|dir| home.join(dir).is_dir()))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// Where yt-dlp looks for `browser`'s profiles, under the home folder.
+fn cookie_stores(browser: &str) -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        match browser {
+            "brave" => &["Library/Application Support/BraveSoftware/Brave-Browser"],
+            "chrome" => &["Library/Application Support/Google/Chrome"],
+            "chromium" => &["Library/Application Support/Chromium"],
+            "edge" => &["Library/Application Support/Microsoft Edge"],
+            "firefox" => &["Library/Application Support/Firefox"],
+            "opera" => &["Library/Application Support/com.operasoftware.Opera"],
+            "safari" => &[
+                "Library/Containers/com.apple.Safari/Data/Library/Cookies",
+                "Library/Cookies",
+            ],
+            "vivaldi" => &["Library/Application Support/Vivaldi"],
+            "whale" => &["Library/Application Support/Naver/Whale"],
+            _ => &[],
+        }
+    } else if cfg!(windows) {
+        match browser {
+            "brave" => &["AppData/Local/BraveSoftware/Brave-Browser/User Data"],
+            "chrome" => &["AppData/Local/Google/Chrome/User Data"],
+            "chromium" => &["AppData/Local/Chromium/User Data"],
+            "edge" => &["AppData/Local/Microsoft/Edge/User Data"],
+            "firefox" => &["AppData/Roaming/Mozilla/Firefox/Profiles"],
+            "opera" => &["AppData/Roaming/Opera Software/Opera Stable"],
+            "vivaldi" => &["AppData/Local/Vivaldi/User Data"],
+            "whale" => &["AppData/Local/Naver/Naver Whale/User Data"],
+            _ => &[],
+        }
+    } else if cfg!(target_os = "android") {
+        &[]
+    } else {
+        match browser {
+            "brave" => &[".config/BraveSoftware/Brave-Browser"],
+            "chrome" => &[".config/google-chrome"],
+            "chromium" => &[".config/chromium", "snap/chromium/common/chromium"],
+            "edge" => &[".config/microsoft-edge"],
+            "firefox" => &[
+                ".mozilla/firefox",
+                "snap/firefox/common/.mozilla/firefox",
+                ".var/app/org.mozilla.firefox/.mozilla/firefox",
+            ],
+            "opera" => &[".config/opera"],
+            "vivaldi" => &[".config/vivaldi"],
+            "whale" => &[".config/naver-whale"],
+            _ => &[],
+        }
+    }
+}
+
 /// How yt-dlp signs in to YouTube (#404): what the YouTube Music source's
 /// sign-in keeps in the keyring, and passes to yt-dlp for YouTube's pages only.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +201,14 @@ impl SignIn {
                     .into(),
             );
         }
+        let login = |line: &&str| {
+            line.split('\t')
+                .nth(5)
+                .is_some_and(|name| LOGIN.contains(&name))
+        };
+        if !kept.iter().any(login) {
+            return Err("those cookies aren't signed in to YouTube: export them from a browser signed in to YouTube".into());
+        }
         Ok(SignIn::Cookies(format!(
             "# Netscape HTTP Cookie File\n{}\n",
             kept.join("\n")
@@ -140,13 +226,7 @@ impl SignIn {
     /// How Settings says it: "Signed in to YouTube …".
     pub fn user(&self) -> String {
         match self {
-            SignIn::Browser(id) => {
-                let name = BROWSERS
-                    .iter()
-                    .find(|(b, _)| b == id)
-                    .map_or(id.as_str(), |(_, n)| n);
-                format!("through {name}")
-            }
+            SignIn::Browser(id) => format!("through {}", browser_name(id)),
             SignIn::Cookies(_) => "with imported cookies".into(),
         }
     }
@@ -293,6 +373,33 @@ impl YtDlp {
             return Err(last_error(&String::from_utf8_lossy(&out.stderr)));
         }
         parse_info(&out.stdout)
+    }
+
+    /// Whether yt-dlp reads `browser`'s cookies here and they are signed in
+    /// to YouTube. Run with no URL, it reaches nothing: it writes all the
+    /// browser's cookies to `jar`, read and deleted at once.
+    pub fn check_browser(&self, browser: &str, jar: &Path) -> Result<(), String> {
+        let name = browser_name(browser);
+        // yt-dlp reads it first: an empty one isn't a cookies file.
+        let file = Jar::write(jar.to_owned(), "# Netscape HTTP Cookie File\n")
+            .map_err(|e| format!("can't check {name}'s sign-in: {e}"))?;
+        let mut command = self.command();
+        command
+            .args(["--cookies-from-browser", browser])
+            .arg("--cookies")
+            .arg(&file.0);
+        let out = output_within(command, LOOK_UP).map_err(|e| format!("can't run yt-dlp: {e}"))?;
+        let cookies = std::fs::read_to_string(&file.0).unwrap_or_default();
+        drop(file);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if let Some(error) = stderr.lines().rfind(|l| l.starts_with("ERROR:")) {
+            let error = error.trim_start_matches("ERROR:").trim();
+            return Err(format!("couldn't read {name}'s cookies: {error}"));
+        }
+        match SignIn::parse(&cookies) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(format!("{name} isn't signed in to YouTube")),
+        }
     }
 
     /// The same, signing in to YouTube as `sign_in` says.
@@ -1064,13 +1171,19 @@ mod tests {
         // Kept as it is read back: the same again.
         assert_eq!(SignIn::parse(&kept), Ok(SignIn::Cookies(kept.clone())));
         // No header (Android's WebView sign-in sends none): one is added.
-        let bare = ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tx\n";
+        let bare = ".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tx\n";
         assert!(
             matches!(SignIn::parse(bare), Ok(SignIn::Cookies(c)) if c.starts_with("# Netscape"))
         );
         let none =
             SignIn::parse("# Netscape HTTP Cookie File\n.bank.example\tTRUE\t/\tTRUE\t0\ta\tb\n");
         assert!(none.unwrap_err().contains("no YouTube cookies"));
+        let signed_out = SignIn::parse(".youtube.com\tTRUE\t/\tTRUE\t0\tPREF\tf6=1\n");
+        assert!(
+            signed_out
+                .unwrap_err()
+                .contains("aren't signed in to YouTube")
+        );
         assert!(SignIn::parse("hunter2").is_err());
     }
 
@@ -1085,6 +1198,59 @@ mod tests {
         assert!(firefox.user().contains("Firefox"), "{}", firefox.user());
         assert!(SignIn::parse("browser:netscape").is_err());
         assert!(SignIn::parse("browser:firefox; rm -rf").is_err());
+    }
+
+    /// A stand-in for yt-dlp reading a browser's cookies: it writes `jar`
+    /// to where `--cookies` says, or fails saying `error`, as yt-dlp does
+    /// given no URL.
+    fn reading(name: &str, jar: &str, error: &str) -> YtDlp {
+        let script = format!(
+            "#!/bin/sh\nfor a; do [ \"$prev\" = --cookies ] && c=\"$a\"; prev=\"$a\"; done\nhead -1 \"$c\" | grep -q '^# Netscape' || {{ echo 'ERROR: not a Netscape format cookies file' >&2; exit 1; }}\n[ -n '{error}' ] && {{ echo 'ERROR: {error}' >&2; exit 1; }}\nprintf '{jar}' > \"$c\"\necho 'error: You must provide at least one URL.' >&2\nexit 2\n"
+        );
+        script_ytdlp(name, &script)
+    }
+
+    #[test]
+    fn a_browsers_sign_in_is_checked_when_set() {
+        let header = "# Netscape HTTP Cookie File\\n";
+        let signed_in = format!(
+            "{header}.youtube.com\\tTRUE\\t/\\tTRUE\\t0\\tSAPISID\\tx\\n.bank.example\\tTRUE\\t/\\tTRUE\\t0\\tb\\ty\\n"
+        );
+        let jar = scratch("check-jar");
+        reading("check-in", &signed_in, "")
+            .check_browser("firefox", &jar)
+            .unwrap();
+        assert!(!jar.exists(), "the browser's cookies go at once");
+
+        let signed_out = format!("{header}.youtube.com\\tTRUE\\t/\\tTRUE\\t0\\tPREF\\tx\\n");
+        let err = reading("check-out", &signed_out, "")
+            .check_browser("firefox", &jar)
+            .unwrap_err();
+        assert_eq!(err, "Firefox isn't signed in to YouTube");
+        assert!(!jar.exists());
+
+        let missing = "could not find chrome cookies database in \"/home/x/.config/google-chrome\"";
+        let err = reading("check-none", "", missing)
+            .check_browser("chrome", &jar)
+            .unwrap_err();
+        assert_eq!(err, format!("couldn't read Chrome's cookies: {missing}"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_browsers_with_a_cookie_store_here_are_offered() {
+        let home = scratch("home");
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(browsers_in(&home).is_empty());
+        for dir in [
+            ".mozilla/firefox",
+            ".config/chromium",
+            ".config/BraveSoftware/Brave-Browser",
+        ] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        assert_eq!(browsers_in(&home), ["brave", "chromium", "firefox"]);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     /// A stand-in for yt-dlp that writes its arguments, and the cookies

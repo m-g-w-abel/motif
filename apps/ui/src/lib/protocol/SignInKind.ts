@@ -3,4 +3,8 @@
 /**
  * How a source signs in ([`SourceChange::sign_in`]).
  */
-export type SignInKind = "password" | "youtube";
+export type SignInKind = { "kind": "password" } | { "kind": "youtube", 
+/**
+ * The browsers with a cookie store on the engine's computer.
+ */
+browsers: Array<string>, };
