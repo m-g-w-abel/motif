@@ -1064,11 +1064,13 @@ impl Store {
     /// Blocks.
     pub(crate) fn stream_id(&self, library: &Library, track: &protocol::TrackRef) -> Option<i64> {
         self.resolve_stream(library, track)?;
+        // Still negative, but within 53 bits: browser guests read it as a JavaScript number.
         let id = SourceSong {
             source: track.source.clone(),
             id: track.id.clone(),
         }
-        .local_id();
+        .local_id()
+            >> 10;
         let mut streamed = self.0.streamed.lock().unwrap_or_else(|e| e.into_inner());
         if streamed.iter().all(|(i, _)| *i != id) {
             // As many as the listeners may fetch (the one playing, the one before).
@@ -3215,6 +3217,8 @@ pub(crate) mod tests {
         let (file, _) = crate::listen::own_file(Some(library.clone()), store.clone(), track)
             .await
             .expect("the host can't send its streamed song");
+        // Browser guests read it as a JavaScript number.
+        assert!(file.unsigned_abs() <= 1 << 53, "{file} isn't exact in JS");
         let unknown = protocol::TrackRef {
             source: "nowhere".into(),
             id: "1".into(),
