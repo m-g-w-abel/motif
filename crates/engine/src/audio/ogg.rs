@@ -17,16 +17,24 @@ use crate::{Opened, Source};
 /// other byte keeps its offset, so seeking still works. The engine reads no
 /// tags from it. Opening such a file reads its whole comment header once.
 pub fn source(source: &Source) -> io::Result<Box<dyn MediaSource>> {
+    opened(source).map(|(file, _)| file)
+}
+
+/// What a stream says of itself: its size, and the bitrate its source picked if it said.
+pub type Said = (u64, Option<u32>);
+
+/// [`source`], and for a stream what it [`Said`] (#402).
+pub fn opened(source: &Source) -> io::Result<(Box<dyn MediaSource>, Option<Said>)> {
     match source {
         Source::File(path) => {
             let file = File::open(path)?;
             let len = file.metadata()?.len();
-            patched(file, len)
+            Ok((patched(file, len)?, None))
         }
         Source::Stream { open, .. } => match open()? {
             Opened::Bytes(stream) => {
-                let len = stream.byte_len();
-                patched(stream, len)
+                let said = (stream.byte_len(), stream.kbps());
+                Ok((patched(stream, said.0)?, Some(said)))
             }
             Opened::Decoded(_) => Err(io::Error::other("decoded where it comes from")),
         },

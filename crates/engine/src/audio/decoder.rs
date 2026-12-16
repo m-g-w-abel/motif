@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use super::ogg::Said;
 use crate::{Opened, Source};
 use symphonia::core::{
     codecs::{
@@ -22,9 +23,25 @@ use symphonia::core::{
     units::Time,
 };
 
+/// What a decoder decodes, for the file info of a song with no library tags (#402).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Format {
+    /// The codec, upper case: "AAC", "OPUS".
+    pub codec: String,
+    pub sample_rate: u32,
+    /// The bitrate the source said it picked.
+    pub kbps: Option<u32>,
+    /// The stream's size, for its average bitrate.
+    pub bytes: Option<u64>,
+}
+
 /// A decoded audio stream.
 pub trait Decoder: Send {
     fn sample_rate(&self) -> u32;
+    /// What it decodes, where it knows.
+    fn format(&self) -> Option<Format> {
+        None
+    }
     fn channels(&self) -> usize;
     /// Appends the next block of interleaved samples to `out`. Returns false
     /// at the end of the stream.
@@ -95,12 +112,20 @@ pub struct Symphonia {
     rate: u32,
     channels: usize,
     scratch: Vec<f32>,
+    format: Option<Format>,
 }
 
 /// Opens `source` with Symphonia's container readers and returns the reader,
-/// its default audio track and that track's parameters.
-fn demux(source: &Source) -> Result<(Box<dyn FormatReader>, u32, AudioCodecParameters), String> {
-    let file = super::ogg::source(source).map_err(|e| e.to_string())?;
+/// its default audio track, that track's parameters and what a stream said.
+type Demuxed = (
+    Box<dyn FormatReader>,
+    u32,
+    AudioCodecParameters,
+    Option<Said>,
+);
+
+fn demux(source: &Source) -> Result<Demuxed, String> {
+    let (file, said) = super::ogg::opened(source).map_err(|e| e.to_string())?;
     let mut hint = Hint::new();
     // A stream has no extension: the probe goes by its content.
     if let Source::File(path) = source
@@ -119,7 +144,23 @@ fn demux(source: &Source) -> Result<(Box<dyn FormatReader>, u32, AudioCodecParam
         return Err("no audio codec parameters".into());
     };
     let (id, params) = (track.id, params.clone());
-    Ok((reader, id, params))
+    Ok((reader, id, params, said))
+}
+
+/// A stream's [`Format`]; a file has its library's tags instead.
+fn format(codec: &str, sample_rate: u32, said: Option<Said>) -> Option<Format> {
+    let (bytes, kbps) = said?;
+    Some(Format {
+        // Symphonia names PCM by its sample layout ("pcm_s16le").
+        codec: if codec.starts_with("pcm") {
+            "PCM".into()
+        } else {
+            codec.to_uppercase()
+        },
+        sample_rate,
+        kbps,
+        bytes: Some(bytes).filter(|&b| b > 0),
+    })
 }
 
 /// The next packet of `track_id`, or `None` at the end.
@@ -165,7 +206,7 @@ fn seek_reader(
 
 impl Symphonia {
     pub fn open(source: &Source) -> Result<Self, String> {
-        let (reader, track_id, params) = demux(source)?;
+        let (reader, track_id, params, said) = demux(source)?;
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&params, &Default::default())
             .map_err(|e| e.to_string())?;
@@ -174,6 +215,7 @@ impl Symphonia {
         if channels == 0 {
             return Err("unknown channel layout".into());
         }
+        let format = format(decoder.codec_info().short_name, rate, said);
         Ok(Self {
             reader,
             decoder,
@@ -181,6 +223,7 @@ impl Symphonia {
             rate,
             channels,
             scratch: Vec::new(),
+            format,
         })
     }
 }
@@ -188,6 +231,10 @@ impl Symphonia {
 impl Decoder for Symphonia {
     fn sample_rate(&self) -> u32 {
         self.rate
+    }
+
+    fn format(&self) -> Option<Format> {
+        self.format.clone()
     }
 
     fn channels(&self) -> usize {
@@ -229,6 +276,7 @@ pub struct Opus {
     buffer: Vec<f32>,
     /// Frames still to drop from the start (the stream's pre-skip).
     skip: usize,
+    format: Option<Format>,
 }
 
 /// Opus always decodes at 48 kHz.
@@ -238,7 +286,7 @@ const OPUS_MAX_FRAMES: usize = 5760;
 
 impl Opus {
     pub fn open(source: &Source) -> Result<Self, String> {
-        let (reader, track_id, params) = demux(source)?;
+        let (reader, track_id, params, said) = demux(source)?;
         if params.codec != CODEC_ID_OPUS {
             return Err("not Opus".into());
         }
@@ -264,6 +312,7 @@ impl Opus {
             channels,
             buffer: vec![0.0; OPUS_MAX_FRAMES * channels],
             skip: skip as usize,
+            format: format("opus", OPUS_RATE, said),
         })
     }
 }
@@ -271,6 +320,10 @@ impl Opus {
 impl Decoder for Opus {
     fn sample_rate(&self) -> u32 {
         OPUS_RATE
+    }
+
+    fn format(&self) -> Option<Format> {
+        self.format.clone()
     }
 
     fn channels(&self) -> usize {
