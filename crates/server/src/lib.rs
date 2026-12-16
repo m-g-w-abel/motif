@@ -685,9 +685,9 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
     }
 }
 
-/// What a jam guest may send: searching and browsing the library, and the
-/// jam commands that are theirs (adding goes through the rules, never the
-/// queue commands). Skipping and pausing, and voting to skip, only where
+/// What a jam guest may send: searching and browsing the library, searching
+/// the host's sources online, and the jam commands that are theirs (adding
+/// goes through the rules, never the queue commands). Skipping and pausing, and voting to skip, only where
 /// the host's `options` grant them. Anything not listed is refused, new
 /// queries too: not the host's folders, listening history or downloads.
 fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
@@ -723,7 +723,10 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
                 | LibraryQuery::Waveform { .. }
                 | LibraryQuery::Lyrics { .. }
                 | LibraryQuery::StreamedLyrics { .. }
+                | LibraryQuery::AlbumOnline { .. }
         ),
+        // The host's sources (#383): what it finds, it plays and relays.
+        ClientMessage::SearchOnline { .. } => true,
         ClientMessage::Subscribe { .. }
         | ClientMessage::Clock { .. }
         | ClientMessage::Listen { .. }
@@ -731,7 +734,6 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
         ClientMessage::SetIntegrations { .. }
         | ClientMessage::SetSource { .. }
         | ClientMessage::SetRanking { .. }
-        | ClientMessage::SearchOnline { .. }
         | ClientMessage::Pairing { .. } => false,
     }
 }
@@ -2309,6 +2311,13 @@ mod tests {
         }
         let add = r#"{"id":1,"jam":{"type":"add","client_id":1,"tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
         assert_eq!(reply_error(&mut ws, add).await, None);
+        // Guests search the host's sources too (#383).
+        for json in [
+            r#"{"id":1,"search_online":"tone"}"#,
+            r#"{"id":1,"query":{"type":"album_online","artist":"A","title":"B"}}"#,
+        ] {
+            assert_eq!(reply_error(&mut ws, json).await, None, "{json}");
+        }
         // A song only on a linked engine the host can't reach is refused (#351).
         let away = r#"{"id":1,"jam":{"type":"add","client_id":2,"tracks":[{"source":"local","id":"remote:k:1","title":"Song"}]}}"#;
         assert_eq!(

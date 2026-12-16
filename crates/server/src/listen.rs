@@ -146,7 +146,10 @@ pub(crate) async fn tell(
                 let entry = heard.entry.id;
                 if file.as_ref().is_none_or(|(e, _)| *e != entry) {
                     let track = heard.entry.track.clone();
-                    file = Some((entry, own_file(library.clone(), track).await));
+                    file = Some((
+                        entry,
+                        own_file(library.clone(), pairing.store(), track).await,
+                    ));
                 }
                 let own = file.as_ref().and_then(|(_, own)| own.clone());
                 if let Some((id, _)) = own {
@@ -174,10 +177,14 @@ pub(crate) async fn tell(
 /// A song's library id here, and its details.
 type OwnFile = (i64, Option<LibraryTrack>);
 
-/// This engine's library id of `track`, if it plays it from its own files
-/// or a linked engine's (passed on from its copy fetched here, #360), and
-/// its details.
-pub(crate) async fn own_file(library: Option<Library>, track: TrackRef) -> Option<OwnFile> {
+/// This engine's library id of `track`, if it plays it from its own files,
+/// a linked engine's (passed on from its copy fetched here, #360) or a
+/// streaming source (relayed as Opus, #383), and its details.
+pub(crate) async fn own_file(
+    library: Option<Library>,
+    store: crate::files::Store,
+    track: TrackRef,
+) -> Option<OwnFile> {
     let library = library?;
     tokio::task::spawn_blocking(move || {
         let path = PathBuf::from(&track.id);
@@ -187,11 +194,21 @@ pub(crate) async fn own_file(library: Option<Library>, track: TrackRef) -> Optio
         };
         let (id, path) = match own.and_then(|path| Some((library.own_id(&path)?, path))) {
             Some((id, path)) => (id, path.to_string_lossy().into_owned()),
-            None => {
-                let (key, id) = library.copies(&track).into_iter().next()?;
-                let path = format!("remote:{key}:{id}");
-                (library.linked_id(&path)?, path)
-            }
+            None => match library.copies(&track).into_iter().next() {
+                Some((key, id)) => {
+                    let path = format!("remote:{key}:{id}");
+                    (library.linked_id(&path)?, path)
+                }
+                // Streamed from a source here (#383), maybe a library song (its id is its path).
+                None => {
+                    let id = store.stream_id(&library, &track)?;
+                    let path = match track.id.starts_with("stream:") {
+                        true => track.id.clone(),
+                        false => format!("stream:{}:{}", track.source, track.id),
+                    };
+                    (id, path)
+                }
+            },
         };
         let paths = vec![path];
         let details = match library.query(LibraryQuery::Lookup { paths }) {

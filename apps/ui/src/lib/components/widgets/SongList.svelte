@@ -70,8 +70,12 @@
   const { engine, library, settings, playlists, views, downloads } = getApp();
   /** The mark of a song the album lacks, streamed from its source. */
   const onlineMark = ({ track }: StreamedSong) => {
-    const name = engine.sources?.sources.find((s) => s.id === track.source)?.name ?? track.source;
-    return { title: `Not in your library: streams from ${name}`, away: false };
+    // A jam guest isn't told the host's sources: the search result names it.
+    const name =
+      engine.sources?.sources.find((s) => s.id === track.source)?.name ??
+      engine.online?.songs.flatMap((s) => s.plays).find((p) => p.source === track.source)?.name ??
+      track.source;
+    return { title: engine.guest ? `Streams from ${name} on the host` : `Not in your library: streams from ${name}`, away: false };
   };
   const view = getViewState();
   $effect(() => data.sync?.());

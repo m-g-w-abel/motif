@@ -219,7 +219,10 @@ control isn't an add-on: it's the normal code path.
   a hard seek past 200 ms. Pausing quiets only that device; Play rejoins the
   host live. An output delay per device (Settings → Playback) fixes outputs
   that misreport their latency, by ear. A song the host streams from another
-  of its devices is passed on from the host's own copy of it.
+  of its devices is passed on from the host's own copy of it; one it streams
+  from a streaming source (which guests may search online, and add) is
+  played from that source again for each guest and sent as Opus, under an id
+  the host makes up for it, so guests never resolve streams themselves.
 - **Browser guests on the LAN**: the jam link opens the host's own page, so a
   phone or laptop without Motif joins in its browser, adds songs and plays
   along too. The host encodes the song to Opus 256 as the browser asks and

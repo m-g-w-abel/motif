@@ -274,7 +274,9 @@ async fn answer(
         let remote = match song.held {
             Held::Here => None,
             Held::Original(remote) => Some(remote),
-            Held::Opus(_) => return Err(io::Error::other("here only as Opus: ask for that")),
+            Held::Opus(_) | Held::Stream(_) => {
+                return Err(io::Error::other("here only as Opus: ask for that"));
+            }
         };
         if let Some(remote) = remote {
             let end = (range.offset + u64::from(range.len.min(MAX_RANGE))).min(remote.len);
@@ -384,6 +386,8 @@ async fn encode(
         ) {
             // Passed on as it came.
             (Held::Opus(_), _) => 0,
+            // Lossy anyway: Opus at its best for the original, as for linked engines.
+            (Held::Stream(_), _) => opus.quality.kbps().unwrap_or(256),
             (_, Some(kbps)) => kbps,
             (_, None) => {
                 runtime.block_on(write(&mut send, &Ok::<_, String>(Sent::Original)))?;
@@ -454,6 +458,8 @@ enum Held {
     Original(Arc<Remote>),
     /// Opus packets, coming.
     Opus(Arc<Packets>),
+    /// A streaming source's song (#383), played from it again.
+    Stream(Source),
 }
 
 impl Song {
@@ -461,6 +467,27 @@ impl Song {
     /// being fetched here, waiting a moment for that (the host opens it as
     /// it starts). Blocks.
     pub(crate) fn find(library: &Library, store: &Store, id: i64) -> Option<Self> {
+        let told = (store
+            .0
+            .streamed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter())
+        .find(|(i, _)| *i == id)
+        .map(|(_, track)| track.clone());
+        if let Some(track) = told {
+            let source = store.resolve_stream(library, &track)?;
+            let file = library::catalog::OwnFile {
+                path: format!("stream:{}:{}", track.source, track.id).into(),
+                codec: None,
+                bitrate: None,
+                audio_hash: None,
+            };
+            return Some(Self {
+                file,
+                held: Held::Stream(source),
+            });
+        }
         if let Some(file) = library.own_file(id) {
             return Some(Self {
                 file,
@@ -516,6 +543,8 @@ impl Outgoing {
         let source = match song.held {
             Held::Here => song.file.path.into(),
             Held::Original(remote) => passed_on(remote),
+            // shortcut: each guest opens the source anew; share one encoding (`Packets`) if sites throttle it.
+            Held::Stream(source) => source,
             Held::Opus(packets) => {
                 let rate = f64::from(transcode::RATE);
                 let audio = from.saturating_sub(packets.from).as_secs_f64() * rate;
@@ -1002,6 +1031,9 @@ struct Stored {
     /// This engine's streaming sources, which play their songs for linked
     /// engines that can't (#382).
     sources: std::sync::OnceLock<sources::Sources>,
+    /// The streamed songs a jam host told its listeners of last, by the id
+    /// they fetch them by (#383).
+    streamed: Mutex<std::collections::VecDeque<(i64, protocol::TrackRef)>>,
 }
 
 impl Store {
@@ -1014,6 +1046,7 @@ impl Store {
             encoding: Mutex::default(),
             transfers: Arc::default(),
             sources: std::sync::OnceLock::new(),
+            streamed: Mutex::default(),
         }))
     }
 
@@ -1024,6 +1057,43 @@ impl Store {
 
     fn sources(&self) -> Option<sources::Sources> {
         self.0.sources.get().cloned()
+    }
+
+    /// The id jam guests fetch streamed song `track` by, if this engine's
+    /// sources play it (#383): as the host plays it, never resolved there.
+    /// Blocks.
+    pub(crate) fn stream_id(&self, library: &Library, track: &protocol::TrackRef) -> Option<i64> {
+        self.resolve_stream(library, track)?;
+        let id = SourceSong {
+            source: track.source.clone(),
+            id: track.id.clone(),
+        }
+        .local_id();
+        let mut streamed = self.0.streamed.lock().unwrap_or_else(|e| e.into_inner());
+        if streamed.iter().all(|(i, _)| *i != id) {
+            // As many as the listeners may fetch (the one playing, the one before).
+            if streamed.len() == 2 {
+                streamed.pop_front();
+            }
+            streamed.push_back((id, track.clone()));
+        }
+        Some(id)
+    }
+
+    /// What plays `track` here from a streaming source, as the host's own
+    /// playing ranks them; `None` if none does. Opens nothing.
+    fn resolve_stream(&self, library: &Library, track: &protocol::TrackRef) -> Option<Source> {
+        use engine::{Playable, Resolver};
+        let resolver = crate::LibraryResolver {
+            library: Some(library.clone()),
+            // Linked engines' copies are passed on as they come instead.
+            pairing: None,
+            sources: self.sources()?,
+        };
+        match resolver.resolve(track) {
+            Ok(Playable::File(source @ Source::Stream { .. }, _)) => Some(source),
+            _ => None,
+        }
     }
 
     pub(crate) fn transfers(&self) -> Arc<Transfers> {
@@ -3057,7 +3127,7 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        let (file, _) = crate::listen::own_file(Some(library_b.clone()), track.clone())
+        let (file, _) = crate::listen::own_file(Some(library_b.clone()), b.store(), track.clone())
             .await
             .expect("B can't send A's song");
         b.command(protocol::PairingCommand::StartJam).unwrap();
@@ -3127,6 +3197,68 @@ pub(crate) mod tests {
         for dir in [dir_a, dir_b] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A jam host playing a source's song (#383) sends it to guests
+    /// playing along as Opus from its own stream: they never resolve it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jam_host_relays_a_streamed_song_to_guests_playing_along() {
+        use sources::{Sources, Tone};
+        let (library, dir) = library("streamed-jam", &[]).await;
+        let store = test_store();
+        store.set_sources(Sources::offline(vec![Arc::new(Tone::new("tone", false))]));
+        let track = protocol::TrackRef {
+            source: "tone".into(),
+            id: "440".into(),
+            ..Default::default()
+        };
+        let (file, _) = crate::listen::own_file(Some(library.clone()), store.clone(), track)
+            .await
+            .expect("the host can't send its streamed song");
+        let unknown = protocol::TrackRef {
+            source: "nowhere".into(),
+            id: "1".into(),
+            ..Default::default()
+        };
+        let none = crate::listen::own_file(Some(library.clone()), store.clone(), unknown);
+        assert!(none.await.is_none(), "a song it can't play is sent");
+
+        // A browser guest: two seconds of the tone.
+        let audio = crate::listen::audio(library.clone(), store.clone(), 7, file, 0, false);
+        let frames = browser_frames(audio.await.unwrap()).await;
+        assert!(
+            (2 * 48_000..2 * 48_000 + 1000).contains(&frames),
+            "{frames}"
+        );
+
+        // An app guest, asking for the original as on the LAN: Opus.
+        let (owner, reader) = (endpoint(1).await, endpoint(2).await);
+        let may: May = Arc::new(move |_, id| id == Some(file));
+        let serving = owner.clone();
+        tokio::spawn(async move {
+            while let Some((_, conn)) = serving.accept().await {
+                let (library, may, store) = (library.clone(), may.clone(), store.clone());
+                tokio::spawn(serve(library, conn, may, None, store));
+            }
+        });
+        let at = loopback(&owner);
+        let net = reader.clone();
+        let locate: Locate = Arc::new(move || Ok((net.clone(), at.clone())));
+        let quality = |_: &Connection| Quality::Original;
+        let opus = connect(
+            &test_store(),
+            &reader,
+            (&owner.key(), &loopback(&owner)),
+            (file, None),
+            locate,
+            (&quality, false),
+            ("host".into(), watch::channel(None).0),
+        )
+        .await
+        .expect("no Opus from the host");
+        assert!(matches!(opus, Dialled::Opus(..)), "not Opus");
+        assert!(decoded(opus).await.abs_diff(2 * 48_000) <= 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
