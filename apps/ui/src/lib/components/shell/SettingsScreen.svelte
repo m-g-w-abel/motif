@@ -297,9 +297,28 @@
         return 'Needs a JavaScript runtime (Deno or Node) on this computer.';
       case 'blocked':
         return 'The site is blocking Motif until you pass its check.';
+      case 'bot_check':
+        return 'YouTube wants this device to sign in. Try again later, or sign in below.';
       case 'broken':
         return `Not working: ${status.reason}`;
     }
+  }
+  /** The browsers yt-dlp reads a YouTube sign-in from (`BROWSERS` in `crates/sources/src/ytdlp.rs`). */
+  const BROWSERS = ['firefox', 'chrome', 'chromium', 'brave', 'edge', 'opera', 'vivaldi', 'safari', 'whale'];
+  let youTubeBrowser = $state('firefox');
+  let cookiesInput = $state<HTMLInputElement>();
+  /** Signs source `id` in to YouTube with an imported cookies.txt. */
+  async function importCookies(id: string, files: FileList | null) {
+    const file = files?.[0];
+    if (cookiesInput) cookiesInput.value = '';
+    if (file) engine.setSource({ source: id, sign_in: await file.text() });
+  }
+  /** Signs source `id` in to YouTube through the phone's sign-in page, which hands its cookies back. */
+  function signInOnPhone(id: string) {
+    (window as { motifYouTubeSignedIn?: (cookies: string | null) => void }).motifYouTubeSignedIn = (cookies) => {
+      if (cookies) engine.setSource({ source: id, sign_in: cookies });
+    };
+    androidStorage()?.signInToYouTube();
   }
   /** Signs the host in to a scrobbling service (a ListenBrainz user token; anything for Last.fm and Libre.fm), or out with ''. */
   function signIn(service: 'listenbrainz' | 'lastfm' | 'librefm', credential: string) {
@@ -1125,7 +1144,28 @@
                   </div>
                 </div>
               {/each}
-              {#if source.signs_in}
+              {#if source.sign_in === 'youtube'}
+                {#if source.user}
+                  <div class="actions">
+                    <p class="status">Signed in to YouTube {source.user}.</p>
+                    <button class="button" onclick={() => engine.setSource({ source: source.id, sign_in: '' })}>Sign out</button>
+                  </div>
+                {:else}
+                  <div class="actions">
+                    {#if androidStorage()}
+                      <button class="button" onclick={() => signInOnPhone(source.id)}>Sign in to YouTube</button>
+                    {:else}
+                      <select class="select" aria-label="Browser to use the YouTube sign-in of" bind:value={youTubeBrowser}>
+                        {#each BROWSERS as browser (browser)}<option value={browser}>{browser[0].toUpperCase() + browser.slice(1)}</option>{/each}
+                      </select>
+                      <button class="button" onclick={() => engine.setSource({ source: source.id, sign_in: `browser:${youTubeBrowser}` })}>Use its YouTube sign-in</button>
+                    {/if}
+                    <button class="button" onclick={() => cookiesInput?.click()}>Import cookies.txt…</button>
+                    <input bind:this={cookiesInput} type="file" accept=".txt,text/plain" hidden onchange={(e) => importCookies(source.id, e.currentTarget.files)} />
+                  </div>
+                  <p class="status">Off until set. Only for when YouTube asks this device to prove it isn't a bot: {androidStorage() ? 'sign in on YouTube’s page' : 'Motif reads the browser’s YouTube sign-in on the computer running it'}, or imports a cookies.txt exported from a browser signed in to YouTube. Only YouTube gets them.</p>
+                {/if}
+              {:else if source.sign_in === 'password'}
                 {#if source.user}
                   <div class="actions">
                     <p class="status">Signed in as {source.user}.</p>

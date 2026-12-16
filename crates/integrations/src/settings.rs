@@ -52,10 +52,10 @@ impl Secrets {
         // Tests keep out of the real sign-ins.
         Self::in_service(
             dir,
-            if cfg!(test) {
-                "motif-test"
+            &if cfg!(test) {
+                "motif-test".into()
             } else {
-                KEYRING_SERVICE
+                service_for(std::env::var_os("MOTIF_DATA_DIR").as_deref())
             },
         )
     }
@@ -132,6 +132,15 @@ impl Secrets {
     }
 }
 
+/// The keyring service for a data directory: Motif's own, or one of its
+/// own for a `MOTIF_DATA_DIR` (test engines), which can't touch the real sign-ins.
+fn service_for(data_dir: Option<&std::ffi::OsStr>) -> String {
+    match data_dir {
+        Some(dir) => format!("{KEYRING_SERVICE}:{}", Path::new(dir).display()),
+        None => KEYRING_SERVICE.into(),
+    }
+}
+
 /// Replaces `file` whole, so a crash or power cut leaves the old or the new
 /// contents, never a cut-off file. Only this user may read it.
 pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -154,6 +163,13 @@ pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_data_dir_keeps_its_secrets_apart() {
+        assert_eq!(service_for(None), "motif");
+        let test = service_for(Some(std::ffi::OsStr::new("/tmp/motif-e2e")));
+        assert_eq!(test, "motif:/tmp/motif-e2e");
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("motif-{name}-{}", std::process::id()));

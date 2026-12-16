@@ -20,8 +20,8 @@ use std::{
 use engine::Opened;
 use integrations::settings::{Secrets, replace};
 use protocol::{
-    Ranking, SourceChange, SourceInfo, SourceKind, SourceStatus, SourceSwitch, SourcesState,
-    TrackRef,
+    Ranking, SignInKind, SourceChange, SourceInfo, SourceKind, SourceStatus, SourceSwitch,
+    SourcesState, TrackRef,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -122,6 +122,17 @@ pub trait Source: Send + Sync + 'static {
     /// Whether it plays only once signed in.
     fn needs_sign_in(&self) -> bool {
         false
+    }
+
+    /// The sign-in Settings offers: a password where it
+    /// [`Source::needs_sign_in`], by default.
+    fn sign_in_kind(&self) -> Option<SignInKind> {
+        self.needs_sign_in().then_some(SignInKind::Password)
+    }
+
+    /// Whose sign-in its calls get: its own, or another source's.
+    fn sign_in_of(&self) -> &'static str {
+        self.id()
     }
 
     /// Checks `credential` with the site.
@@ -393,7 +404,7 @@ impl Sources {
                 name: format!("{}:{}", source.id(), track.id),
                 open: Arc::new(move || {
                     // Read here, on the decode thread: the keyring may be slow.
-                    let secret = host.secret(source.id());
+                    let secret = host.secret(source.sign_in_of());
                     source.open(&id, secret.as_deref())
                 }),
                 // Sources say nothing of how they stream yet.
@@ -435,7 +446,7 @@ impl Sources {
             .find(id)
             .ok_or_else(|| format!("no source {id:?} here"))?;
         self.usable(source.as_ref())?;
-        call(source.as_ref(), self.secret(id).as_deref())
+        call(source.as_ref(), self.secret(source.sign_in_of()).as_deref())
     }
 
     fn find(&self, id: &str) -> Option<Arc<dyn Source>> {
@@ -447,7 +458,7 @@ impl Sources {
         self.usable(source)?;
         let name = source.name();
         match source.status() {
-            SourceStatus::Working | SourceStatus::NeedsSignIn => Ok(()),
+            SourceStatus::Working | SourceStatus::NeedsSignIn | SourceStatus::BotCheck => Ok(()),
             SourceStatus::NeedsAddOn { add_on } => Err(format!("{name} needs the {add_on} add-on")),
             SourceStatus::NeedsJsRuntime => Err(format!(
                 "{name} needs a JavaScript runtime (Deno or Node) on this device"
@@ -505,7 +516,7 @@ impl Sources {
                         id: id.into(),
                         name: source.name().into(),
                         enabled: !saved.off.contains(id),
-                        signs_in: source.needs_sign_in(),
+                        sign_in: source.sign_in_kind(),
                         status: match source.status() {
                             SourceStatus::Working if source.needs_sign_in() && user.is_none() => {
                                 SourceStatus::NeedsSignIn
@@ -598,10 +609,10 @@ mod tests {
         let list = [Tone::new("list-a", true), Tone::new("list-b", false)];
         let (_, sources) = sources("list", &list);
         let a = info(&sources, "list-a");
-        assert!(a.enabled && a.signs_in);
+        assert!(a.enabled && a.sign_in == Some(SignInKind::Password));
         assert_eq!(a.status, SourceStatus::NeedsSignIn);
         let b = info(&sources, "list-b");
-        assert!(b.enabled && !b.signs_in);
+        assert!(b.enabled && b.sign_in.is_none());
         assert_eq!(b.status, SourceStatus::Working);
         assert!(sources.stream(&song("list-b")).unwrap().is_ok());
         assert!(

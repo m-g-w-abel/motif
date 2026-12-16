@@ -254,6 +254,15 @@ class MainActivity : TauriActivity() {
       }
     }
 
+    /** YouTube's sign-in page ([YouTubeSignIn]); its cookies, or null, go to `window.motifYouTubeSignedIn`. */
+    @JavascriptInterface
+    fun signInToYouTube() = runOnUiThread {
+      YouTubeSignIn.show(this@MainActivity) { cookies ->
+        val arg = if (cookies == null) "null" else JSONObject.quote(cookies)
+        webView.evaluateJavascript("window.motifYouTubeSignedIn?.($arg)", null)
+      }
+    }
+
     /** What back does on the root screen since Android 12: the task goes behind, the page and playback stay. */
     @JavascriptInterface
     fun moveToBack() = runOnUiThread { moveTaskToBack(true) }
