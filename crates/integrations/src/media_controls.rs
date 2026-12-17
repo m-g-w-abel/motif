@@ -194,16 +194,9 @@ pub async fn follow(
                 cover,
             };
             // A streamed cover not stored yet: shown as soon as it is fetched, not waited for.
-            if let (Some((library, art)), Some(id)) = (late, shown) {
-                tokio::spawn(late_cover(
-                    engine.clone(),
-                    library,
-                    art,
-                    fetch.clone(),
-                    id,
-                    update.clone(),
-                    updates.clone(),
-                ));
+            if let (Some((library, art)), Some((id, _))) = (late, shown) {
+                let (engine, fetch, updates) = (engine.clone(), fetch.clone(), updates.clone());
+                tokio::spawn(late_cover(engine, library, art, fetch, id, updates));
             }
             if updates.send(update).is_err() {
                 return;
@@ -244,14 +237,14 @@ async fn cover_url(library: Library, track: &TrackRef) -> Option<String> {
 }
 
 /// Fetches streamed cover `art`, stores it and, if song `id` still plays,
-/// sends `update` again with the cover.
+/// sends its metadata again with the cover, as it is now (its length may
+/// have been shortened meanwhile, #409).
 async fn late_cover(
     engine: Engine,
     library: Library,
     art: String,
     fetch: FetchArt,
     id: u64,
-    update: Update,
     updates: mpsc::Sender<Update>,
 ) {
     let cover = tokio::task::spawn_blocking(move || {
@@ -265,26 +258,15 @@ async fn late_cover(
     .await
     .ok()
     .flatten();
-    let still_playing = engine.subscribe().borrow().current.as_ref().map(|i| i.id) == Some(id);
-    if let (
-        Some(cover),
-        Update::Metadata {
-            title,
-            artist,
-            album,
-            duration_ms,
-            ..
-        },
-        true,
-    ) = (cover, update, still_playing)
-    {
-        let cover = Some(cover);
+    let current = engine.subscribe().borrow().current.clone();
+    if let (Some(cover), Some(item)) = (cover, current.filter(|item| item.id == id)) {
+        let track = item.track;
         let _ = updates.send(Update::Metadata {
-            title,
-            artist,
-            album,
-            duration_ms,
-            cover,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            duration_ms: track.duration_ms,
+            cover: Some(cover),
         });
     }
 }
