@@ -133,7 +133,10 @@ control isn't an add-on: it's the normal code path.
   and the song is fetched whole into a file at once, so after a long pause
   the next one still starts without a gap. Seeking reads from that file.
   Parts of music videos that aren't music (crowd-sourced segments) are
-  skipped, a setting that is on by default.
+  skipped, a setting that is on by default, and left out of the song's time:
+  the decoder plays and seeks in the song's own time, so the bar, the OS
+  media controls and listening guests all see the shorter song. Pasted links
+  from the video site skip them too.
 - yt-dlp is an optional add-on. It plays the video site's songs, and a link
   from any site it knows (video sites, mix and audio-sharing sites), pasted
   into search, plays at once. A recent system yt-dlp is used if there is

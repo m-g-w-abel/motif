@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
+    ops::Range,
     time::{Duration, Instant},
 };
 
@@ -116,7 +117,7 @@ pub struct Player {
     skip_unreachable: bool,
     /// What the audio output decodes for the entries it opened last (the
     /// current one and the preloaded next), by entry id.
-    decoded: VecDeque<(u64, decoder::Format)>,
+    decoded: VecDeque<(u64, Option<decoder::Format>, Vec<Range<Duration>>)>,
 }
 
 impl Default for Player {
@@ -291,7 +292,7 @@ impl Player {
             shuffle: self.unshuffled.is_some(),
             position_ms: self.position(now).as_millis() as u64,
             sampled_at_ms: wall_ms,
-            current: self.current_item().cloned(),
+            current: self.current_entry(),
             context: self.context_meta.as_ref().map(|(kind, label)| PlayContext {
                 kind: *kind,
                 label: label.clone(),
@@ -610,18 +611,42 @@ impl Player {
     /// What the current entry resolved to, once [`Self::resolve_current`] has run.
     /// Says how the current track streams, if it streams.
     /// The audio output opened entry `item` and decodes `format`.
-    pub fn decoded(&mut self, item: u64, format: decoder::Format) {
-        self.decoded.retain(|(id, _)| *id != item);
+    /// `skipped`: the parts of it its decoder leaves out.
+    pub fn decoded(
+        &mut self,
+        item: u64,
+        format: Option<decoder::Format>,
+        skipped: Vec<Range<Duration>>,
+    ) {
+        let current = self.current_item().map(|c| c.id);
+        self.decoded.retain(|(id, ..)| *id != item);
+        // The current entry's stays, which a reload may not open again.
         if self.decoded.len() == 2 {
-            self.decoded.pop_front();
+            let old = (self.decoded.iter())
+                .position(|(id, ..)| Some(*id) != current)
+                .unwrap_or(0);
+            self.decoded.remove(old);
         }
-        self.decoded.push_back((item, format));
+        self.decoded.push_back((item, format, skipped));
+    }
+
+    /// The current entry as it plays: as long as what its decoder leaves in (#409).
+    pub fn current_entry(&self) -> Option<QueueItem> {
+        let mut entry = self.current_item()?.clone();
+        if let Some((_, _, skipped)) = self.decoded.iter().find(|(id, ..)| *id == entry.id)
+            && let Some(ms) = entry.track.duration_ms.filter(|_| !skipped.is_empty())
+        {
+            let length = decoder::shortened(Duration::from_millis(ms), skipped);
+            entry.track.duration_ms = Some(length.as_millis() as u64);
+        }
+        Some(entry)
     }
 
     /// What is decoded for the current entry: the bitrate its source said, else its size over its length.
     fn decoding(&self) -> Option<protocol::Decoding> {
         let current = self.current_item()?;
-        let (_, format) = self.decoded.iter().find(|(id, _)| *id == current.id)?;
+        let (_, format, _) = self.decoded.iter().find(|(id, ..)| *id == current.id)?;
+        let format = format.as_ref()?;
         let average = format
             .bytes
             .zip(current.track.duration_ms.filter(|&ms| ms > 0))
@@ -1236,10 +1261,10 @@ mod tests {
         let decoding = |p: &Player| p.snapshot(t0, 0).decoding;
         assert_eq!(decoding(&p), None);
         // The preloaded next one's waits till it plays.
-        p.decoded(b, format(Some(256), None));
+        p.decoded(b, Some(format(Some(256), None)), Vec::new());
         assert_eq!(decoding(&p), None);
         // Without the source's bitrate, its size over its length: 4 MB in 200 s.
-        p.decoded(a, format(None, Some(4_000_000)));
+        p.decoded(a, Some(format(None, Some(4_000_000))), Vec::new());
         let shown = |kbps| {
             Some(protocol::Decoding {
                 codec: "AAC".into(),
@@ -1248,10 +1273,33 @@ mod tests {
             })
         };
         assert_eq!(decoding(&p), shown(Some(160)));
-        p.decoded(a, format(Some(128), Some(4_000_000)));
+        p.decoded(a, Some(format(Some(128), Some(4_000_000))), Vec::new());
         assert_eq!(decoding(&p), shown(Some(128)));
         p.apply(Command::Next, t0).unwrap();
         assert_eq!(decoding(&p), shown(Some(256)));
+    }
+
+    #[test]
+    fn a_song_with_parts_skipped_is_as_long_as_what_plays() {
+        let t0 = Instant::now();
+        let mut p = player_with(&[("a", 323_000), ("b", 1000)], t0);
+        p.apply(Command::Play, t0).unwrap();
+        let a = p.current_item().unwrap().id;
+        let b = p.context_window().1.iter().find(|i| i.id != a).unwrap().id;
+        let s = Duration::from_secs;
+        let length = |p: &Player| p.snapshot(t0, 0).current.unwrap().track.duration_ms;
+        // An intro, and an outro marked past the end.
+        let skipped = vec![s(0)..s(69), s(282)..s(400)];
+        p.decoded(a, None, skipped.clone());
+        assert_eq!(length(&p), Some(213_000));
+        assert_eq!(p.current_entry().unwrap().track.duration_ms, Some(213_000));
+        // Opened again (a reload), and the next one opened: still once.
+        p.decoded(a, None, skipped);
+        p.decoded(b, None, Vec::new());
+        p.decoded(b + 100, None, Vec::new());
+        assert_eq!(length(&p), Some(213_000));
+        p.apply(Command::Next, t0).unwrap();
+        assert_eq!(length(&p), Some(1000), "nothing skipped");
     }
 
     #[test]

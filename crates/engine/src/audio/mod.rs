@@ -42,7 +42,12 @@ pub enum AudioEvent {
     /// The output device failed (e.g. unplugged).
     DeviceLost(String),
     /// Queue item `item` was opened and decodes `format` (#402).
-    Decoded { item: u64, format: decoder::Format },
+    /// `skipped`: the parts of it its decoder leaves out.
+    Decoded {
+        item: u64,
+        format: Option<decoder::Format>,
+        skipped: Vec<std::ops::Range<Duration>>,
+    },
 }
 
 /// State shared with the device callback. Atomics only: the callback must
@@ -965,7 +970,6 @@ impl Feeder {
                 sent = 0;
                 decoded.clear();
                 let gain = loaded.gain;
-                let frame = stream.next_frame();
                 let result = loaded.decoder.decode(&mut decoded).and_then(|more| {
                     let (rate, channels) =
                         (loaded.decoder.sample_rate(), loaded.decoder.channels());
@@ -973,13 +977,6 @@ impl Feeder {
                         .push(rate, channels, &decoded, &mut pending)
                         .map(|()| more)
                 });
-                // A decoder that skipped a part itself: count from where it went.
-                if result.is_ok()
-                    && let Some(to) = loaded.decoder.moved()
-                {
-                    let (token, item) = (loaded.token, loaded.item);
-                    self.lock().start(frame, token, item, to);
-                }
                 if result.is_ok()
                     && let Some(watch) = &mut loaded.watch
                 {
@@ -1090,9 +1087,14 @@ impl Feeder {
     fn loaded(&self, open: &Opening, opened: Decoded) -> Option<(Loaded, Duration)> {
         opened
             .map(|(decoder, reached)| {
-                if let Some(format) = decoder.format() {
+                let (format, skipped) = (decoder.format(), decoder.skipped().to_vec());
+                if format.is_some() || !skipped.is_empty() {
                     let item = open.item;
-                    let _ = self.events.send(AudioEvent::Decoded { item, format });
+                    let _ = self.events.send(AudioEvent::Decoded {
+                        item,
+                        format,
+                        skipped,
+                    });
                 }
                 let watch = match &open.source {
                     Source::Stream {
@@ -1358,85 +1360,6 @@ mod tests {
             played.fetch_add(slots as u64, Ordering::Relaxed) + slots as u64
         };
         (commands, timeline, drain)
-    }
-
-    /// A 2 s song at 1 kHz in blocks of 100 ms whose decoder skips an intro
-    /// (to 0.5 s) and an outro (from 1.5 s) itself, as a source's may.
-    struct Skips {
-        at: Duration,
-        moved: Option<Duration>,
-    }
-
-    impl Decoder for Skips {
-        fn sample_rate(&self) -> u32 {
-            1000
-        }
-        fn channels(&self) -> usize {
-            1
-        }
-        fn decode(&mut self, out: &mut Vec<f32>) -> Result<bool, String> {
-            let ms = Duration::from_millis;
-            if self.at < ms(500) {
-                (self.at, self.moved) = (ms(500), Some(ms(500)));
-            }
-            if self.at >= ms(1500) {
-                self.moved = Some(ms(2000));
-                return Ok(false);
-            }
-            out.extend(std::iter::repeat_n(0.25, 100));
-            self.at += ms(100);
-            Ok(true)
-        }
-        fn seek(&mut self, to: Duration) -> Result<Duration, String> {
-            self.at = to;
-            Ok(to)
-        }
-        fn moved(&mut self) -> Option<Duration> {
-            self.moved.take()
-        }
-    }
-
-    fn skips() -> Box<dyn Decoder> {
-        Box::new(Skips {
-            at: Duration::ZERO,
-            moved: None,
-        })
-    }
-
-    #[test]
-    fn a_decoder_that_skips_parts_itself_sets_the_position() {
-        let ms = Duration::from_millis;
-        let (_commands, timeline, drain) = feeding(skips, None);
-        let at = |played| timeline.lock().unwrap().playhead(played);
-        until(
-            "after the intro",
-            || at(0).is_some_and(|h| h.position == ms(500)),
-            &|| {},
-        );
-        assert_eq!(at(300).unwrap().position, ms(800), "moves with the audio");
-        let played = std::cell::Cell::new(0);
-        until(
-            "the end",
-            || at(played.get()).is_some_and(|head| head.ended),
-            &|| played.set(drain()),
-        );
-        let end = at(played.get()).unwrap();
-        assert_eq!(end.position, ms(2000), "ends with the bar at the end");
-    }
-
-    #[test]
-    fn a_seek_into_a_part_a_decoder_skips_lands_after_it() {
-        let ms = Duration::from_millis;
-        let (commands, timeline, _drain) = feeding(skips, None);
-        let at = |played| timeline.lock().unwrap().playhead(played);
-        until("loaded", || at(0).is_some(), &|| {});
-        // Nothing drained: the buffer holds 512 frames and the song plays on.
-        // A flush restarts the frame count here (no device counts frames).
-        commands.send(Command::Seek(ms(200), None, 2)).unwrap();
-        let landed = |cut, to| at(0).is_some_and(|h| h.cut == cut && h.position == to);
-        until("after the intro", || landed(2, ms(500)), &|| {});
-        commands.send(Command::Seek(ms(1000), None, 3)).unwrap();
-        until("where clicked", || landed(3, ms(1000)), &|| {});
     }
 
     fn until(what: &str, done: impl Fn() -> bool, drain: &impl Fn()) {

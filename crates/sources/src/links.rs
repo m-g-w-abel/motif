@@ -2,7 +2,7 @@
 //! Bilibili, SoundCloud, …), pasted into search as a link. A song's id is
 //! its page's URL; there is no searching by words.
 
-use std::{io, path::PathBuf, sync::Arc};
+use std::{io, path::PathBuf};
 
 use engine::Opened;
 use protocol::SourceStatus;
@@ -10,11 +10,13 @@ use protocol::SourceStatus;
 use crate::{
     Album, Item, Source, Track,
     online::is_link,
+    youtube::{Skip, off_topic_while, skipping, video_id},
     ytdlp::{Fetches, SignIn, YtDlp, is_youtube},
 };
 
 pub struct Links {
-    fetches: Fetches<()>,
+    /// Songs being fetched, and the parts of a YouTube video's to skip.
+    fetches: Fetches<Skip>,
 }
 
 impl Links {
@@ -87,17 +89,23 @@ impl Source for Links {
     }
 
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
-        let (download, ()) = self.fetches.get(id, |file| {
+        let (download, skip) = self.fetches.get(id, |file| {
             let ytdlp = ytdlp(id, secret).map_err(io::Error::other)?;
-            Ok((ytdlp.fetch(id, "bestaudio/best", file)?, ()))
+            let fetch = || ytdlp.fetch(id, "bestaudio/best", file);
+            match video_id(id) {
+                // Skipped as YouTube Music's songs are (#409).
+                Some(video) => off_topic_while(&video, fetch),
+                None => Ok((fetch()?, Skip::new())),
+            }
         })?;
-        Ok(Opened::Bytes(Box::new(Arc::clone(&download).reader())))
+        skipping(download, skip)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     /// Plays links for real, through yt-dlp on PATH:
     /// `cargo test -p sources -- --ignored`.

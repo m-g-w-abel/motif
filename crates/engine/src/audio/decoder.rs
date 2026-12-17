@@ -4,6 +4,7 @@
 
 use std::{
     io::Read,
+    ops::Range,
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     time::Duration,
@@ -48,12 +49,25 @@ pub trait Decoder: Send {
     fn decode(&mut self, out: &mut Vec<f32>) -> Result<bool, String>;
     /// Moves to `to` and returns the position actually reached.
     fn seek(&mut self, to: Duration) -> Result<Duration, String>;
-    /// Where it moved itself to since last asked, if it skipped or jumped on
-    /// its own (#397): the block it decoded last starts there. Asked after
-    /// every block; otherwise the engine counts the frames it decodes.
-    fn moved(&mut self) -> Option<Duration> {
-        None
+    /// The parts of its source it leaves out, in order (#409): its own time,
+    /// which it decodes and seeks in, runs with them taken out, and so does
+    /// the song's length.
+    fn skipped(&self) -> &[Range<Duration>] {
+        &[]
     }
+}
+
+/// `listed`, the length of a source, with `skipped` (in order, apart) taken out.
+pub fn shortened(listed: Duration, skipped: &[Range<Duration>]) -> Duration {
+    // Lengths are listed in whole seconds: a part ending in the last one runs to the end.
+    let end = |r: &Range<Duration>| match r.end + Duration::from_secs(1) > listed {
+        true => listed,
+        false => r.end,
+    };
+    let cut: Duration = (skipped.iter())
+        .map(|r| end(r).saturating_sub(r.start))
+        .sum();
+    listed.saturating_sub(cut)
 }
 
 /// A decoder implementation the engine can pick for a file.

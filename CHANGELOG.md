@@ -5,6 +5,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Skipped parts leave the song's time**: when the parts of a music video
+  that aren't music are skipped, the song is as long as what plays: the bar
+  starts at 0:00 and ends at the end, and the media controls and anyone
+  listening along show the same. Links from the video site pasted into
+  search skip them too.
 - **Sign in for the video site's bot check**: when the video site asks
   this device to prove it isn't a bot, its songs say so, and Settings →
   Sources signs Motif in: with your browser's sign-in on a computer, a
