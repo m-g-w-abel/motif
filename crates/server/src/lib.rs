@@ -685,9 +685,9 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
     }
 }
 
-/// What a jam guest may send: searching and browsing the library, and the
-/// jam commands that are theirs (adding goes through the rules, never the
-/// queue commands). Skipping and pausing, and voting to skip, only where
+/// What a jam guest may send: searching and browsing the library, searching
+/// the host's sources online, and the jam commands that are theirs (adding
+/// goes through the rules, never the queue commands). Skipping and pausing, and voting to skip, only where
 /// the host's `options` grant them. Anything not listed is refused, new
 /// queries too: not the host's folders, listening history or downloads.
 fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
@@ -723,7 +723,10 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
                 | LibraryQuery::Waveform { .. }
                 | LibraryQuery::Lyrics { .. }
                 | LibraryQuery::StreamedLyrics { .. }
+                | LibraryQuery::AlbumOnline { .. }
         ),
+        // The host's sources (#383): what it finds, it plays and relays.
+        ClientMessage::SearchOnline { .. } => true,
         ClientMessage::Subscribe { .. }
         | ClientMessage::Clock { .. }
         | ClientMessage::Listen { .. }
@@ -731,7 +734,6 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
         ClientMessage::SetIntegrations { .. }
         | ClientMessage::SetSource { .. }
         | ClientMessage::SetRanking { .. }
-        | ClientMessage::SearchOnline { .. }
         | ClientMessage::Pairing { .. } => false,
     }
 }
@@ -1127,9 +1129,14 @@ async fn session(
                     task.abort();
                 }
                 let error = match search_online {
-                    Some(_) if !state.integrations.borrow().online_search => {
-                        Some("Search online is off in Settings".to_owned())
-                    }
+                    Some(_) if !state.integrations.borrow().online_search => Some(
+                        match who {
+                            // Not a setting it has.
+                            Who::Guest(_) => "The host has Search online off",
+                            _ => "Search online is off in Settings",
+                        }
+                        .to_owned(),
+                    ),
                     Some(search) => {
                         online = Some(spawn_online_search(&state, search, out_tx.clone()));
                         None
@@ -1501,6 +1508,7 @@ mod tests {
 
     #[tokio::test]
     async fn online_search_sends_what_it_finds_and_obeys_the_setting() {
+        let pairing = Pairing::in_memory();
         let (integrations, _) = watch::channel(IntegrationSettings::default());
         let config = Config {
             addr: "127.0.0.1:0".parse().unwrap(),
@@ -1508,7 +1516,7 @@ mod tests {
             library: None,
             integrations: integrations.clone(),
             sources: sources::Sources::offline(vec![Arc::new(sources::Tone::new("tone", false))]),
-            pairing: Pairing::in_memory(),
+            pairing: pairing.clone(),
         };
         let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
             .await
@@ -1583,6 +1591,17 @@ mod tests {
                 break;
             }
         }
+
+        // A jam guest is told it's the host's setting, not one of its own (#383).
+        pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        let body = format!(r#"{{"secret":"{}","name":"Ann"}}"#, jam_secret(&pairing));
+        let response = http(addr, "POST", "/jam", &body).await;
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        let joined: protocol::JamJoined = serde_json::from_str(body).unwrap();
+        let url = format!("ws://{addr}/ws?token={}", joined.token);
+        let (mut guest, _) = connect_async(&url).await.unwrap();
+        let error = reply_error(&mut guest, r#"{"id":1,"search_online":"tone"}"#).await;
+        assert_eq!(error.as_deref(), Some("The host has Search online off"));
     }
 
     /// Serves to clients that all appear to come from another machine, with
@@ -2309,6 +2328,13 @@ mod tests {
         }
         let add = r#"{"id":1,"jam":{"type":"add","client_id":1,"tracks":[{"source":"demo","id":"/a.flac"}]}}"#;
         assert_eq!(reply_error(&mut ws, add).await, None);
+        // Guests search the host's sources too (#383).
+        for json in [
+            r#"{"id":1,"search_online":"tone"}"#,
+            r#"{"id":1,"query":{"type":"album_online","artist":"A","title":"B"}}"#,
+        ] {
+            assert_eq!(reply_error(&mut ws, json).await, None, "{json}");
+        }
         // A song only on a linked engine the host can't reach is refused (#351).
         let away = r#"{"id":1,"jam":{"type":"add","client_id":2,"tracks":[{"source":"local","id":"remote:k:1","title":"Song"}]}}"#;
         assert_eq!(

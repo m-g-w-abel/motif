@@ -150,9 +150,9 @@
   }
   const songsHere = $derived(filter === 'All' || filter === 'Songs');
 
-  // Search online (#375): the host searches MusicBrainz and its sources. Off in Settings, it asks nothing.
+  // Search online (#375): the host searches MusicBrainz and its sources, for jam guests too (#383). Off in Settings, it asks nothing.
   let online = $state(false);
-  const onlineAllowed = $derived(engine.can('playback') && !engine.guest && engine.integrations?.online_search !== false);
+  const onlineAllowed = $derived((engine.can('playback') || !!engine.guest) && engine.integrations?.online_search !== false);
   // A pasted link is looked up online (#382): it can't be in the library by its address.
   const pastedLink = $derived(/^https?:\/\/\S+$/.test(searched?.trim() ?? ''));
   const showOnline = $derived((online || pastedLink) && onlineAllowed);

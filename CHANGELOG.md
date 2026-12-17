@@ -38,6 +38,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   button then offers to add its whole album. Turn on Missing songs in
   Settings → Library and an album you have part of shows the rest too,
   dimmed, to play or add.
+- **Streamed songs in a jam**: guests search online through the host's
+  streaming sources too, each result marked with where it would play from,
+  and add what they find. Everyone playing along, in the app or a browser,
+  hears streamed songs in step: the host sends them, so guests need no
+  sources of their own.
 
 ## Phase 7: Jam
 
