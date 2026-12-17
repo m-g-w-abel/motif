@@ -396,6 +396,18 @@ impl YtDlp {
             let error = error.trim_start_matches("ERROR:").trim();
             return Err(format!("couldn't read {name}'s cookies: {error}"));
         }
+        // yt-dlp takes the keyring's first "<name> Safe Storage" key, which may
+        // be another app's: every cookie then decrypts to nothing.
+        let undecrypted = cookies.lines().any(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            fields.len() == 7 && LOGIN.contains(&fields[5]) && fields[6].is_empty()
+        });
+        if undecrypted {
+            return Err(format!(
+                "couldn't decrypt {name}'s cookies: yt-dlp got the wrong key from the system keyring \
+                 (another app may keep one named \"{name} Safe Storage\" too); import a cookies.txt instead"
+            ));
+        }
         match SignIn::parse(&cookies) {
             Ok(_) => Ok(()),
             Err(_) => Err(format!("{name} isn't signed in to YouTube")),
@@ -1228,6 +1240,17 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, "Firefox isn't signed in to YouTube");
         assert!(!jar.exists());
+
+        // The wrong key (another app's "Chromium Safe Storage" in the keyring)
+        // decrypts every cookie to nothing.
+        let undecrypted = format!("{header}.youtube.com\\tTRUE\\t/\\tTRUE\\t0\\tSAPISID\\t\\n");
+        let err = reading("check-key", &undecrypted, "")
+            .check_browser("chromium", &jar)
+            .unwrap_err();
+        assert!(
+            err.starts_with("couldn't decrypt Chromium's cookies"),
+            "{err}"
+        );
 
         let missing = "could not find chrome cookies database in \"/home/x/.config/google-chrome\"";
         let err = reading("check-none", "", missing)
