@@ -38,11 +38,13 @@ pub struct YouTube {
     client: OnceLock<Result<Client, String>>,
     /// Songs being fetched, and the parts of each to skip.
     fetches: Fetches<Skip>,
-    skip_off_topic: AtomicBool,
 }
 
+/// [`SKIP_OFF_TOPIC`], which pasted YouTube links follow too (#409).
+static SKIPS_OFF_TOPIC: AtomicBool = AtomicBool::new(true);
+
 /// Where a song isn't music (SponsorBlock's `music_offtopic`), in order.
-type Skip = Vec<Range<Duration>>;
+pub(crate) type Skip = Vec<Range<Duration>>;
 
 struct Client {
     runtime: tokio::runtime::Runtime,
@@ -55,7 +57,6 @@ impl YouTube {
         Self {
             client: OnceLock::new(),
             fetches: Fetches::new(dir),
-            skip_off_topic: AtomicBool::new(true),
         }
     }
 
@@ -100,51 +101,60 @@ impl YouTube {
         self.fetches.get(id, |file| {
             let ytdlp = YtDlp::find().map_err(|status| io::Error::other(format!("{status:?}")))?;
             let ytdlp = ytdlp.signed_in(secret.and_then(|s| SignIn::parse(s).ok()));
-            // Asked meanwhile, as yt-dlp takes seconds.
-            let skip = self
-                .skip_off_topic
-                .load(Ordering::Relaxed)
-                .then(|| self.off_topic(id));
             let url = format!("https://music.youtube.com/watch?v={id}");
             // Opus first (YouTube's best audio), then AAC.
-            let download = ytdlp.fetch(&url, "251/bestaudio[acodec=opus]/140/bestaudio", file)?;
-            let skip = skip.map(|s| s.recv().unwrap_or_default());
-            Ok((download, skip.unwrap_or_default()))
+            off_topic_while(id, || {
+                ytdlp.fetch(&url, "251/bestaudio[acodec=opus]/140/bestaudio", file)
+            })
         })
     }
+}
 
-    /// Asks SponsorBlock where video `id` isn't music; none if it can't say.
-    fn off_topic(&self, id: &str) -> std::sync::mpsc::Receiver<Skip> {
-        let (tell, told) = std::sync::mpsc::channel();
-        let id = id.to_owned();
-        let asked = std::thread::Builder::new()
-            .name("sponsorblock".into())
-            .spawn(move || {
-                let url = reqwest::Url::parse_with_params(
-                    "https://sponsor.ajay.app/api/skipSegments",
-                    [("videoID", id.as_str()), ("category", "music_offtopic")],
-                );
-                let answer = crate::online::client().and_then(|http| {
-                    http.get(url.map_err(|e| e.to_string())?)
-                        .send()
-                        .map_err(|e| e.to_string())
-                });
-                // 404: none.
-                let body = match answer {
-                    Ok(answer) if answer.status().is_success() => answer.text().ok(),
-                    Ok(_) => None,
-                    Err(err) => {
-                        tracing::debug!(%err, "can't ask SponsorBlock");
-                        None
-                    }
-                };
-                let _ = tell.send(body.map(|b| segments(&b)).unwrap_or_default());
+/// Runs `fetch` for video `id` while SponsorBlock is asked where it isn't
+/// music, as yt-dlp takes seconds; nothing is skipped with the switch off.
+pub(crate) fn off_topic_while<T>(
+    id: &str,
+    fetch: impl FnOnce() -> io::Result<T>,
+) -> io::Result<(T, Skip)> {
+    let skip = SKIPS_OFF_TOPIC
+        .load(Ordering::Relaxed)
+        .then(|| off_topic(id));
+    let fetched = fetch()?;
+    let skip = skip.map(|s| s.recv().unwrap_or_default());
+    Ok((fetched, skip.unwrap_or_default()))
+}
+
+/// Asks SponsorBlock where video `id` isn't music; none if it can't say.
+fn off_topic(id: &str) -> std::sync::mpsc::Receiver<Skip> {
+    let (tell, told) = std::sync::mpsc::channel();
+    let id = id.to_owned();
+    let asked = std::thread::Builder::new()
+        .name("sponsorblock".into())
+        .spawn(move || {
+            let url = reqwest::Url::parse_with_params(
+                "https://sponsor.ajay.app/api/skipSegments",
+                [("videoID", id.as_str()), ("category", "music_offtopic")],
+            );
+            let answer = crate::online::client().and_then(|http| {
+                http.get(url.map_err(|e| e.to_string())?)
+                    .send()
+                    .map_err(|e| e.to_string())
             });
-        if let Err(err) = asked {
-            tracing::debug!(%err, "can't ask SponsorBlock");
-        }
-        told
+            // 404: none.
+            let body = match answer {
+                Ok(answer) if answer.status().is_success() => answer.text().ok(),
+                Ok(_) => None,
+                Err(err) => {
+                    tracing::debug!(%err, "can't ask SponsorBlock");
+                    None
+                }
+            };
+            let _ = tell.send(body.map(|b| segments(&b)).unwrap_or_default());
+        });
+    if let Err(err) = asked {
+        tracing::debug!(%err, "can't ask SponsorBlock");
     }
+    told
 }
 
 impl Source for YouTube {
@@ -200,7 +210,7 @@ impl Source for YouTube {
 
     fn set_switch(&self, id: &str, on: bool) {
         if id == SKIP_OFF_TOPIC {
-            self.skip_off_topic.store(on, Ordering::Relaxed);
+            SKIPS_OFF_TOPIC.store(on, Ordering::Relaxed);
         }
     }
 
@@ -272,19 +282,44 @@ impl Source for YouTube {
 
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
         let (download, skip) = self.song(id, secret)?;
-        if skip.is_empty() {
-            return Ok(Opened::Bytes(Box::new(download.reader())));
-        }
-        let stream = engine::Source::Stream {
-            name: format!("youtube:{id}"),
-            open: Arc::new(move || Ok(Opened::Bytes(Box::new(download.reader())))),
-            streamed: watch::channel(None).1,
-            observe: None,
-        };
-        let plugins = engine::audio::decoder::all();
-        let inner = engine::audio::decoder::open(&stream, &plugins).map_err(io::Error::other)?;
-        Ok(Opened::Decoded(Box::new(Skipping::new(inner, skip))))
+        skipping(download, skip)
     }
+}
+
+/// `download` as the engine opens it, with `skip` skipped.
+pub(crate) fn skipping(download: Arc<Download>, skip: Skip) -> io::Result<Opened> {
+    if skip.is_empty() {
+        return Ok(Opened::Bytes(Box::new(download.reader())));
+    }
+    let stream = engine::Source::Stream {
+        name: "skipping".into(),
+        open: Arc::new(move || Ok(Opened::Bytes(Box::new(download.reader())))),
+        streamed: watch::channel(None).1,
+        observe: None,
+    };
+    let plugins = engine::audio::decoder::all();
+    let inner = engine::audio::decoder::open(&stream, &plugins).map_err(io::Error::other)?;
+    Ok(Opened::Decoded(Box::new(Skipping::new(inner, skip))))
+}
+
+/// The video a YouTube link plays, if it is one.
+pub(crate) fn video_id(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    let id = if host == "youtu.be" || host.ends_with(".youtu.be") {
+        url.path_segments()?.next()?.to_owned()
+    } else if ytdlp::is_youtube(url.as_str()) {
+        match url.path_segments()?.collect::<Vec<_>>()[..] {
+            ["watch"] => url.query_pairs().find(|(k, _)| k == "v")?.1.into_owned(),
+            ["shorts" | "live" | "embed", id, ..] => id.to_owned(),
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    let fits =
+        id.len() == 11 && (id.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    fits.then_some(id)
 }
 
 /// What a search found, before it is put in order.
@@ -410,18 +445,27 @@ fn segments(answer: &str) -> Skip {
         })
         .collect();
     skip.sort_by_key(|r| r.start);
+    // Overlapping or touching parts, as one.
+    skip.dedup_by(|next, kept| {
+        let joins = next.start <= kept.end;
+        if joins {
+            kept.end = kept.end.max(next.end);
+        }
+        joins
+    });
     skip
 }
 
 /// A song with parts skipped: whenever it reaches one, it moves to its end.
+/// Its time leaves them out (#409): it decodes and seeks in the song's time,
+/// mapped to the video's.
 struct Skipping {
     inner: Box<dyn Decoder>,
+    /// In order, apart.
     skip: Skip,
-    /// Where it was last moved to, and the frames decoded since.
+    /// Where in the video it was last moved to, and the frames decoded since.
     from: Duration,
     frames: u64,
-    /// Where a skip moved it, until the engine asks.
-    moved: Option<Duration>,
 }
 
 impl Skipping {
@@ -431,18 +475,38 @@ impl Skipping {
             skip,
             from: Duration::ZERO,
             frames: 0,
-            moved: None,
         }
     }
 
+    /// Where in the video it is.
     fn at(&self) -> Duration {
         self.from + Duration::from_secs_f64(self.frames as f64 / f64::from(self.sample_rate()))
+    }
+
+    /// Where song time `song` is in the video.
+    fn video(&self, song: Duration) -> Duration {
+        (self.skip.iter()).fold(song, |at, r| match r.start <= at {
+            true => at + (r.end - r.start),
+            false => at,
+        })
+    }
+
+    /// Where video time `video` is in the song; in a skipped part, where it ends.
+    fn song(&self, video: Duration) -> Duration {
+        let cut: Duration = (self.skip.iter())
+            .map(|r| r.end.min(video).saturating_sub(r.start))
+            .sum();
+        video.saturating_sub(cut)
     }
 }
 
 impl Decoder for Skipping {
     fn sample_rate(&self) -> u32 {
         self.inner.sample_rate()
+    }
+
+    fn format(&self) -> Option<engine::audio::decoder::Format> {
+        self.inner.format()
     }
 
     fn channels(&self) -> usize {
@@ -453,13 +517,11 @@ impl Decoder for Skipping {
         let at = self.at();
         if let Some(i) = self.skip.iter().position(|r| r.contains(&at)) {
             match self.inner.seek(self.skip[i].end) {
-                Ok(reached) => (self.from, self.frames, self.moved) = (reached, 0, Some(reached)),
+                // Never back into it, if the decoder lands a little short.
+                Ok(reached) => (self.from, self.frames) = (reached.max(self.skip[i].end), 0),
                 // An outro marked to the end, or past it (decoders won't
-                // seek there): the song is over, at the outro's end.
-                Err(_) if i + 1 == self.skip.len() => {
-                    self.moved = Some(self.skip[i].end);
-                    return Ok(false);
-                }
+                // seek there): the song is over.
+                Err(_) if i + 1 == self.skip.len() => return Ok(false),
                 Err(err) => return Err(err),
             }
         }
@@ -470,13 +532,19 @@ impl Decoder for Skipping {
     }
 
     fn seek(&mut self, to: Duration) -> Result<Duration, String> {
-        self.from = self.inner.seek(to)?;
-        self.frames = 0;
-        Ok(self.from)
+        let video = self.video(to);
+        let reached = match self.inner.seek(video) {
+            Ok(reached) => reached,
+            // Into an outro marked past the end: there, where it ends.
+            Err(_) if self.skip.last().is_some_and(|r| r.contains(&video)) => video,
+            Err(err) => return Err(err),
+        };
+        (self.from, self.frames) = (reached, 0);
+        Ok(self.song(reached))
     }
 
-    fn moved(&mut self) -> Option<Duration> {
-        self.moved.take()
+    fn skipped(&self) -> &[Range<Duration>] {
+        &self.skip
     }
 }
 
@@ -573,13 +641,17 @@ mod tests {
         let answer = r#"[
             {"segment": [180.5, 200.0], "category": "music_offtopic", "actionType": "skip"},
             {"segment": [0, 12.25], "category": "music_offtopic", "actionType": "skip"},
+            {"segment": [10, 20], "category": "music_offtopic", "actionType": "skip"},
+            {"segment": [20, 21], "category": "music_offtopic", "actionType": "skip"},
+            {"segment": [15, 16], "category": "music_offtopic", "actionType": "skip"},
             {"segment": [50, 60], "category": "music_offtopic", "actionType": "mute"},
             {"segment": [70, 70], "category": "music_offtopic", "actionType": "skip"}
         ]"#;
         let secs = Duration::from_secs_f64;
         assert_eq!(
             segments(answer),
-            [secs(0.0)..secs(12.25), secs(180.5)..secs(200.0)]
+            [secs(0.0)..secs(21.0), secs(180.5)..secs(200.0)],
+            "overlapping ones as one"
         );
         assert_eq!(segments("Not Found"), []);
     }
@@ -632,27 +704,92 @@ mod tests {
     }
 
     #[test]
-    fn a_skip_tells_the_engine_where_the_song_went() {
+    fn its_time_leaves_the_skipped_parts_out_and_seeks_in_it() {
         let s = Duration::from_millis;
+        let frames = |from: u64, to: u64| (from..to).map(|f| f as f32).collect::<Vec<_>>();
+        // 2 s; 0.9 s left: 0.5–0.8 and 0.9–1.5.
+        let skip = vec![s(0)..s(500), s(800)..s(900), s(1500)..s(9000)];
         let inner = Box::new(Counting { frame: 0, end: 20 });
-        let mut song = Skipping::new(inner, vec![s(0)..s(500), s(800)..s(900)]);
-        let mut moves = Vec::new();
-        while song.decode(&mut Vec::new()).unwrap() {
-            moves.extend(song.moved());
+        let mut song = Skipping::new(inner, skip.clone());
+        assert_eq!(song.skipped(), skip);
+        // The song's 0.4 s is the video's 1 s.
+        assert_eq!(song.seek(s(400)).unwrap(), s(400));
+        let mut out = Vec::new();
+        while song.decode(&mut out).unwrap() {}
+        assert_eq!(out, frames(10, 15));
+        // At the start, and at the end of a part: after it.
+        for (to, from) in [(0, 5), (300, 9)] {
+            assert_eq!(song.seek(s(to)).unwrap(), s(to));
+            out.clear();
+            while song.decode(&mut out).unwrap() {}
+            assert_eq!(out.first(), Some(&(from as f32)), "from {to} ms");
         }
-        moves.extend(song.moved());
-        assert_eq!(moves, [s(500), s(900)]);
-        // An outro to past the end: the song ends there.
-        let inner = Box::new(Counting { frame: 0, end: 20 });
-        let mut song = Skipping::new(inner, vec![s(1500)..s(9000)]);
-        while song.decode(&mut Vec::new()).unwrap() {}
-        assert_eq!(song.moved(), Some(s(9000)));
+        // Past the end: nothing left.
+        assert_eq!(song.seek(s(5000)).unwrap(), s(5000));
+        out.clear();
+        while song.decode(&mut out).unwrap() {}
+        assert!(out.is_empty());
+    }
+
+    /// h6vj8Ryu0LI as SponsorBlock marks it, at 10 frames a second: a 322.7 s
+    /// video (listed as 5:23) whose first 69 s and last 40.7 s aren't music.
+    #[test]
+    fn a_sing_off_video_plays_as_its_3_33_song() {
+        let (s, ms) = (Duration::from_secs, Duration::from_millis);
+        let skip = segments(
+            r#"[{"segment": [0, 69], "actionType": "skip"},
+                {"segment": [282, 322.7], "actionType": "skip"}]"#,
+        );
+        let open = || {
+            let inner = Box::new(Counting {
+                frame: 0,
+                end: 3227,
+            });
+            Skipping::new(inner, skip.clone())
+        };
+        let length = engine::audio::decoder::shortened(ms(323_000), open().skipped());
+        assert_eq!(length, s(213), "3:33");
+        // From the start: the video's 69 s first, 213 s in all, ending at the end.
+        let mut song = open();
+        let mut out = Vec::new();
+        while song.decode(&mut out).unwrap() {}
+        assert_eq!((out.first(), out.last()), (Some(&690.0), Some(&2819.0)));
+        assert_eq!(out.len(), 2130);
+        // Seeks in the song's time land in the video's.
+        for (to, frame) in [(0, 690), (100_000, 1690), (212_900, 2819)] {
+            let mut song = open();
+            assert_eq!(song.seek(ms(to)).unwrap(), ms(to));
+            out.clear();
+            while song.decode(&mut out).unwrap() {}
+            assert_eq!(out.first(), Some(&(frame as f32)), "seek to {to} ms");
+            assert_eq!(out.len() as u64, 2130 - to / 100, "to the end from {to} ms");
+        }
     }
 
     #[test]
-    fn a_seek_into_a_skipped_part_lands_after_it() {
+    fn youtube_links_name_their_video() {
+        for link in [
+            "https://www.youtube.com/watch?v=h6vj8Ryu0LI&t=4",
+            "https://music.youtube.com/watch?v=h6vj8Ryu0LI",
+            "https://youtu.be/h6vj8Ryu0LI?si=x",
+            "https://m.youtube.com/shorts/h6vj8Ryu0LI",
+        ] {
+            assert_eq!(video_id(link).as_deref(), Some("h6vj8Ryu0LI"), "{link}");
+        }
+        for link in [
+            "https://www.youtube.com/playlist?list=PL123",
+            "https://www.nicovideo.jp/watch?v=h6vj8Ryu0LI",
+            "https://www.youtube.com/watch?v=short",
+        ] {
+            assert_eq!(video_id(link), None, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_seek_to_where_a_skipped_part_was_lands_after_it() {
         let s = Duration::from_millis;
-        let heard = played(vec![s(800)..s(1200)], Some(900));
+        // The song's 0.8 s is where the part was.
+        let heard = played(vec![s(800)..s(1200)], Some(800));
         let want: Vec<f32> = (12..20).map(|f| f as f32).collect();
         assert_eq!(heard, want);
         assert_eq!(played(Vec::new(), None).len(), 20, "nothing to skip");
@@ -787,8 +924,8 @@ mod tests {
         while song.decode(&mut out).unwrap() {}
         let seconds = out.len() as f64 / (rate * channels) as f64;
         assert!(
-            (126.0..131.0).contains(&seconds),
-            "120 s to 249 s: {seconds}"
+            (105.0..111.0).contains(&seconds),
+            "the song's 120 s (the video's 141.8 s) to 249.9 s: {seconds}"
         );
         assert_eq!(
             source.fetches.count.load(Ordering::Relaxed),

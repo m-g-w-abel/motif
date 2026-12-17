@@ -167,12 +167,16 @@ pub async fn follow(
     updates: mpsc::Sender<Update>,
 ) {
     let mut states = engine.subscribe();
-    let mut shown: Option<u64> = None;
+    let mut shown: Option<(u64, Option<u64>)> = None;
     loop {
         let state = states.borrow_and_update().clone();
         let current = state.current.clone();
-        if current.as_ref().map(|item| item.id) != shown {
-            shown = current.as_ref().map(|item| item.id);
+        // Again once it knows a part is skipped, shortening it (#409).
+        let showing = current
+            .as_ref()
+            .map(|item| (item.id, item.track.duration_ms));
+        if showing != shown {
+            shown = showing;
             let track = current.map(|item| item.track).unwrap_or_default();
             let cover = match &library {
                 Some(library) => cover_url(library.clone(), &track).await,

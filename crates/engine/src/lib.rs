@@ -158,12 +158,12 @@ impl Engine {
                             }
                             Some(Request::Heard(reply)) => {
                                 let now = Instant::now();
-                                let heard = player.current_item().map(|entry| {
+                                let heard = player.current_entry().map(|entry| {
                                     let (position, latency) = output
                                         .heard(now)
                                         .unwrap_or((player.position(now), Duration::ZERO));
                                     Heard {
-                                        entry: entry.clone(),
+                                        entry,
                                         position,
                                         at: now,
                                         playing: player.status() == PlaybackStatus::Playing,
