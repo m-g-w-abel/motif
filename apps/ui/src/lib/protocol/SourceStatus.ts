@@ -3,4 +3,4 @@
 /**
  * Whether a source can play now, and what it needs if not.
  */
-export type SourceStatus = { "kind": "working" } | { "kind": "needs_sign_in" } | { "kind": "needs_add_on", add_on: string, } | { "kind": "needs_js_runtime" } | { "kind": "blocked" } | { "kind": "broken", reason: string, };
+export type SourceStatus = { "kind": "working" } | { "kind": "needs_sign_in" } | { "kind": "needs_add_on", add_on: string, } | { "kind": "needs_js_runtime" } | { "kind": "blocked" } | { "kind": "bot_check" } | { "kind": "broken", reason: string, };

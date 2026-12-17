@@ -148,6 +148,12 @@ control isn't an add-on: it's the normal code path.
   is signed with Motif's own key; Motif keeps yt-dlp itself up to date the
   same way. A phone without it plays those songs, and looks up pasted
   links, through a linked computer, which encodes them to Opus for it.
+- When the video site asks a device to prove it isn't a bot, songs say so
+  in plain words, and Settings → Sources signs yt-dlp in: with a browser's
+  own sign-in on a computer, a sign-in page on a phone, or an imported
+  cookies.txt (only that site's cookies are kept, in the keyring, and
+  passed to yt-dlp only for that site's pages, in a file only the user can
+  read that goes when yt-dlp ends). Off until set.
 - A song keeps every place it was found: its own file, downloaded copies,
   linked engines (on the LAN or over the internet) and each streaming source
   it matched, with quality, match score and when it was checked. Each time it

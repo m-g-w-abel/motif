@@ -10,7 +10,7 @@ use protocol::SourceStatus;
 use crate::{
     Album, Item, Source, Track,
     online::is_link,
-    ytdlp::{Fetches, YtDlp},
+    ytdlp::{Fetches, SignIn, YtDlp, is_youtube},
 };
 
 pub struct Links {
@@ -25,11 +25,20 @@ impl Links {
         }
     }
 
-    fn look_up(&self, url: &str) -> Result<Item, String> {
-        YtDlp::find()
-            .map_err(|status| format!("{status:?}"))?
-            .look_up(url)
+    fn look_up(&self, url: &str, secret: Option<&str>) -> Result<Item, String> {
+        let jar = self.fetches.scratch().map_err(|e| e.to_string())?;
+        ytdlp(url, secret)?.look_up(url, &jar)
     }
+}
+
+/// The yt-dlp for `url`, signed in to YouTube with `secret` (YouTube Music's)
+/// for YouTube's own pages only.
+fn ytdlp(url: &str, secret: Option<&str>) -> Result<YtDlp, String> {
+    let ytdlp = YtDlp::find().map_err(|status| format!("{status:?}"))?;
+    let sign_in = secret
+        .filter(|_| is_youtube(url))
+        .and_then(|s| SignIn::parse(s).ok());
+    Ok(ytdlp.signed_in(sign_in))
 }
 
 impl Source for Links {
@@ -52,30 +61,34 @@ impl Source for Links {
         true
     }
 
-    fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
+    fn sign_in_of(&self) -> &'static str {
+        "youtube"
+    }
+
+    fn search(&self, query: &str, secret: Option<&str>) -> Result<Vec<Item>, String> {
         match is_link(query) {
-            true => Ok(vec![self.look_up(query)?]),
+            true => Ok(vec![self.look_up(query, secret)?]),
             false => Ok(Vec::new()),
         }
     }
 
-    fn track(&self, id: &str, _: Option<&str>) -> Result<Track, String> {
-        match self.look_up(id)? {
+    fn track(&self, id: &str, secret: Option<&str>) -> Result<Track, String> {
+        match self.look_up(id, secret)? {
             Item::Track(track) => Ok(track),
             _ => Err("that link is a playlist, not a song".into()),
         }
     }
 
-    fn album(&self, id: &str, _: Option<&str>) -> Result<Album, String> {
-        match self.look_up(id)? {
+    fn album(&self, id: &str, secret: Option<&str>) -> Result<Album, String> {
+        match self.look_up(id, secret)? {
             Item::Album(album) => Ok(album),
             _ => Err("that link is a song, not a playlist".into()),
         }
     }
 
-    fn open(&self, id: &str, _: Option<&str>) -> io::Result<Opened> {
+    fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
         let (download, ()) = self.fetches.get(id, |file| {
-            let ytdlp = YtDlp::find().map_err(|status| io::Error::other(format!("{status:?}")))?;
+            let ytdlp = ytdlp(id, secret).map_err(io::Error::other)?;
             Ok((ytdlp.fetch(id, "bestaudio/best", file)?, ()))
         })?;
         Ok(Opened::Bytes(Box::new(Arc::clone(&download).reader())))

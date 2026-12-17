@@ -22,6 +22,8 @@ export interface AndroidBridge {
   setVolumeKeys(on: boolean): void;
   /** A remote engine's playback (`RemoteMedia` JSON) for the notification, or null for the phone's. */
   setRemoteMedia(json: string | null): void;
+  /** Opens YouTube's sign-in page; its cookies (a cookies.txt) or null arrive at `window.motifYouTubeSignedIn`. */
+  signInToYouTube(): void;
   /** Puts the app behind, as back on the root screen does. */
   moveToBack(): void;
 }

@@ -5,6 +5,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Sign in for the video site's bot check**: when the video site asks
+  this device to prove it isn't a bot, its songs say so, and Settings →
+  Sources signs Motif in: with your browser's sign-in on a computer, a
+  sign-in page on a phone, or an imported cookies.txt. Off until you set it;
+  the sign-in goes only to that site.
 - **Links from other sites**: paste a link from a video site, a mix site
   or an audio-sharing site into search and it plays, through the optional
   yt-dlp add-on. A computer uses its own yt-dlp if it has a recent one;

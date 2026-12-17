@@ -10,7 +10,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -50,6 +50,222 @@ pub struct YtDlp {
     pub(crate) version: String,
     /// Motif's own copy ([`crate::addon`]), which updates itself.
     pub(crate) own: bool,
+    /// How it signs in to YouTube, if it does (#404).
+    sign_in: Option<SignIn>,
+}
+
+/// What yt-dlp's bot check is said as (#404).
+pub const BOT_CHECK: &str =
+    "YouTube wants this device to sign in. Try again later, or sign in under Settings → Sources";
+
+/// Whether YouTube's bot check stopped the last YouTube song yt-dlp tried.
+static BOT_CHECKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether YouTube is asking this device to sign in: its bot check stopped
+/// the last YouTube song tried (none has played since).
+pub fn bot_checked() -> bool {
+    BOT_CHECKED.load(Ordering::Relaxed)
+}
+
+/// Forgets the bot check, as a new sign-in may pass it.
+pub fn forget_bot_check() {
+    BOT_CHECKED.store(false, Ordering::Relaxed);
+}
+
+/// The browsers yt-dlp reads cookies from (`--cookies-from-browser`).
+const BROWSERS: [(&str, &str); 9] = [
+    ("brave", "Brave"),
+    ("chrome", "Chrome"),
+    ("chromium", "Chromium"),
+    ("edge", "Edge"),
+    ("firefox", "Firefox"),
+    ("opera", "Opera"),
+    ("safari", "Safari"),
+    ("vivaldi", "Vivaldi"),
+    ("whale", "Whale"),
+];
+
+/// YouTube's login cookies: one of them is there once signed in.
+const LOGIN: [&str; 3] = ["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"];
+
+/// `browser`'s name, as shown.
+fn browser_name(browser: &str) -> &str {
+    BROWSERS
+        .iter()
+        .find(|(id, _)| *id == browser)
+        .map_or(browser, |(_, name)| name)
+}
+
+/// The browsers with a cookie store in their usual place on this
+/// computer, the ones yt-dlp finds by name.
+pub fn browsers() -> Vec<&'static str> {
+    dirs::home_dir()
+        .map(|home| browsers_in(&home))
+        .unwrap_or_default()
+}
+
+/// [`browsers`], with `home` the user's home folder.
+fn browsers_in(home: &Path) -> Vec<&'static str> {
+    (BROWSERS.iter())
+        .filter(|(id, _)| cookie_stores(id).iter().any(|dir| home.join(dir).is_dir()))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// Where yt-dlp looks for `browser`'s profiles, under the home folder.
+fn cookie_stores(browser: &str) -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        match browser {
+            "brave" => &["Library/Application Support/BraveSoftware/Brave-Browser"],
+            "chrome" => &["Library/Application Support/Google/Chrome"],
+            "chromium" => &["Library/Application Support/Chromium"],
+            "edge" => &["Library/Application Support/Microsoft Edge"],
+            "firefox" => &["Library/Application Support/Firefox"],
+            "opera" => &["Library/Application Support/com.operasoftware.Opera"],
+            "safari" => &[
+                "Library/Containers/com.apple.Safari/Data/Library/Cookies",
+                "Library/Cookies",
+            ],
+            "vivaldi" => &["Library/Application Support/Vivaldi"],
+            "whale" => &["Library/Application Support/Naver/Whale"],
+            _ => &[],
+        }
+    } else if cfg!(windows) {
+        match browser {
+            "brave" => &["AppData/Local/BraveSoftware/Brave-Browser/User Data"],
+            "chrome" => &["AppData/Local/Google/Chrome/User Data"],
+            "chromium" => &["AppData/Local/Chromium/User Data"],
+            "edge" => &["AppData/Local/Microsoft/Edge/User Data"],
+            "firefox" => &["AppData/Roaming/Mozilla/Firefox/Profiles"],
+            "opera" => &["AppData/Roaming/Opera Software/Opera Stable"],
+            "vivaldi" => &["AppData/Local/Vivaldi/User Data"],
+            "whale" => &["AppData/Local/Naver/Naver Whale/User Data"],
+            _ => &[],
+        }
+    } else if cfg!(target_os = "android") {
+        &[]
+    } else {
+        match browser {
+            "brave" => &[".config/BraveSoftware/Brave-Browser"],
+            "chrome" => &[".config/google-chrome"],
+            "chromium" => &[".config/chromium", "snap/chromium/common/chromium"],
+            "edge" => &[".config/microsoft-edge"],
+            "firefox" => &[
+                ".mozilla/firefox",
+                "snap/firefox/common/.mozilla/firefox",
+                ".var/app/org.mozilla.firefox/.mozilla/firefox",
+            ],
+            "opera" => &[".config/opera"],
+            "vivaldi" => &[".config/vivaldi"],
+            "whale" => &[".config/naver-whale"],
+            _ => &[],
+        }
+    }
+}
+
+/// How yt-dlp signs in to YouTube (#404): what the YouTube Music source's
+/// sign-in keeps in the keyring, and passes to yt-dlp for YouTube's pages only.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SignIn {
+    /// `--cookies-from-browser`: that browser's own sign-in, read each run.
+    Browser(String),
+    /// `--cookies`: a cookies.txt (imported, or made by Android's sign-in
+    /// page), only its YouTube cookies.
+    Cookies(String),
+}
+
+impl SignIn {
+    /// A credential or the secret kept of one: `browser:<name>`, or a
+    /// cookies.txt's text.
+    pub fn parse(credential: &str) -> Result<SignIn, String> {
+        if let Some(browser) = credential.strip_prefix("browser:") {
+            if cfg!(target_os = "android") {
+                return Err("there's no browser to read on Android: sign in instead".into());
+            }
+            return match BROWSERS.iter().find(|(id, _)| *id == browser) {
+                Some((id, _)) => Ok(SignIn::Browser((*id).into())),
+                None => Err(format!("yt-dlp can't read {browser:?}'s sign-in")),
+            };
+        }
+        let youtube = |line: &&str| {
+            let domain = line.split('\t').next().unwrap_or_default();
+            let domain = domain.strip_prefix("#HttpOnly_").unwrap_or(domain);
+            line.split('\t').count() == 7
+                && (domain.trim_start_matches('.') == "youtube.com"
+                    || domain.ends_with(".youtube.com"))
+        };
+        let kept: Vec<&str> = credential.lines().map(str::trim).filter(youtube).collect();
+        if kept.is_empty() {
+            return Err(
+                "that file has no YouTube cookies: export them from a browser signed in to YouTube"
+                    .into(),
+            );
+        }
+        let login = |line: &&str| {
+            line.split('\t')
+                .nth(5)
+                .is_some_and(|name| LOGIN.contains(&name))
+        };
+        if !kept.iter().any(login) {
+            return Err("those cookies aren't signed in to YouTube: export them from a browser signed in to YouTube".into());
+        }
+        Ok(SignIn::Cookies(format!(
+            "# Netscape HTTP Cookie File\n{}\n",
+            kept.join("\n")
+        )))
+    }
+
+    /// What is kept in the keyring, read back by [`SignIn::parse`].
+    pub fn secret(&self) -> String {
+        match self {
+            SignIn::Browser(id) => format!("browser:{id}"),
+            SignIn::Cookies(text) => text.clone(),
+        }
+    }
+
+    /// How Settings says it: "Signed in to YouTube …".
+    pub fn user(&self) -> String {
+        match self {
+            SignIn::Browser(id) => format!("through {}", browser_name(id)),
+            SignIn::Cookies(_) => "with imported cookies".into(),
+        }
+    }
+}
+
+/// Whether `url` is one of YouTube's pages: the only ones yt-dlp gets
+/// YouTube's sign-in for.
+pub fn is_youtube(url: &str) -> bool {
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned));
+    host.is_some_and(|h| {
+        ["youtube.com", "youtu.be"]
+            .iter()
+            .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+    })
+}
+
+/// A cookies.txt written for one run of yt-dlp, only this user can read;
+/// deleted once dropped.
+#[derive(Debug)]
+struct Jar(PathBuf);
+
+impl Jar {
+    fn write(at: PathBuf, cookies: &str) -> io::Result<Jar> {
+        let _ = std::fs::remove_file(&at);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        std::io::Write::write_all(&mut options.open(&at)?, cookies.as_bytes())?;
+        Ok(Jar(at))
+    }
+}
+
+impl Drop for Jar {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// The files that make up a yt-dlp to run, each with when it changed.
@@ -93,6 +309,7 @@ impl YtDlp {
                 js: js.clone(),
                 version: String::new(),
                 own: false,
+                sign_in: None,
             };
             match ytdlp.output("--version") {
                 Some(version) if recent_enough(&version) => {
@@ -144,14 +361,62 @@ impl YtDlp {
 
     /// The song or songs at `url`, as yt-dlp sees them: a playlist's songs
     /// listed without looking each up. Blocks on the network.
-    pub fn look_up(&self, url: &str) -> Result<Item, String> {
+    /// `jar` is where its sign-in's cookies may be written for the while.
+    pub fn look_up(&self, url: &str, jar: &Path) -> Result<Item, String> {
         let mut command = self.command();
+        let _jar = self
+            .sign_in(&mut command, jar)
+            .map_err(|e| format!("can't sign in: {e}"))?;
         command.args(["--no-warnings", "-J", "--flat-playlist", "--", url]);
         let out = output_within(command, LOOK_UP).map_err(|e| format!("can't run yt-dlp: {e}"))?;
         if !out.status.success() {
             return Err(last_error(&String::from_utf8_lossy(&out.stderr)));
         }
         parse_info(&out.stdout)
+    }
+
+    /// Whether yt-dlp reads `browser`'s cookies here and they are signed in
+    /// to YouTube. Run with no URL, it reaches nothing: it writes all the
+    /// browser's cookies to `jar`, read and deleted at once.
+    pub fn check_browser(&self, browser: &str, jar: &Path) -> Result<(), String> {
+        let name = browser_name(browser);
+        // yt-dlp reads it first: an empty one isn't a cookies file.
+        let file = Jar::write(jar.to_owned(), "# Netscape HTTP Cookie File\n")
+            .map_err(|e| format!("can't check {name}'s sign-in: {e}"))?;
+        let mut command = self.command();
+        command
+            .args(["--cookies-from-browser", browser])
+            .arg("--cookies")
+            .arg(&file.0);
+        let out = output_within(command, LOOK_UP).map_err(|e| format!("can't run yt-dlp: {e}"))?;
+        let cookies = std::fs::read_to_string(&file.0).unwrap_or_default();
+        drop(file);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if let Some(error) = stderr.lines().rfind(|l| l.starts_with("ERROR:")) {
+            let error = error.trim_start_matches("ERROR:").trim();
+            return Err(format!("couldn't read {name}'s cookies: {error}"));
+        }
+        // yt-dlp takes the keyring's first "<name> Safe Storage" key, which may
+        // be another app's: every cookie then decrypts to nothing.
+        let undecrypted = cookies.lines().any(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            fields.len() == 7 && LOGIN.contains(&fields[5]) && fields[6].is_empty()
+        });
+        if undecrypted {
+            return Err(format!(
+                "couldn't decrypt {name}'s cookies: yt-dlp got the wrong key from the system keyring \
+                 (another app may keep one named \"{name} Safe Storage\" too); import a cookies.txt instead"
+            ));
+        }
+        match SignIn::parse(&cookies) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(format!("{name} isn't signed in to YouTube")),
+        }
+    }
+
+    /// The same, signing in to YouTube as `sign_in` says.
+    pub fn signed_in(self, sign_in: Option<SignIn>) -> Self {
+        Self { sign_in, ..self }
     }
 
     fn command(&self) -> Command {
@@ -164,12 +429,36 @@ impl YtDlp {
         command
     }
 
+    /// Adds the sign-in to `command`: its cookies written to `jar`, kept
+    /// while the returned [`Jar`] is.
+    fn sign_in(&self, command: &mut Command, jar: &Path) -> io::Result<Option<Jar>> {
+        match &self.sign_in {
+            None => Ok(None),
+            Some(SignIn::Browser(browser)) => {
+                command.args(["--cookies-from-browser", browser]);
+                Ok(None)
+            }
+            Some(SignIn::Cookies(cookies)) => {
+                let jar = Jar::write(jar.to_owned(), cookies)?;
+                command.arg("--cookies").arg(&jar.0);
+                Ok(Some(jar))
+            }
+        }
+    }
+
     /// Starts fetching `url`'s audio, as `format` picks it, whole into `to`:
     /// the fetch, once yt-dlp has found the stream and said its size. A
     /// stream of no known size (most sites' HLS) is fetched to its end
     /// first.
     pub fn fetch(&self, url: &str, format: &str, to: &Path) -> io::Result<Download> {
         let fetched = self.start(url, format, to);
+        if is_youtube(url) {
+            match &fetched {
+                Ok(_) => forget_bot_check(),
+                Err(e) if e.to_string() == BOT_CHECK => BOT_CHECKED.store(true, Ordering::Relaxed),
+                Err(_) => {}
+            }
+        }
         if let Some(add_on) = crate::addon::add_on() {
             // Motif's own copy updates itself as it is used, and when it fails.
             match &fetched {
@@ -185,8 +474,9 @@ impl YtDlp {
 
     fn start(&self, url: &str, format: &str, to: &Path) -> io::Result<Download> {
         let _ = std::fs::remove_file(to);
-        let mut child = self
-            .command()
+        let mut command = self.command();
+        let jar = self.sign_in(&mut command, &to.with_extension("cookies"))?;
+        let mut child = command
             // No ffmpeg fixups: the engine reads the stream as it comes.
             .args([
                 "--no-playlist",
@@ -227,6 +517,8 @@ impl YtDlp {
                     let _ = err.read_to_string(&mut errors);
                 }
                 let status = watched.lock().unwrap_or_else(|e| e.into_inner()).wait();
+                // The cookies go as soon as yt-dlp does.
+                drop(jar);
                 let result = match status {
                     Ok(status) if status.success() => Ok(()),
                     _ => Err(last_error(&errors)),
@@ -393,9 +685,7 @@ impl<T: Clone> Fetches<T> {
                 return Ok((download, kept.clone()));
             }
         }
-        std::fs::create_dir_all(&self.dir)?;
-        let n = self.count.fetch_add(1, Ordering::Relaxed);
-        let (download, kept) = start(&self.dir.join(format!("{n}")))?;
+        let (download, kept) = start(&self.scratch()?)?;
         let download = Arc::new(download);
         let mut songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
         songs.retain(|_, (d, _)| d.strong_count() > 0);
@@ -403,6 +693,13 @@ impl<T: Clone> Fetches<T> {
         drop(songs);
         self.keep(&download);
         Ok((download, kept))
+    }
+
+    /// A new file's path in the folder, for a fetch or a sign-in's cookies.
+    pub fn scratch(&self) -> io::Result<PathBuf> {
+        std::fs::create_dir_all(&self.dir)?;
+        let n = self.count.fetch_add(1, Ordering::Relaxed);
+        Ok(self.dir.join(format!("{n}")))
     }
 
     /// Keeps `download` as the newest of the last three songs opened.
@@ -584,6 +881,7 @@ fn own_copy() -> Option<YtDlp> {
             js: Some(quickjs(companion.quickjs)),
             version: String::new(),
             own: true,
+            sign_in: None,
         });
     }
     Some(YtDlp {
@@ -593,6 +891,7 @@ fn own_copy() -> Option<YtDlp> {
         js: add_on.quickjs().map(quickjs),
         version: String::new(),
         own: true,
+        sign_in: None,
     })
 }
 
@@ -676,6 +975,9 @@ fn last_error(stderr: &str) -> String {
     let last = lines.clone().next_back();
     let error = lines.rfind(|l| l.starts_with("ERROR:"));
     match error.or(last) {
+        Some(line) if line.contains("Sign in to confirm you") && line.contains("not a bot") => {
+            BOT_CHECK.into()
+        }
         Some(line) => line.trim_start_matches("ERROR:").trim().to_owned(),
         None => "yt-dlp failed".into(),
     }
@@ -756,10 +1058,15 @@ mod tests {
     /// A stand-in for yt-dlp that says `size`, then writes `abc`, waits,
     /// and writes `def` to where `-o` says.
     fn fake(name: &str, size: &str) -> YtDlp {
-        let program = scratch(name);
         let script = format!(
             "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\necho '{size}'\nprintf abc > \"$2\"\nsleep 0.3\nprintf def >> \"$2\"\n"
         );
+        script_ytdlp(name, &script)
+    }
+
+    /// A stand-in for yt-dlp that runs `script`.
+    fn script_ytdlp(name: &str, script: &str) -> YtDlp {
+        let program = scratch(name);
         // Written by a child: a file this process has open for writing
         // can't run while another test forks ("text file busy").
         let written = Command::new("sh")
@@ -775,6 +1082,7 @@ mod tests {
             js: None,
             version: String::new(),
             own: false,
+            sign_in: None,
         }
     }
 
@@ -842,6 +1150,175 @@ mod tests {
         assert_eq!(last_error(stderr), "[youtube] x: Video unavailable");
         assert_eq!(last_error("just this\n"), "just this");
         assert_eq!(last_error(""), "yt-dlp failed");
+    }
+
+    #[test]
+    fn youtubes_bot_check_is_said_in_motifs_words() {
+        // What yt-dlp 2026.12.12 printed on a flagged network (#404).
+        let stderr = "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you\u{2019}re not a bot. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ  for how to manually pass cookies.\n";
+        assert_eq!(last_error(stderr), BOT_CHECK);
+        assert_eq!(
+            last_error("ERROR: Sign in to confirm you're not a bot.\n"),
+            BOT_CHECK
+        );
+    }
+
+    const COOKIES: &str = "# Netscape HTTP Cookie File\n\
+        .youtube.com\tTRUE\t/\tTRUE\t1800000000\tSAPISID\tabc\n\
+        #HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1800000000\tLOGIN_INFO\tdef\n\
+        .google.com\tTRUE\t/\tTRUE\t1800000000\tSID\tghi\n\
+        .notyoutube.com\tTRUE\t/\tFALSE\t1800000000\tx\ty\n\
+        www.bank.example\tFALSE\t/\tTRUE\t0\tsession\tsecret\n";
+
+    #[test]
+    fn a_cookies_txt_keeps_only_youtubes_cookies() {
+        let SignIn::Cookies(kept) = SignIn::parse(COOKIES).unwrap() else {
+            panic!("a cookies.txt");
+        };
+        assert!(kept.starts_with("# Netscape HTTP Cookie File\n"), "{kept}");
+        assert!(kept.contains("\tSAPISID\tabc") && kept.contains("#HttpOnly_.youtube.com"));
+        for gone in ["google.com", "notyoutube", "bank", "secret"] {
+            assert!(!kept.contains(gone), "{gone} kept: {kept}");
+        }
+        // Kept as it is read back: the same again.
+        assert_eq!(SignIn::parse(&kept), Ok(SignIn::Cookies(kept.clone())));
+        // No header (Android's WebView sign-in sends none): one is added.
+        let bare = ".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tx\n";
+        assert!(
+            matches!(SignIn::parse(bare), Ok(SignIn::Cookies(c)) if c.starts_with("# Netscape"))
+        );
+        let none =
+            SignIn::parse("# Netscape HTTP Cookie File\n.bank.example\tTRUE\t/\tTRUE\t0\ta\tb\n");
+        assert!(none.unwrap_err().contains("no YouTube cookies"));
+        let signed_out = SignIn::parse(".youtube.com\tTRUE\t/\tTRUE\t0\tPREF\tf6=1\n");
+        assert!(
+            signed_out
+                .unwrap_err()
+                .contains("aren't signed in to YouTube")
+        );
+        assert!(SignIn::parse("hunter2").is_err());
+    }
+
+    #[test]
+    fn a_browsers_sign_in_is_one_yt_dlp_reads() {
+        if cfg!(target_os = "android") {
+            return;
+        }
+        let firefox = SignIn::parse("browser:firefox").unwrap();
+        assert_eq!(firefox, SignIn::Browser("firefox".into()));
+        assert_eq!(SignIn::parse(&firefox.secret()), Ok(firefox.clone()));
+        assert!(firefox.user().contains("Firefox"), "{}", firefox.user());
+        assert!(SignIn::parse("browser:netscape").is_err());
+        assert!(SignIn::parse("browser:firefox; rm -rf").is_err());
+    }
+
+    /// A stand-in for yt-dlp reading a browser's cookies: it writes `jar`
+    /// to where `--cookies` says, or fails saying `error`, as yt-dlp does
+    /// given no URL.
+    fn reading(name: &str, jar: &str, error: &str) -> YtDlp {
+        let script = format!(
+            "#!/bin/sh\nfor a; do [ \"$prev\" = --cookies ] && c=\"$a\"; prev=\"$a\"; done\nhead -1 \"$c\" | grep -q '^# Netscape' || {{ echo 'ERROR: not a Netscape format cookies file' >&2; exit 1; }}\n[ -n '{error}' ] && {{ echo 'ERROR: {error}' >&2; exit 1; }}\nprintf '{jar}' > \"$c\"\necho 'error: You must provide at least one URL.' >&2\nexit 2\n"
+        );
+        script_ytdlp(name, &script)
+    }
+
+    #[test]
+    fn a_browsers_sign_in_is_checked_when_set() {
+        let header = "# Netscape HTTP Cookie File\\n";
+        let signed_in = format!(
+            "{header}.youtube.com\\tTRUE\\t/\\tTRUE\\t0\\tSAPISID\\tx\\n.bank.example\\tTRUE\\t/\\tTRUE\\t0\\tb\\ty\\n"
+        );
+        let jar = scratch("check-jar");
+        reading("check-in", &signed_in, "")
+            .check_browser("firefox", &jar)
+            .unwrap();
+        assert!(!jar.exists(), "the browser's cookies go at once");
+
+        let signed_out = format!("{header}.youtube.com\\tTRUE\\t/\\tTRUE\\t0\\tPREF\\tx\\n");
+        let err = reading("check-out", &signed_out, "")
+            .check_browser("firefox", &jar)
+            .unwrap_err();
+        assert_eq!(err, "Firefox isn't signed in to YouTube");
+        assert!(!jar.exists());
+
+        // The wrong key (another app's "Chromium Safe Storage" in the keyring)
+        // decrypts every cookie to nothing.
+        let undecrypted = format!("{header}.youtube.com\\tTRUE\\t/\\tTRUE\\t0\\tSAPISID\\t\\n");
+        let err = reading("check-key", &undecrypted, "")
+            .check_browser("chromium", &jar)
+            .unwrap_err();
+        assert!(
+            err.starts_with("couldn't decrypt Chromium's cookies"),
+            "{err}"
+        );
+
+        let missing = "could not find chrome cookies database in \"/home/x/.config/google-chrome\"";
+        let err = reading("check-none", "", missing)
+            .check_browser("chrome", &jar)
+            .unwrap_err();
+        assert_eq!(err, format!("couldn't read Chrome's cookies: {missing}"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_browsers_with_a_cookie_store_here_are_offered() {
+        let home = scratch("home");
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(browsers_in(&home).is_empty());
+        for dir in [
+            ".mozilla/firefox",
+            ".config/chromium",
+            ".config/BraveSoftware/Brave-Browser",
+        ] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        assert_eq!(browsers_in(&home), ["brave", "chromium", "firefox"]);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A stand-in for yt-dlp that writes its arguments, and the cookies
+    /// file it was given as it was then, to where `-o` says.
+    fn telling(name: &str) -> YtDlp {
+        let script = "#!/bin/sh\nfor a; do [ \"$prev\" = --cookies ] && c=\"$a\"; [ \"$prev\" = -o ] && o=\"$a\"; prev=\"$a\"; done\necho NA\n{ echo \"$@\"; [ -n \"$c\" ] && stat -c 'mode %a' \"$c\" && cat \"$c\"; } > \"$o\"\nexit 0\n";
+        script_ytdlp(name, script)
+    }
+
+    #[test]
+    fn yt_dlp_signs_in_only_as_told() {
+        let out = scratch("no-sign-in-out");
+        let download = telling("no-sign-in").fetch("x", "bestaudio", &out).unwrap();
+        let said = std::fs::read_to_string(&out).unwrap();
+        assert!(!said.contains("--cookies"), "{said}");
+        drop(download);
+
+        let firefox = telling("browser").signed_in(Some(SignIn::Browser("firefox".into())));
+        let out = scratch("browser-out");
+        let _download = firefox.fetch("x", "bestaudio", &out).unwrap();
+        let said = std::fs::read_to_string(&out).unwrap();
+        assert!(said.contains("--cookies-from-browser firefox"), "{said}");
+
+        let SignIn::Cookies(cookies) = SignIn::parse(COOKIES).unwrap() else {
+            panic!("a cookies.txt");
+        };
+        let file = telling("file").signed_in(Some(SignIn::Cookies(cookies)));
+        let out = scratch("file-out");
+        let _download = file.fetch("x", "bestaudio", &out).unwrap();
+        let said = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            said.contains("--cookies ") && said.contains("\tSAPISID\tabc"),
+            "{said}"
+        );
+        assert!(
+            said.contains("mode 600\n"),
+            "only this user reads it: {said}"
+        );
+        let jar = said
+            .split_whitespace()
+            .skip_while(|a| *a != "--cookies")
+            .nth(1)
+            .unwrap()
+            .to_owned();
+        assert!(!Path::new(&jar).exists(), "the cookies go once yt-dlp ends");
     }
 
     /// A download of `len` bytes into `path` that something else writes:

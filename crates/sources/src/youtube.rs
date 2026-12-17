@@ -27,8 +27,8 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::{
-    Album, Artist, Item, Source, Switch, Track,
-    ytdlp::{Download, Fetches, YtDlp},
+    Album, Artist, Item, SignedIn, Source, Switch, Track,
+    ytdlp::{self, Download, Fetches, SignIn, YtDlp},
 };
 
 /// The switch that skips the parts of music videos that aren't music.
@@ -96,9 +96,10 @@ impl YouTube {
     }
 
     /// Song `id` being fetched, or fetched from now, and where to skip in it.
-    fn song(&self, id: &str) -> io::Result<(Arc<Download>, Skip)> {
+    fn song(&self, id: &str, secret: Option<&str>) -> io::Result<(Arc<Download>, Skip)> {
         self.fetches.get(id, |file| {
             let ytdlp = YtDlp::find().map_err(|status| io::Error::other(format!("{status:?}")))?;
+            let ytdlp = ytdlp.signed_in(secret.and_then(|s| SignIn::parse(s).ok()));
             // Asked meanwhile, as yt-dlp takes seconds.
             let skip = self
                 .skip_off_topic
@@ -161,10 +162,32 @@ impl Source for YouTube {
 
     fn status(&self) -> SourceStatus {
         match YtDlp::find() {
-            Ok(ytdlp) if ytdlp.has_js() => SourceStatus::Working,
-            Ok(_) => SourceStatus::NeedsJsRuntime,
+            Ok(ytdlp) if !ytdlp.has_js() => SourceStatus::NeedsJsRuntime,
+            Ok(_) if ytdlp::bot_checked() => SourceStatus::BotCheck,
+            Ok(_) => SourceStatus::Working,
             Err(status) => status,
         }
+    }
+
+    fn sign_in_kind(&self) -> Option<protocol::SignInKind> {
+        let browsers = ytdlp::browsers().into_iter().map(Into::into).collect();
+        Some(protocol::SignInKind::YouTube { browsers })
+    }
+
+    /// Only for yt-dlp: search and look-ups (rustypipe) pass no bot check.
+    /// A browser's sign-in is checked by reading its cookies once.
+    fn sign_in(&self, credential: &str) -> Result<SignedIn, String> {
+        let sign_in = SignIn::parse(credential)?;
+        if let SignIn::Browser(browser) = &sign_in {
+            let ytdlp = YtDlp::find().map_err(|_| "get yt-dlp first (below)".to_string())?;
+            let jar = self.fetches.scratch().map_err(|e| e.to_string())?;
+            ytdlp.check_browser(browser, &jar)?;
+        }
+        ytdlp::forget_bot_check();
+        Ok(SignedIn {
+            user: sign_in.user(),
+            secret: sign_in.secret(),
+        })
     }
 
     fn switches(&self) -> &'static [Switch] {
@@ -247,8 +270,8 @@ impl Source for YouTube {
         })
     }
 
-    fn open(&self, id: &str, _: Option<&str>) -> io::Result<Opened> {
-        let (download, skip) = self.song(id)?;
+    fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
+        let (download, skip) = self.song(id, secret)?;
         if skip.is_empty() {
             return Ok(Opened::Bytes(Box::new(download.reader())));
         }

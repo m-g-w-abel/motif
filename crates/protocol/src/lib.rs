@@ -596,8 +596,8 @@ pub struct SourceInfo {
     pub id: String,
     pub name: String,
     pub enabled: bool,
-    /// Whether it has a sign-in to offer.
-    pub signs_in: bool,
+    /// The sign-in it offers, if any.
+    pub sign_in: Option<SignInKind>,
     /// The signed-in account.
     pub user: Option<String>,
     /// Why signing in last failed.
@@ -606,6 +606,22 @@ pub struct SourceInfo {
     /// What it lets the user turn on and off.
     #[serde(default)]
     pub switches: Vec<SourceSwitch>,
+}
+
+/// How a source signs in ([`SourceChange::sign_in`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum SignInKind {
+    /// A password; it plays only once signed in.
+    Password,
+    /// Optional, for YouTube's bot check (#404): `browser:<name>` to use
+    /// that browser's sign-in on the engine's computer, or a cookies.txt's text.
+    #[serde(rename = "youtube")]
+    YouTube {
+        /// The browsers with a cookie store on the engine's computer.
+        browsers: Vec<String>,
+    },
 }
 
 /// A setting of one source, on or off.
@@ -635,6 +651,9 @@ pub enum SourceStatus {
     /// The site refuses automated clients until the user passes its check
     /// (a Cloudflare challenge) in a web view.
     Blocked,
+    /// YouTube's bot check stopped the last song: it wants this device to
+    /// sign in ([`SignInKind::YouTube`]). Songs still try to play.
+    BotCheck,
     /// It stopped working with this site: `reason` says how.
     Broken {
         reason: String,
