@@ -75,7 +75,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         data_dir.join("playback.json"),
     ));
     // shortcut: no window handle, so no media controls on Windows (SMTC needs one); fine for a NAS or Pi.
-    integrations::media_controls::start(engine.clone(), Some(library.clone()), None);
+    let art = sources.clone();
+    integrations::media_controls::start(
+        engine.clone(),
+        Some(library.clone()),
+        std::sync::Arc::new(move |key: &str| art.fetch_online_art(key)),
+        None,
+    );
     let integrations = integrations::settings::keep(&data_dir);
     integrations::scrobble::start(
         engine.clone(),
