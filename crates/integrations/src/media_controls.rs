@@ -2,7 +2,7 @@
 //! Windows, Now Playing on macOS. Media keys, the lock screen and desktop
 //! widgets show what plays and control the engine.
 
-use std::{ffi::c_void, sync::mpsc, time::Duration};
+use std::{ffi::c_void, sync::Arc, sync::mpsc, time::Duration};
 
 use engine::Engine;
 use library::Library;
@@ -14,6 +14,10 @@ use souvlaki::{
 
 /// How far the seek buttons jump.
 const SEEK_STEP: Duration = Duration::from_secs(10);
+
+/// Fetches the picture a streamed song's art key names (blocking), as the
+/// sources host does for search results: `None` if it knows no such key.
+pub type FetchArt = Arc<dyn Fn(&str) -> Option<Result<Vec<u8>, String>> + Send + Sync>;
 
 /// What the media controls show. Android's shell gets these as JSON
 /// (`MediaPlugin.kt`); desktop maps them onto souvlaki.
@@ -38,7 +42,7 @@ pub enum Update {
 /// Starts mirroring `engine` in the OS media controls, on a thread of its
 /// own. `hwnd` is the app window, required on Windows.
 // shortcut: only exercised on Linux (MPRIS); Windows and macOS compile in CI but are untested, check them when those builds get real use.
-pub fn start(engine: Engine, library: Option<Library>, hwnd: Option<*mut c_void>) {
+pub fn start(engine: Engine, library: Option<Library>, fetch: FetchArt, hwnd: Option<*mut c_void>) {
     let (updates, rx) = mpsc::channel();
     let runtime = tokio::runtime::Handle::current();
     // Raw pointers aren't Send; the window handle only travels to the thread.
@@ -60,7 +64,7 @@ pub fn start(engine: Engine, library: Option<Library>, hwnd: Option<*mut c_void>
         tracing::warn!(%err, "can't start media controls");
         return;
     }
-    tokio::spawn(follow(engine, library, updates));
+    tokio::spawn(follow(engine, library, fetch, updates));
 }
 
 fn controls_thread(
@@ -156,7 +160,12 @@ fn controls_thread(
 
 /// Sends `updates` what to show whenever the engine changes, until the
 /// receiver is dropped.
-pub async fn follow(engine: Engine, library: Option<Library>, updates: mpsc::Sender<Update>) {
+pub async fn follow(
+    engine: Engine,
+    library: Option<Library>,
+    fetch: FetchArt,
+    updates: mpsc::Sender<Update>,
+) {
     let mut states = engine.subscribe();
     let mut shown: Option<u64> = None;
     loop {
@@ -169,6 +178,10 @@ pub async fn follow(engine: Engine, library: Option<Library>, updates: mpsc::Sen
                 Some(library) => cover_url(library.clone(), &track).await,
                 None => None,
             };
+            let late = match (&cover, &library, &track.art) {
+                (None, Some(library), Some(art)) => Some((library.clone(), art.clone())),
+                _ => None,
+            };
             let update = Update::Metadata {
                 title: track.title,
                 artist: track.artist,
@@ -176,6 +189,18 @@ pub async fn follow(engine: Engine, library: Option<Library>, updates: mpsc::Sen
                 duration_ms: track.duration_ms,
                 cover,
             };
+            // A streamed cover not stored yet: shown as soon as it is fetched, not waited for.
+            if let (Some((library, art)), Some(id)) = (late, shown) {
+                tokio::spawn(late_cover(
+                    engine.clone(),
+                    library,
+                    art,
+                    fetch.clone(),
+                    id,
+                    update.clone(),
+                    updates.clone(),
+                ));
+            }
             if updates.send(update).is_err() {
                 return;
             }
@@ -196,23 +221,68 @@ pub async fn follow(engine: Engine, library: Option<Library>, updates: mpsc::Sen
     }
 }
 
-/// A `file://` URL of the track's artwork in the library's cache.
+/// A `file://` URL of the track's artwork in the library's cache: its
+/// library row's, or else the art key it carries (a streamed song's).
 async fn cover_url(library: Library, track: &TrackRef) -> Option<String> {
-    let path = track.id.clone();
+    let (path, carried) = (track.id.clone(), track.art.clone());
     tokio::task::spawn_blocking(move || {
-        let QueryResult::Tracks { tracks, .. } = library
-            .query(LibraryQuery::Lookup { paths: vec![path] })
-            .ok()?
-        else {
-            return None;
-        };
-        let art = tracks.into_iter().next()?.art?;
+        let art = match library.query(LibraryQuery::Lookup { paths: vec![path] }) {
+            Ok(QueryResult::Tracks { tracks, .. }) => tracks.into_iter().next().and_then(|t| t.art),
+            _ => None,
+        }
+        .or(carried)?;
         let file = library.art(&art, Some(512)).ok()?;
         Some(file_url(&file.to_string_lossy()))
     })
     .await
     .ok()
     .flatten()
+}
+
+/// Fetches streamed cover `art`, stores it and, if song `id` still plays,
+/// sends `update` again with the cover.
+async fn late_cover(
+    engine: Engine,
+    library: Library,
+    art: String,
+    fetch: FetchArt,
+    id: u64,
+    update: Update,
+    updates: mpsc::Sender<Update>,
+) {
+    let cover = tokio::task::spawn_blocking(move || {
+        let bytes = fetch(&art)?
+            .inspect_err(|err| tracing::debug!(%err, "can't fetch a streamed cover"))
+            .ok()?;
+        library.save_remote_art(&art, &bytes).ok()?;
+        let file = library.art(&art, Some(512)).ok()?;
+        Some(file_url(&file.to_string_lossy()))
+    })
+    .await
+    .ok()
+    .flatten();
+    let still_playing = engine.subscribe().borrow().current.as_ref().map(|i| i.id) == Some(id);
+    if let (
+        Some(cover),
+        Update::Metadata {
+            title,
+            artist,
+            album,
+            duration_ms,
+            ..
+        },
+        true,
+    ) = (cover, update, still_playing)
+    {
+        let cover = Some(cover);
+        let _ = updates.send(Update::Metadata {
+            title,
+            artist,
+            album,
+            duration_ms,
+            cover,
+        });
+    }
 }
 
 /// Percent-encodes a path into a `file://` URL.
@@ -233,6 +303,8 @@ fn file_url(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     #[test]
     fn file_urls_are_escaped() {
         assert_eq!(
@@ -263,6 +335,96 @@ mod tests {
         assert_eq!(
             serde_json::to_value(metadata).unwrap(),
             serde_json::json!({"type": "metadata", "title": "T", "artist": null, "album": "A", "duration_ms": 2000, "cover": null})
+        );
+    }
+
+    /// A resolver that plays anything, silently.
+    struct Silent;
+    impl engine::Resolver for Silent {
+        fn resolve(&self, _: &protocol::TrackRef) -> Result<engine::Playable, String> {
+            Ok(engine::Playable::Simulated)
+        }
+    }
+
+    /// A valid PNG of one transparent pixel.
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60,
+        0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0x7a, 0x5e, 0xab, 0x3f, 0x00, 0x00, 0x00, 0x00,
+        0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    /// What the media controls are told when a streamed song with art `KEY` plays.
+    async fn shown_for_streamed(cached: bool, fetch: super::FetchArt) -> Vec<Option<String>> {
+        let dir =
+            std::env::temp_dir().join(format!("motif-media-art-{}-{cached}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let library = library::Library::open(&dir).unwrap();
+        if cached {
+            library.save_remote_art(KEY, PNG).unwrap();
+        }
+        let engine = engine::Engine::spawn(Silent);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tokio::spawn(super::follow(engine.clone(), Some(library), fetch, tx));
+        engine
+            .send(protocol::Command::SetContext {
+                tracks: vec![protocol::TrackRef {
+                    source: "youtube".into(),
+                    id: "stream:abc".into(),
+                    title: Some("Streamed".into()),
+                    art: Some(KEY.into()),
+                    ..Default::default()
+                }],
+                start: Some(0),
+                kind: Default::default(),
+                label: None,
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let covers = rx
+            .try_iter()
+            .filter_map(|u| match u {
+                super::Update::Metadata {
+                    cover,
+                    title: Some(_),
+                    ..
+                } => Some(cover),
+                _ => None,
+            })
+            .collect();
+        std::fs::remove_dir_all(dir).unwrap();
+        covers
+    }
+
+    #[tokio::test]
+    async fn a_streamed_song_with_cached_art_shows_its_cover() {
+        let covers = shown_for_streamed(true, std::sync::Arc::new(|_| None)).await;
+        assert_eq!(covers.len(), 1);
+        assert!(
+            covers[0]
+                .as_deref()
+                .is_some_and(|c| c.starts_with("file://"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_streamed_cover_not_cached_yet_arrives_after_the_metadata() {
+        let fetch: super::FetchArt = std::sync::Arc::new(|key| {
+            assert_eq!(key, KEY);
+            std::thread::sleep(Duration::from_millis(300));
+            Some(Ok(PNG.to_vec()))
+        });
+        let covers = shown_for_streamed(false, fetch).await;
+        assert_eq!(covers.len(), 2, "metadata at once, again with the cover");
+        assert_eq!(covers[0], None);
+        assert!(
+            covers[1]
+                .as_deref()
+                .is_some_and(|c| c.starts_with("file://"))
         );
     }
 }

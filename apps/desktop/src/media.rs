@@ -80,6 +80,7 @@ pub fn start<R: Runtime>(
     engine: Engine,
     library: Option<Library>,
     pairing: server::Pairing,
+    sources: sources::Sources,
     wifi: std::sync::Arc<crate::wifi::Wifi>,
 ) {
     let kotlin = kotlin.0.clone();
@@ -188,7 +189,10 @@ pub fn start<R: Runtime>(
         return;
     }
     tokio::spawn(integrations::media_controls::follow(
-        engine, library, updates,
+        engine,
+        library,
+        std::sync::Arc::new(move |key: &str| sources.fetch_online_art(key)),
+        updates,
     ));
 }
 
