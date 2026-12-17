@@ -48,6 +48,12 @@ pub trait Decoder: Send {
     fn decode(&mut self, out: &mut Vec<f32>) -> Result<bool, String>;
     /// Moves to `to` and returns the position actually reached.
     fn seek(&mut self, to: Duration) -> Result<Duration, String>;
+    /// Where it moved itself to since last asked, if it skipped or jumped on
+    /// its own (#397): the block it decoded last starts there. Asked after
+    /// every block; otherwise the engine counts the frames it decodes.
+    fn moved(&mut self) -> Option<Duration> {
+        None
+    }
 }
 
 /// A decoder implementation the engine can pick for a file.

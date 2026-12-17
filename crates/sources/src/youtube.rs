@@ -420,6 +420,8 @@ struct Skipping {
     /// Where it was last moved to, and the frames decoded since.
     from: Duration,
     frames: u64,
+    /// Where a skip moved it, until the engine asks.
+    moved: Option<Duration>,
 }
 
 impl Skipping {
@@ -429,6 +431,7 @@ impl Skipping {
             skip,
             from: Duration::ZERO,
             frames: 0,
+            moved: None,
         }
     }
 
@@ -450,10 +453,13 @@ impl Decoder for Skipping {
         let at = self.at();
         if let Some(i) = self.skip.iter().position(|r| r.contains(&at)) {
             match self.inner.seek(self.skip[i].end) {
-                Ok(reached) => (self.from, self.frames) = (reached, 0),
+                Ok(reached) => (self.from, self.frames, self.moved) = (reached, 0, Some(reached)),
                 // An outro marked to the end, or past it (decoders won't
-                // seek there): the song is over.
-                Err(_) if i + 1 == self.skip.len() => return Ok(false),
+                // seek there): the song is over, at the outro's end.
+                Err(_) if i + 1 == self.skip.len() => {
+                    self.moved = Some(self.skip[i].end);
+                    return Ok(false);
+                }
                 Err(err) => return Err(err),
             }
         }
@@ -467,6 +473,10 @@ impl Decoder for Skipping {
         self.from = self.inner.seek(to)?;
         self.frames = 0;
         Ok(self.from)
+    }
+
+    fn moved(&mut self) -> Option<Duration> {
+        self.moved.take()
     }
 }
 
@@ -619,6 +629,24 @@ mod tests {
         let heard = played(vec![s(0)..s(500), s(1500)..s(2000)], None);
         let want: Vec<f32> = (5..15).map(|f| f as f32).collect();
         assert_eq!(heard, want);
+    }
+
+    #[test]
+    fn a_skip_tells_the_engine_where_the_song_went() {
+        let s = Duration::from_millis;
+        let inner = Box::new(Counting { frame: 0, end: 20 });
+        let mut song = Skipping::new(inner, vec![s(0)..s(500), s(800)..s(900)]);
+        let mut moves = Vec::new();
+        while song.decode(&mut Vec::new()).unwrap() {
+            moves.extend(song.moved());
+        }
+        moves.extend(song.moved());
+        assert_eq!(moves, [s(500), s(900)]);
+        // An outro to past the end: the song ends there.
+        let inner = Box::new(Counting { frame: 0, end: 20 });
+        let mut song = Skipping::new(inner, vec![s(1500)..s(9000)]);
+        while song.decode(&mut Vec::new()).unwrap() {}
+        assert_eq!(song.moved(), Some(s(9000)));
     }
 
     #[test]
