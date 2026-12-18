@@ -51,6 +51,29 @@ struct Clearance {
 }
 
 impl Clearance {
+    /// What a browser's Network tab gives: a request copied as cURL, or its
+    /// raw headers (the cookie is HttpOnly, so no console command reads it).
+    /// Falls back to [`Clearance::parse`]'s two lines.
+    fn parse_any(text: &str) -> Result<Self, String> {
+        let after = |key: &str, stop: &[char]| -> Option<String> {
+            let at = text.to_ascii_lowercase().find(key)? + key.len();
+            let rest = text[at..].trim_start();
+            let end = rest.find(stop).unwrap_or(rest.len());
+            Some(rest[..end].trim().to_owned()).filter(|v| !v.is_empty())
+        };
+        let found = after("user-agent:", &['\'', '"', '\n', '\r']).zip(after(
+            "cf_clearance=",
+            &[';', '\'', '"', '\n', '\r', ' ', '\\'],
+        ));
+        match found {
+            Some((user_agent, value)) => Ok(Self {
+                user_agent,
+                cookie: format!("cf_clearance={value}"),
+            }),
+            None => Self::parse(text),
+        }
+    }
+
     /// Two lines: the browser's User-Agent, then the `cf_clearance` value
     /// (or the whole `cf_clearance=…` pair).
     fn parse(secret: &str) -> Result<Self, String> {
@@ -179,12 +202,13 @@ impl Source for Khinsider {
     }
 
     fn sign_in(&self, credential: &str) -> Result<SignedIn, String> {
-        Clearance::parse(credential)?;
+        let c = Clearance::parse_any(credential)?;
+        let secret = format!("{}\n{}", c.user_agent, c.cookie);
         // The front page shows whether the site takes it.
-        self.page("/", Some(credential))?;
+        self.page("/", Some(&secret))?;
         Ok(SignedIn {
             user: "Browser check passed".into(),
-            secret: credential.to_owned(),
+            secret,
         })
     }
 
@@ -608,6 +632,20 @@ mod tests {
         ] {
             assert!(source.album(id, None).is_err(), "{id}");
         }
+    }
+
+    #[test]
+    fn a_request_copied_as_curl_or_headers_gives_the_sign_in() {
+        let curl = "curl 'https://downloads.khinsider.com/' \\\n  -H 'accept: text/html' \\\n  -H 'cookie: a=1; cf_clearance=tok-en.1_2; b=2' \\\n  -H 'user-agent: Mozilla/5.0 (X11) Firefox/1' \\\n  --compressed";
+        let headers = "GET / HTTP/2\nCookie: cf_clearance=tok-en.1_2\nUser-Agent: Mozilla/5.0 (X11) Firefox/1\n";
+        for text in [curl, headers] {
+            let c = Clearance::parse_any(text).unwrap();
+            assert_eq!(c.cookie, "cf_clearance=tok-en.1_2", "{text}");
+            assert_eq!(c.user_agent, "Mozilla/5.0 (X11) Firefox/1", "{text}");
+        }
+        // No cookie in it: not taken for a sign-in.
+        assert!(Clearance::parse_any("curl 'x' -H 'user-agent: A'").is_err());
+        assert!(Clearance::parse_any("").is_err());
     }
 
     #[test]

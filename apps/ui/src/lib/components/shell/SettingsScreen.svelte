@@ -1177,7 +1177,7 @@
                     <button class="button" onclick={() => engine.setSource({ source: source.id, sign_in: '' })}>Forget it</button>
                   </div>
                 {:else}
-                  <p class="status">The site only lets browsers in. Open it in your browser, pass its check, then paste two lines here: the browser’s User-Agent (type <code>navigator.userAgent</code> in the developer console) and the value of its <code>cf_clearance</code> cookie. Only that site gets them, and they stop working when the site asks again.</p>
+                  <p class="status">The site only lets browsers in. Open it in your browser and pass its check. Then open the developer tools (F12) → Network, reload, right-click the first request → Copy → Copy as cURL, and paste it here. Motif keeps only the User-Agent and the <code>cf_clearance</code> cookie, sends them to that site alone, and they stop working when the site asks again. (A console command can't copy the cookie: browsers hide it from page scripts.)</p>
                   <form
                     class="actions token"
                     onsubmit={(e) => {
@@ -1186,7 +1186,7 @@
                       sourcePasswords[source.id] = '';
                     }}
                   >
-                    <textarea class="select" rows="2" autocomplete="off" spellcheck="false" placeholder={'User-Agent\ncf_clearance value'} aria-label="{source.name} browser check" bind:value={sourcePasswords[source.id]}></textarea>
+                    <textarea class="select" rows="3" autocomplete="off" spellcheck="false" placeholder="curl 'https://…' -H 'cookie: cf_clearance=…' -H 'user-agent: …'" aria-label="{source.name} browser check" bind:value={sourcePasswords[source.id]}></textarea>
                     <button class="button" disabled={!sourcePasswords[source.id]?.trim()}>Use it</button>
                   </form>
                 {/if}
