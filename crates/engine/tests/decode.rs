@@ -286,8 +286,11 @@ fn a_live_stream_decodes_without_seeking_and_says_its_title() {
     let title: decoder::Title = Default::default();
     let mut live = decoder::live(Cursor::new(bytes), title.clone(), Some(128)).unwrap();
     assert_eq!(live.title(), None);
-    *title.lock().unwrap() = Some("Artist - Song".into());
-    assert_eq!(live.title().as_deref(), Some("Artist - Song"));
+    *title.lock().unwrap() = Some(decoder::Live {
+        text: "Artist - Song".into(),
+        art: None,
+    });
+    assert_eq!(live.title().unwrap().text, "Artist - Song");
     let mut samples = Vec::new();
     while live.decode(&mut samples).unwrap() {}
     assert!(samples.len() > 40_000, "{} samples", samples.len());

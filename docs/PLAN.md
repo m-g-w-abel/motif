@@ -441,7 +441,17 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   - Stations come from radio-browser.info (mirrors de1, de2, fi1 in turn),
     most clicked first; HLS stations and ones it found down are left out;
     playing one asks `/json/url/<id>`, which counts the listen for it.
-    Station pictures are not shown yet.
+    The station's `favicon` is its art key (`Station.art`), shown until the
+    song has a cover, else a radio icon.
+  - What a station plays is looked up once per title change, on a thread, only
+    with Search online on (`Sources::set_online_search`): a MusicBrainz
+    recording search ("artist:A AND recording:B", shared pacing and cache),
+    the release's front cover if the Cover Art Archive has one (HEAD). The
+    order is a per-station flag learned from the first match: unknown, "A - B"
+    is tried, then "B - A" (two requests); learned, only that way (one). A
+    swapped match turns the title round for every client; no match leaves the
+    title as sent and the station's picture. Nothing runs while paused (the
+    title only changes as the decoder reads).
 
 ## UI rework decisions (2026-11-08)
 

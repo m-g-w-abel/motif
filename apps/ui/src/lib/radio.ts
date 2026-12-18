@@ -15,6 +15,7 @@ export function stationTrack(station: Station): TrackRef {
     artist: station.country || 'Internet radio',
     album: null,
     duration_ms: null,
+    ...(station.art ? { art: station.art } : {}),
   };
 }
 

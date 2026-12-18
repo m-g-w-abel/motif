@@ -20,6 +20,15 @@ fn path(at: &Where) -> String {
     format!("{STREAM}:{}:{}", at.source.as_str(), at.id.as_str())
 }
 
+/// A streamed song of one source, as [`Library::streamed_from`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub art: Option<String>,
+}
+
 /// Where the library song at `path` streams from, if it is a streamed one.
 fn at(path: &str) -> Option<Where> {
     let (source, id) = path.strip_prefix("stream:")?.split_once(':')?;
@@ -255,23 +264,28 @@ impl Library {
         retire(&self.db(), &self.shared)
     }
 
-    /// The streamed songs of `source` in the library, as (id, title, artist)
-    /// by title.
-    pub fn streamed_from(&self, source: &str) -> Result<Vec<(String, String, String)>> {
+    /// The streamed songs of `source` in the library, as (id, title, artist,
+    /// art key) by title.
+    pub fn streamed_from(&self, source: &str) -> Result<Vec<Listed>> {
         let conn = self.db();
         let prefix = format!("{STREAM}:{source}:");
         let mut rows = conn.prepare(
-            "SELECT path, coalesce(title, ''), coalesce(artist, '') FROM tracks
+            "SELECT path, coalesce(title, ''), coalesce(artist, ''), art FROM tracks
              WHERE device = ?1 AND substr(path, 1, ?2) = ?3 ORDER BY lower(title)",
         )?;
         let rows = rows.query_map(
             rusqlite::params![STREAM, prefix.len() as i64, prefix],
-            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         Ok(rows
             .filter_map(|r| r.ok())
-            .filter_map(|(path, title, artist)| {
-                Some((at(&path)?.id.as_str().to_owned(), title, artist))
+            .filter_map(|(path, title, artist, art)| {
+                Some(Listed {
+                    id: at(&path)?.id.as_str().to_owned(),
+                    title,
+                    artist,
+                    art,
+                })
             })
             .collect())
     }
@@ -449,16 +463,18 @@ mod tests {
             .unwrap();
         let listed = |e: &Engine| e.library.streamed_from("radio").unwrap();
         let expected = [
-            (
-                "s1".to_owned(),
-                "alpha radio".to_owned(),
-                "Stream Land".to_owned(),
-            ),
-            (
-                "s2".to_owned(),
-                "Zed FM".to_owned(),
-                "Stream Land".to_owned(),
-            ),
+            Listed {
+                id: "s1".into(),
+                title: "alpha radio".into(),
+                artist: "Stream Land".into(),
+                art: None,
+            },
+            Listed {
+                id: "s2".into(),
+                title: "Zed FM".into(),
+                artist: "Stream Land".into(),
+                art: None,
+            },
         ];
         // By name, and no other source's songs.
         assert_eq!(listed(&a), expected);

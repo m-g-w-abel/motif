@@ -4,14 +4,15 @@
 //! plays, which the engine shows as the song's title.
 
 use std::{
+    collections::HashMap,
     io::{self, Read},
-    sync::mpsc,
+    sync::{Arc, Mutex, OnceLock, Weak, mpsc},
     time::Duration,
 };
 
 use engine::{
     Opened,
-    audio::decoder::{self, Title},
+    audio::decoder::{self, Live, Title},
 };
 use protocol::{SourceKind, Station};
 use serde::Deserialize;
@@ -31,7 +32,46 @@ const LIMIT: usize = 50;
 /// How often a dropped stream is joined again before it ends.
 const REJOINS: u32 = 3;
 
-pub struct Radio;
+/// Names what a station says it plays, off the decoding thread: `None` where
+/// it has nothing to add.
+type Resolve = Arc<dyn Fn(&str) -> Option<Live> + Send + Sync>;
+
+#[derive(Default)]
+pub struct Radio {
+    host: OnceLock<Weak<crate::Host>>,
+    /// Stations found to send "Title - Artist" (true) or "Artist - Title",
+    /// by station id: learned from the first title MusicBrainz matches.
+    orders: Arc<Mutex<HashMap<String, bool>>>,
+}
+
+impl Radio {
+    /// Looks up what station `id` plays: its title the right way round, and
+    /// the cover of the song, where MusicBrainz knows it and search online is on.
+    fn resolver(&self, id: &str) -> Resolve {
+        let (host, orders, id) = (self.host.clone(), self.orders.clone(), id.to_owned());
+        let host = host.get().cloned();
+        Arc::new(move |heard| {
+            let sources = crate::Sources(host.as_ref()?.upgrade()?);
+            let on = || sources.online_search();
+            let (first, second) = heard.split_once(" - ")?;
+            let (first, second) = (first.trim(), second.trim());
+            if first.is_empty() || second.is_empty() || !on() {
+                return None;
+            }
+            let known = orders.lock().ok()?.get(&id).copied();
+            let found = sources.recording_of(first, second, known, &on)?;
+            orders.lock().ok()?.insert(id.clone(), found.swapped);
+            let text = match found.swapped {
+                true => format!("{second} - {first}"),
+                false => heard.to_owned(),
+            };
+            Some(Live {
+                text,
+                art: found.art,
+            })
+        })
+    }
+}
 
 impl Source for Radio {
     fn id(&self) -> &'static str {
@@ -51,15 +91,20 @@ impl Source for Radio {
         SourceKind::OtherWeb
     }
 
+    fn attach(&self, host: &crate::Sources) {
+        let _ = self.host.set(Arc::downgrade(&host.0));
+    }
+
     fn open(&self, id: &str, _: Option<&str>) -> io::Result<Opened> {
         let json = api(&format!("/json/url/{}", encode(id))).map_err(io::Error::other)?;
         let url = parse_click(&json).map_err(io::Error::other)?;
         let title = Title::default();
-        let first = join(&url, &title)?;
+        let resolve = self.resolver(id);
+        let first = join(&url, &title, &resolve)?;
         let kbps = first.kbps;
         let again = {
             let (url, title) = (url.clone(), title.clone());
-            move || join(&url, &title)
+            move || join(&url, &title, &resolve)
         };
         let stream = Rejoining::new(first, again, Duration::from_secs(2));
         let decoder = decoder::live(stream, title, kbps).map_err(io::Error::other)?;
@@ -122,6 +167,8 @@ struct Listed {
     #[serde(default)]
     bitrate: u32,
     #[serde(default)]
+    favicon: String,
+    #[serde(default)]
     hls: u8,
     #[serde(default = "ok")]
     lastcheckok: u8,
@@ -145,6 +192,8 @@ pub fn parse_stations(json: &[u8]) -> Result<Vec<Station>, String> {
             tags: s.tags,
             codec: s.codec,
             kbps: s.bitrate,
+            // The picture's URL, until the host makes it an art key.
+            art: Some(s.favicon).filter(|u| u.starts_with("http")),
         })
         .collect())
 }
@@ -190,7 +239,7 @@ struct Joined {
 }
 
 /// Joins the stream at `url` asking for its metadata; what it says goes to `title`.
-fn join(url: &str, title: &Title) -> io::Result<Joined> {
+fn join(url: &str, title: &Title, resolve: &Resolve) -> io::Result<Joined> {
     let response = stream_client()?
         .get(url)
         .header("Icy-MetaData", "1")
@@ -213,7 +262,12 @@ fn join(url: &str, title: &Title) -> io::Result<Joined> {
         .unwrap_or(0);
     let kbps = head("icy-br").and_then(|v| v.split(',').next()?.trim().parse().ok());
     Ok(Joined {
-        body: Box::new(Icy::new(Pumped::new(response), every, title.clone())),
+        body: Box::new(Icy::new(
+            Pumped::new(response),
+            every,
+            title.clone(),
+            Some(resolve.clone()),
+        )),
         kbps,
     })
 }
@@ -318,16 +372,52 @@ struct Icy<R> {
     every: usize,
     left: usize,
     title: Title,
+    /// The last title heard: a station may say it again with each block.
+    heard: Option<String>,
+    resolve: Option<Resolve>,
 }
 
 impl<R: Read> Icy<R> {
-    fn new(inner: R, every: usize, title: Title) -> Self {
+    fn new(inner: R, every: usize, title: Title, resolve: Option<Resolve>) -> Self {
         Self {
             inner,
             every,
             left: every,
             title,
+            heard: None,
+            resolve,
         }
+    }
+
+    /// A new title: shown as it was heard, then as `resolve` names it (on a
+    /// thread: it asks the network, once for each title).
+    fn heard(&mut self, text: String) {
+        if self.heard.as_ref() == Some(&text) {
+            return;
+        }
+        self.heard = Some(text.clone());
+        let live = Some(Live {
+            text: text.clone(),
+            art: None,
+        })
+        .filter(|l| !l.text.is_empty());
+        match self.title.lock() {
+            Ok(mut title) => *title = live,
+            Err(_) => return,
+        }
+        let Some(resolve) = self.resolve.clone().filter(|_| !text.is_empty()) else {
+            return;
+        };
+        let title = self.title.clone();
+        std::thread::spawn(move || {
+            let Some(found) = resolve(&text) else { return };
+            // Unless another title has come meanwhile.
+            if let Ok(mut now) = title.lock()
+                && now.as_ref().is_some_and(|n| n.text == text)
+            {
+                *now = Some(found);
+            }
+        });
     }
 }
 
@@ -345,10 +435,8 @@ impl<R: Read> Read for Icy<R> {
             }
             let mut block = vec![0; len[0] as usize * 16];
             self.inner.read_exact(&mut block)?;
-            if let Some(text) = parse_icy(&block)
-                && let Ok(mut title) = self.title.lock()
-            {
-                *title = Some(text).filter(|t| !t.is_empty());
+            if let Some(text) = parse_icy(&block) {
+                self.heard(text);
             }
             self.left = self.every;
         }
@@ -423,6 +511,7 @@ mod tests {
                 tags: "community radio,dj sets,eclectic,freeform".into(),
                 codec: "MP3".into(),
                 kbps: 256,
+                art: Some("https://www.nts.live/favicon.png".into()),
             }
         );
         assert!(parse_stations(b"<html>").is_err());
@@ -483,7 +572,7 @@ mod tests {
             ],
         );
         let title = Title::default();
-        let mut icy = Icy::new(Cursor::new(wire), 400, title.clone());
+        let mut icy = Icy::new(Cursor::new(wire), 400, title.clone(), None);
         let mut heard = Vec::new();
         let mut buf = [0; 150];
         let mut titles = Vec::new();
@@ -500,14 +589,146 @@ mod tests {
         }
         assert_eq!(heard, audio);
         // An empty block leaves the title be; one with an empty title clears it.
-        assert_eq!(titles, [None, Some("One".into()), None]);
+        let said = |t: &str| {
+            Some(Live {
+                text: t.into(),
+                art: None,
+            })
+        };
+        assert_eq!(titles, [None, said("One"), None]);
         // The last block comes with no audio after it.
-        assert_eq!(title.lock().unwrap().as_deref(), Some("Two"));
+        assert_eq!(*title.lock().unwrap(), said("Two"));
+    }
+
+    fn said(text: &str) -> Option<Live> {
+        Some(Live {
+            text: text.into(),
+            art: None,
+        })
+    }
+
+    /// Waits for what a title thread does.
+    fn settled(title: &Title, want: Option<Live>) {
+        for _ in 0..200 {
+            if *title.lock().unwrap() == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*title.lock().unwrap(), want);
+    }
+
+    #[test]
+    fn a_title_is_shown_as_heard_then_as_named_and_looked_up_once() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let resolve: Resolve = {
+            let asked = asked.clone();
+            Arc::new(move |heard| {
+                asked.lock().unwrap().push(heard.to_owned());
+                (heard != "Jingle").then(|| Live {
+                    text: format!("named {heard}"),
+                    art: Some("cover".into()),
+                })
+            })
+        };
+        let wire = muxed(
+            &[0; 1600],
+            400,
+            &[
+                "StreamTitle='One';",
+                "StreamTitle='One';",
+                "StreamTitle='Jingle';",
+                "StreamTitle='';",
+            ],
+        );
+        let title = Title::default();
+        let mut icy = Icy::new(Cursor::new(wire), 400, title.clone(), Some(resolve));
+        let mut buf = [0; 400];
+        let _ = icy.read_exact(&mut buf);
+        let _ = icy.read_exact(&mut buf);
+        settled(
+            &title,
+            Some(Live {
+                text: "named One".into(),
+                art: Some("cover".into()),
+            }),
+        );
+        // Said again: not asked again, nor shown again as heard.
+        let _ = icy.read_exact(&mut buf);
+        settled(
+            &title,
+            Some(Live {
+                text: "named One".into(),
+                art: Some("cover".into()),
+            }),
+        );
+        let _ = icy.read_exact(&mut buf);
+        settled(&title, said("Jingle"));
+        let _ = icy.read_exact(&mut buf);
+        settled(&title, None);
+        // The thread for "Jingle" may still be asking.
+        while asked.lock().unwrap().len() < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*asked.lock().unwrap(), ["One", "Jingle"]);
+    }
+
+    /// MusicBrainz knowing "Bad Apple!!" by "Team Shanghai Alice" only.
+    fn known(asked: Arc<Mutex<Vec<String>>>) -> crate::online::MusicBrainz {
+        let fetch = move |url: &str| {
+            asked.lock().unwrap().push(url.to_owned());
+            let hit = url.contains("artist%3A%22Team");
+            Ok(match hit {
+                true => r#"{"recordings":[{"id":"r","title":"Bad Apple!!",
+                    "artist-credit":[{"name":"Team Shanghai Alice","artist":{"id":"a","name":"Team Shanghai Alice"}}],
+                    "releases":[{"id":"rel","title":"x"}]}]}"#
+                    .to_owned(),
+                false => "{}".to_owned(),
+            })
+        };
+        let mut mb = crate::online::MusicBrainz::new(Box::new(fetch), Duration::ZERO);
+        mb.covers = Box::new(|_| true);
+        mb
+    }
+
+    #[test]
+    fn a_station_sending_title_first_is_found_so_and_asked_the_same_way_after() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let radio = Arc::new(Radio::default());
+        let sources = crate::Sources::build(None, vec![radio.clone()], known(asked.clone()));
+        let (a, b) = (radio.resolver("a"), radio.resolver("b"));
+        // Off in Settings: nothing is asked.
+        assert_eq!(a("Bad Apple!! - Team Shanghai Alice"), None);
+        assert!(asked.lock().unwrap().is_empty());
+        sources.set_online_search(true);
+        let named = a("Bad Apple!! - Team Shanghai Alice").unwrap();
+        // Turned round, and with its release's cover.
+        assert_eq!(named.text, "Team Shanghai Alice - Bad Apple!!");
+        let key = named.art.unwrap();
+        assert_eq!(
+            sources.online_art(&key).as_deref(),
+            Some("https://coverartarchive.org/release/rel/front-1200")
+        );
+        let before = asked.lock().unwrap().len();
+        assert_eq!(before, 2, "each way round once");
+        // Learned for the station: one request, the swapped way, for any song.
+        a("Bad Apple!! - Team Shanghai Alice").unwrap();
+        a("Nothing - Nobody");
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            before + 1,
+            "the cached one, and one new"
+        );
+        // Another station isn't taken to send it that way.
+        let normal = b("Team Shanghai Alice - Bad Apple!!").unwrap();
+        assert_eq!(normal.text, "Team Shanghai Alice - Bad Apple!!");
+        // Not "Artist - Title" at all: nothing to look up.
+        assert_eq!(b("Morning news"), None);
     }
 
     #[test]
     fn a_station_without_metadata_is_read_as_it_is() {
-        let mut icy = Icy::new(Cursor::new(b"audio".to_vec()), 0, Title::default());
+        let mut icy = Icy::new(Cursor::new(b"audio".to_vec()), 0, Title::default(), None);
         let mut out = String::new();
         icy.read_to_string(&mut out).unwrap();
         assert_eq!(out, "audio");

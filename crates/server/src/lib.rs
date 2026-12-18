@@ -169,6 +169,9 @@ fn app(live: live::Live, config: Config) -> Router {
         Some(_) => page(post(join_jam)),
         None => post(join_jam).get(|| async { JAM_LINK_TEXT }),
     };
+    config
+        .sources
+        .set_online_search(config.integrations.borrow().online_search);
     let gate = axum::middleware::from_fn_with_state(config.pairing.clone(), lan_gate);
     let router = Router::new()
         .route("/ws", get(upgrade))
@@ -530,14 +533,15 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
             .and_then(|l| l.streamed_from("radio").ok())
             .unwrap_or_default()
             .into_iter()
-            .filter(|(_, name, _)| name.to_lowercase().contains(&needle))
-            .map(|(id, name, country)| protocol::Station {
-                id,
-                name,
-                country,
+            .filter(|s| s.title.to_lowercase().contains(&needle))
+            .map(|s| protocol::Station {
+                id: s.id,
+                name: s.title,
+                country: s.artist,
                 tags: String::new(),
                 codec: String::new(),
                 kbps: 0,
+                art: s.art,
             })
             .collect();
         let sources = state.sources.clone();
@@ -1033,6 +1037,7 @@ async fn session(
                     }
                     if let Some(on) = changes.online_search {
                         settings.online_search = on;
+                        state.sources.set_online_search(on);
                     }
                     for (new, old) in [
                         (changes.listenbrainz, &mut settings.listenbrainz),

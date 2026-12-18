@@ -12,4 +12,8 @@ tags: string,
 /**
  * "MP3", "AAC"; empty for a favourite.
  */
-codec: string, kbps: number, };
+codec: string, kbps: number, 
+/**
+ * The station's own picture, an art key (for `/art/<key>`).
+ */
+art: string | null, };

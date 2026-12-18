@@ -56,7 +56,7 @@ pub trait Decoder: Send {
         &[]
     }
     /// What a live stream says it is playing now (radio's "artist - title").
-    fn title(&self) -> Option<String> {
+    fn title(&self) -> Option<Live> {
         None
     }
 }
@@ -141,8 +141,17 @@ pub struct Symphonia {
     live: Option<Title>,
 }
 
+/// What a live stream says it is playing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Live {
+    /// Radio's "artist - title".
+    pub text: String,
+    /// Its picture's art key, once one is found.
+    pub art: Option<String>,
+}
+
 /// What a live stream's reader last heard it was playing.
-pub type Title = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+pub type Title = std::sync::Arc<std::sync::Mutex<Option<Live>>>;
 
 /// Opens `source` with Symphonia's container readers and returns the reader,
 /// its default audio track, that track's parameters and what a stream said.
@@ -346,7 +355,7 @@ impl Decoder for Symphonia {
         Ok(reached)
     }
 
-    fn title(&self) -> Option<String> {
+    fn title(&self) -> Option<Live> {
         self.live.as_ref()?.lock().ok()?.clone()
     }
 }

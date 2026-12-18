@@ -45,6 +45,8 @@ pub struct MusicBrainz {
     spacing: Duration,
     slot: Mutex<Slot>,
     cache: Mutex<HashMap<String, Value>>,
+    /// Whether a cover exists at a URL (asked before showing one).
+    pub(crate) covers: Box<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -83,6 +85,9 @@ impl MusicBrainz {
             spacing,
             slot: Mutex::default(),
             cache: Mutex::default(),
+            covers: Box::new(|url| {
+                client().is_ok_and(|c| c.head(url).send().is_ok_and(|r| r.status().is_success()))
+            }),
         }
     }
 
@@ -221,7 +226,70 @@ pub(crate) fn client() -> Result<&'static reqwest::blocking::Client, String> {
         .map_err(Clone::clone)
 }
 
+/// What MusicBrainz knows a radio's "first - second" to be.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recording {
+    /// The station sends "Title - Artist": `first` was the title.
+    pub swapped: bool,
+    pub artist: String,
+    pub title: String,
+    /// The release's front cover (an art key), if it has one.
+    pub art: Option<String>,
+}
+
 impl Sources {
+    /// The recording a radio's "`first` - `second`" is, in the order the
+    /// station sends it (`known`, learned from an earlier match) or, not yet
+    /// known, either way round. At most one MusicBrainz request an order;
+    /// `None` if it knows neither, is busy, or `wanted` turns false.
+    pub fn recording_of(
+        &self,
+        first: &str,
+        second: &str,
+        known: Option<bool>,
+        wanted: &dyn Fn() -> bool,
+    ) -> Option<Recording> {
+        let orders: &[bool] = match known {
+            Some(true) => &[true],
+            Some(false) => &[false],
+            None => &[false, true],
+        };
+        let quoted = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        for &swapped in orders {
+            let (artist, title) = if swapped {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            let query = format!(
+                "recording:\"{}\" AND artist:\"{}\"",
+                quoted(title),
+                quoted(artist)
+            );
+            let found = (self.0.musicbrainz)
+                .get("recording", &[("query", &query), ("limit", "10")], wanted)
+                .ok()?;
+            for found in list(&found, "recordings") {
+                let credit = credit(found);
+                if !overlaps(&credit.names, artist) || !title_ok(title, &text(found, "title")) {
+                    continue;
+                }
+                let art = credit.release_id.and_then(|id| {
+                    let cover = format!("{COVER_ART}release/{id}/front-1200");
+                    let probe = format!("{COVER_ART}release/{id}/front-500");
+                    (self.0.musicbrainz.covers)(&probe).then(|| self.art_key(cover))
+                });
+                return Some(Recording {
+                    swapped,
+                    artist: credit.shown,
+                    title: text(found, "title"),
+                    art,
+                });
+            }
+        }
+        None
+    }
+
     /// Searches online for `search`, calling `publish` with everything found
     /// so far whenever it finds more, until done or no longer `wanted`
     /// (checked before every request). Blocks on the network.
@@ -333,7 +401,7 @@ impl Sources {
     }
 
     /// The art key picture `url` is served by.
-    fn art_key(&self, url: String) -> String {
+    pub(crate) fn art_key(&self, url: String) -> String {
         let key = blake3::hash(url.as_bytes()).to_hex()[..32].to_owned();
         let mut known = self.0.online_art.lock().unwrap();
         // shortcut: forgets all at once when full; an LRU if long sessions need it.
@@ -1628,6 +1696,95 @@ mod tests {
             ],
             "MusicBrainz names the source's album in place; new ones go below"
         );
+    }
+
+    /// Bad Apple!! by Team Shanghai Alice, on 東方幻想郷: answered only when
+    /// the search names that artist.
+    fn apple() -> (&'static str, Value) {
+        ("artist%3A%22Team", recordings().1)
+    }
+
+    fn radio(first: &str, second: &str, known: Option<bool>) -> (Option<Recording>, usize) {
+        let (mb, log) = musicbrainz(&[apple()], 0, 0);
+        let host = host(
+            &[],
+            MusicBrainz {
+                covers: Box::new(|_| true),
+                ..mb
+            },
+        );
+        let found = host.recording_of(first, second, known, &|| true);
+        let asked = log.lock().unwrap().len();
+        (found, asked)
+    }
+
+    #[test]
+    fn a_radio_title_is_matched_the_way_round_it_fits_and_asked_once_that_is_known() {
+        let ok = |r: &Option<Recording>| {
+            r.as_ref()
+                .map(|r| (r.swapped, r.artist.clone(), r.title.clone()))
+        };
+        let said = (
+            false,
+            "Team Shanghai Alice".to_owned(),
+            "Bad Apple!!".to_owned(),
+        );
+        // "Artist - Title": the first try fits.
+        let (found, asked) = radio("Team Shanghai Alice", "Bad Apple!!", None);
+        assert_eq!((ok(&found), asked), (Some(said.clone()), 1));
+        // "Title - Artist": only the swapped try fits; named the right way round.
+        let (found, asked) = radio("Bad Apple!!", "Team Shanghai Alice", None);
+        assert_eq!(
+            (ok(&found), asked),
+            (Some((true, said.1.clone(), said.2.clone())), 2)
+        );
+        // Once learned, one request, in that order only.
+        let (found, asked) = radio("Bad Apple!!", "Team Shanghai Alice", Some(true));
+        assert_eq!((ok(&found).map(|f| f.0), asked), (Some(true), 1));
+        let (found, asked) = radio("Bad Apple!!", "Team Shanghai Alice", Some(false));
+        assert_eq!((found, asked), (None, 1), "not tried the other way round");
+        // Nothing known: neither order fits.
+        let (found, asked) = radio("Some", "Jingle", None);
+        assert_eq!((found, asked), (None, 2));
+        // The artist alone isn't a match: the title must fit too.
+        let (found, _) = radio("Team Shanghai Alice", "Another Song", None);
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn a_radio_title_shows_its_releases_cover_only_where_it_has_one() {
+        let art = |cover: bool| {
+            let (mb, _) = musicbrainz(&[apple()], 0, 0);
+            let mb = MusicBrainz {
+                covers: Box::new(move |_| cover),
+                ..mb
+            };
+            let host = host(&[], mb);
+            let found = host.recording_of("Team Shanghai Alice", "Bad Apple!!", None, &|| true);
+            found.unwrap().art.and_then(|key| host.online_art(&key))
+        };
+        assert_eq!(
+            art(true).as_deref(),
+            Some("https://coverartarchive.org/release/rel-1/front-1200")
+        );
+        assert_eq!(art(false), None);
+    }
+
+    #[test]
+    fn a_radio_title_isnt_looked_up_once_unwanted() {
+        let (mb, log) = musicbrainz(&[apple()], 0, 0);
+        let host = host(
+            &[],
+            MusicBrainz {
+                covers: Box::new(|_| true),
+                ..mb
+            },
+        );
+        assert_eq!(
+            host.recording_of("Team Shanghai Alice", "Bad Apple!!", None, &|| false),
+            None
+        );
+        assert!(log.lock().unwrap().is_empty());
     }
 
     #[test]

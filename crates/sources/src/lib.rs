@@ -45,7 +45,7 @@ pub fn built_in(dir: &Path) -> Vec<Arc<dyn Source>> {
     let mut sources: Vec<Arc<dyn Source>> = vec![
         Arc::new(YouTube::new(dir.join("youtube"))),
         Arc::new(Links::new(dir.join("links"))),
-        Arc::new(radio::Radio),
+        Arc::new(radio::Radio::default()),
     ];
     if cfg!(debug_assertions) {
         sources.push(Arc::new(Tone::new("tone", true)));
@@ -188,6 +188,8 @@ pub trait Source: Send + Sync + 'static {
     /// Opens song `id` at its beginning. Called on the decode thread, so
     /// stream URLs are found here, not when the song is queued.
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened>;
+    /// The host this source is one of, told once it exists.
+    fn attach(&self, _host: &Sources) {}
 
     /// Saves song `id` as a file at `to`, where the site allows it.
     fn save(&self, _id: &str, _to: &Path, _secret: Option<&str>) -> io::Result<()> {
@@ -222,6 +224,9 @@ struct Host {
     musicbrainz: MusicBrainz,
     /// The pictures search online has shown, by art key: their URLs.
     online_art: Mutex<std::collections::HashMap<String, String>>,
+    /// Whether Search online is on in Settings: nothing is asked of the
+    /// network on a song's account (radio's covers) while it is off.
+    online: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Sources {
@@ -271,6 +276,7 @@ impl Sources {
             store,
             saved: Mutex::new(saved),
             online_art: Mutex::default(),
+            online: Default::default(),
             state: watch::Sender::new(SourcesState {
                 sources: Vec::new(),
                 ranking: Ranking::default(),
@@ -280,6 +286,9 @@ impl Sources {
             musicbrainz,
         };
         let sources = Self(Arc::new(host));
+        for source in &sources.0.sources {
+            source.attach(&sources);
+        }
         if let Some(add_on) = addon::add_on() {
             let host = Arc::downgrade(&sources.0);
             add_on.listen(move || {
@@ -290,6 +299,17 @@ impl Sources {
         }
         sources.publish();
         sources
+    }
+
+    /// Search online was turned on or off in Settings.
+    pub fn set_online_search(&self, on: bool) {
+        self.0
+            .online
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn online_search(&self) -> bool {
+        self.0.online.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The sources as Settings shows them, now and whenever they change.
@@ -441,7 +461,11 @@ impl Sources {
     pub fn stations(&self, search: &str) -> Result<Vec<protocol::Station>, String> {
         let source = self.find("radio").ok_or("no radio source here")?;
         self.usable(source.as_ref())?;
-        radio::search(search)
+        let mut stations = radio::search(search)?;
+        for station in &mut stations {
+            station.art = station.art.take().map(|url| self.art_key(url));
+        }
+        Ok(stations)
     }
 
     /// Runs `call` on source `id` with its sign-in, if it is on and signed

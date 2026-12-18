@@ -47,6 +47,7 @@ use tokio::sync::watch;
 
 pub use lyrics::{LRCLIB, tls_roots};
 pub use matches::{Match, Named, Where};
+pub use streamed::Listed;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -1531,6 +1531,8 @@ pub struct Station {
     /// "MP3", "AAC"; empty for a favourite.
     pub codec: String,
     pub kbps: u32,
+    /// The station's own picture, an art key (for `/art/<key>`).
+    pub art: Option<String>,
 }
 
 /// What the listener hears: `position_us` into `track` at `wall_us` (the

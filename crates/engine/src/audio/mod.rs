@@ -49,7 +49,7 @@ pub enum AudioEvent {
         skipped: Vec<std::ops::Range<Duration>>,
     },
     /// Live stream `item` says it now plays `title`.
-    Title { item: u64, title: String },
+    Title { item: u64, title: decoder::Live },
 }
 
 /// State shared with the device callback. Atomics only: the callback must
@@ -693,7 +693,7 @@ struct Loaded {
     /// Its source's observer, for a decode from the start not yet seeked.
     watch: Option<Watching>,
     /// The last title of a live stream sent on.
-    title: Option<String>,
+    title: Option<decoder::Live>,
 }
 
 /// A [`Watch`] on one decode; dropped before the end (skipped, stopped,

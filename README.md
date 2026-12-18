@@ -185,7 +185,10 @@ control isn't an add-on: it's the normal code path.
   times out and is joined again instead of stalling playback. The stream's
   own metadata (ICY) is taken out of the audio and names the playing song
   ("Artist - Song" on the station's album) wherever the song shows: the
-  player, media controls, remote clients. A favourite station is a streamed
+  player, media controls, remote clients. With Search online on, a song's
+  recording is looked up once per title change (MusicBrainz, the same shared,
+  paced client search uses): its release's cover shows, and a station found
+  to send "Title - Artist" is remembered and turned round. A favourite station is a streamed
   library song, so it syncs to linked engines like any other.
 - Streamed songs join the library: a song added from search online is a
   library song without a file, marked with its source, and an ordinary
