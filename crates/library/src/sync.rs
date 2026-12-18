@@ -133,6 +133,10 @@ pub enum Op {
         at: crate::Where,
         track: Option<Box<crate::catalog::CatalogTrack>>,
     },
+    /// An op of a type a newer engine made, kept as sent so it is still
+    /// forwarded and versions stay gapless (#418); never applied here.
+    #[serde(untagged)]
+    Unknown(serde_json::Map<String, serde_json::Value>),
 }
 
 /// A play a service may still lack ([`Library::unscrobbled`]).
@@ -316,7 +320,7 @@ impl Library {
                         }
                         Op::Streamed { .. } => tracks = true,
                         // Nothing a client shows.
-                        Op::Scrobbled { .. } => {}
+                        Op::Scrobbled { .. } | Op::Unknown(_) => {}
                         _ => playlists = true,
                     }
                 }
@@ -565,6 +569,13 @@ fn apply(conn: &Connection, op: &Op, stamp: &Stamp, here: Option<&str>) -> Resul
         }
     };
     Ok(match op {
+        Op::Unknown(op) => {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(
+                || tracing::warn!(kind = ?op.get("type"), "skipping ops from a newer engine"),
+            );
+            false
+        }
         Op::Matched { .. } | Op::WrongMatch { .. } | Op::Pin { .. } => {
             crate::matches::apply(conn, op, stamp)?
         }
@@ -1111,6 +1122,31 @@ pub(crate) mod tests {
         meet(&phone, &desktop);
         assert_eq!(desktop.seen(), phone.seen());
         assert_eq!(desktop.seen().plays.len(), 4);
+    }
+
+    #[test]
+    fn ops_from_a_newer_engine_pass_through_an_older_one() {
+        // A page as a newer engine sends it (server/src/sync.rs reads it so),
+        // with an op type this build doesn't know between two it does.
+        let page: Vec<Logged> = serde_json::from_str(
+            r#"[{"device":"new","seq":1,"at":1,"op":{"type":"name","playlist":"p","name":"P"}},
+                {"device":"new","seq":2,"at":2,"op":{"type":"from_the_future","artist":"x"}},
+                {"device":"new","seq":3,"at":3,"op":{"type":"name","playlist":"q","name":"Q"}}]"#,
+        )
+        .unwrap();
+        let (old, next) = (engine("old"), engine("next"));
+        old.library.merge(page.clone()).unwrap();
+        assert_eq!(old.playlists(), ["p", "q"]);
+        assert_eq!(old.library.versions().unwrap()["new"], 3);
+        // The engine after it gets the op it couldn't read, as it was sent.
+        meet(&old, &next);
+        let theirs = Versions::from([(old.library.device(), u64::MAX)]);
+        let relayed = next.library.ops_since(&theirs, 10).unwrap();
+        assert_eq!(
+            serde_json::to_value(&relayed).unwrap(),
+            serde_json::to_value(&page).unwrap()
+        );
+        assert_eq!(next.playlists(), ["p", "q"]);
     }
 
     #[test]
