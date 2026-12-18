@@ -9,6 +9,7 @@
 
 #[macro_use]
 mod ratings;
+mod artists;
 pub mod catalog;
 mod db;
 pub mod downloads;
@@ -495,8 +496,15 @@ impl Library {
                 self.remove_streamed(&paths)?;
                 QueryResult::Done
             }
-            LibraryQuery::AlbumOnline { .. } => {
-                return Err(Error::Other("the sources look albums up".into()));
+            LibraryQuery::AlbumOnline { .. } | LibraryQuery::ArtistOnline { .. } => {
+                return Err(Error::Other(
+                    "the sources look albums and artists up".into(),
+                ));
+            }
+            LibraryQuery::SetArtistId { name, musicbrainz } => {
+                drop(conn);
+                self.set_artist_id(&name, musicbrainz.as_deref())?;
+                QueryResult::Done
             }
             LibraryQuery::Waveform { .. }
             | LibraryQuery::RecentlyPlayed { .. }

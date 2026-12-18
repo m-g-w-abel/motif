@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openArtist } from '../../views.svelte';
   import type { Snippet } from 'svelte';
   import { tick, untrack } from 'svelte';
   import { groupConsecutive } from '../../albums';
@@ -70,6 +71,8 @@
   const kind = $derived(items === 'playlists' ? 'playlist' : 'album');
 
   const { engine, library, settings, playlists, views, downloads } = getApp();
+  const app = getApp();
+  const goToArtist = (name: string) => openArtist(app, name);
   const view = getViewState();
   const memoryKey = $derived(at === undefined ? undefined : `${view.source}/${view.layoutId}/${at}`);
 
@@ -274,7 +277,7 @@
     const keys = keysFor(album);
     const download = downloads.items(keys.map(memberOf));
     if (items !== 'playlists') {
-      const menu = albumMenu(engine, album, () => playAll(album), () => albumTracks(keys), keys.length);
+      const menu = albumMenu(engine, album, () => playAll(album), () => albumTracks(keys), keys.length, goToArtist);
       const at = menu.findIndex((item) => item.label.startsWith('Copy'));
       menu.splice(at < 0 ? menu.length : at, 0, ...download);
       return menu;

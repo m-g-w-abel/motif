@@ -133,6 +133,12 @@ pub enum Op {
         at: crate::Where,
         track: Option<Box<crate::catalog::CatalogTrack>>,
     },
+    /// The MusicBrainz artist a name was picked as (artists.rs), or
+    /// forgotten with `None`. Last writer wins.
+    ArtistId {
+        name: String,
+        musicbrainz: Option<String>,
+    },
 }
 
 /// A play a service may still lack ([`Library::unscrobbled`]).
@@ -315,8 +321,8 @@ impl Library {
                             sources = true
                         }
                         Op::Streamed { .. } => tracks = true,
-                        // Nothing a client shows.
-                        Op::Scrobbled { .. } => {}
+                        // Nothing a client shows: the artist page asks again as it opens.
+                        Op::Scrobbled { .. } | Op::ArtistId { .. } => {}
                         _ => playlists = true,
                     }
                 }
@@ -569,6 +575,9 @@ fn apply(conn: &Connection, op: &Op, stamp: &Stamp, here: Option<&str>) -> Resul
             crate::matches::apply(conn, op, stamp)?
         }
         Op::Streamed { at, track } => crate::streamed::apply(conn, at, track.as_deref(), stamp)?,
+        Op::ArtistId { name, musicbrainz } => {
+            crate::artists::apply(conn, name, musicbrainz.as_deref(), stamp)?
+        }
         Op::Play { track, started } => {
             let (hash, path) = file(track)?;
             // A track not here is found by its audio once it is (db::resolve).

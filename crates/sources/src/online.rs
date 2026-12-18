@@ -23,7 +23,7 @@ use crate::{Item, Sources, Track};
 
 const API: &str = "https://musicbrainz.org/ws/2/";
 /// Covers of MusicBrainz releases; not MusicBrainz's host, so not paced.
-const COVER_ART: &str = "https://coverartarchive.org/";
+pub(crate) const COVER_ART: &str = "https://coverartarchive.org/";
 /// MusicBrainz asks for one request a second; a little more keeps clear of it.
 const SPACING: Duration = Duration::from_millis(1100);
 /// How many recordings are looked for on the sources.
@@ -57,7 +57,7 @@ struct Slot {
 }
 
 /// What [`MusicBrainz::get`] got instead of an answer.
-enum Missed {
+pub(crate) enum Missed {
     Unwanted,
     Busy(Duration),
     Failed(String),
@@ -88,7 +88,7 @@ impl MusicBrainz {
 
     /// `path` (after `ws/2/`) with `params`, as JSON: from the cache, else
     /// once its turn comes, while `wanted`.
-    fn get(
+    pub(crate) fn get(
         &self,
         path: &str,
         params: &[(&str, &str)],
@@ -155,6 +155,29 @@ impl MusicBrainz {
             }
             Err(Refused::Failed(why)) => Err(Missed::Failed(why)),
         }
+    }
+
+    /// A JSON answer from MusicBrainz, waiting out its 503s for up to half
+    /// a minute.
+    pub(crate) fn ask(&self, path: &str, params: &[(&str, &str)]) -> Result<Value, String> {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            match self.get(path, params, &|| Instant::now() < until) {
+                Ok(found) => return Ok(found),
+                Err(Missed::Busy(_)) => {}
+                Err(Missed::Unwanted) => return Err("MusicBrainz is busy".into()),
+                Err(Missed::Failed(why)) => return Err(why),
+            }
+        }
+    }
+
+    /// A JSON answer from another site (Wikidata): not paced, not cached.
+    pub(crate) fn other(&self, url: &str) -> Result<Value, String> {
+        let body = (self.fetch)(url).map_err(|refused| match refused {
+            Refused::Busy(_) => "busy".to_owned(),
+            Refused::Failed(why) => why,
+        })?;
+        serde_json::from_str(&body).map_err(|e| e.to_string())
     }
 }
 
@@ -333,7 +356,7 @@ impl Sources {
     }
 
     /// The art key picture `url` is served by.
-    fn art_key(&self, url: String) -> String {
+    pub(crate) fn art_key(&self, url: String) -> String {
         let key = blake3::hash(url.as_bytes()).to_hex()[..32].to_owned();
         let mut known = self.0.online_art.lock().unwrap();
         // shortcut: forgets all at once when full; an LRU if long sessions need it.
@@ -817,15 +840,15 @@ fn song(track: &Track, plays: Vec<OnlineAt>) -> OnlineSong {
     }
 }
 
-fn list<'v>(found: &'v Value, key: &str) -> impl Iterator<Item = &'v Value> {
+pub(crate) fn list<'v>(found: &'v Value, key: &str) -> impl Iterator<Item = &'v Value> {
     found[key].as_array().into_iter().flatten()
 }
 
-fn text(found: &Value, key: &str) -> String {
+pub(crate) fn text(found: &Value, key: &str) -> String {
     found[key].as_str().unwrap_or_default().to_owned()
 }
 
-fn aliases(found: &Value) -> Vec<String> {
+pub(crate) fn aliases(found: &Value) -> Vec<String> {
     list(found, "aliases")
         .flat_map(|a| [text(a, "name"), text(a, "sort-name")])
         .collect()
@@ -872,7 +895,7 @@ fn close(a: Option<u64>, b: Option<u64>, tolerance: u64) -> bool {
 
 /// Lowercase words, punctuation dropped.
 // shortcut: no NFKC, so full-width letters don't match their ASCII; add unicode-normalization if that shows up.
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     let lower = s.to_lowercase();
     let kept: String = lower
         .chars()
@@ -883,7 +906,7 @@ fn norm(s: &str) -> String {
 }
 
 /// A title without its bracketed parts or "feat." tail.
-fn core(s: &str) -> String {
+pub(crate) fn core(s: &str) -> String {
     let mut out = String::new();
     let mut depth = 0usize;
     for c in s.chars() {
@@ -924,7 +947,7 @@ fn overlaps(names: &[String], artist: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         io,
         sync::{Arc, atomic::AtomicBool, atomic::Ordering},
@@ -939,7 +962,11 @@ mod tests {
 
     /// MusicBrainz answering `answers` (a part of the URL, the JSON) in
     /// turn; `busy` 503s come first. Every request is logged.
-    fn musicbrainz(answers: &[(&str, Value)], busy: usize, spacing_ms: u64) -> (MusicBrainz, Log) {
+    pub(crate) fn musicbrainz(
+        answers: &[(&str, Value)],
+        busy: usize,
+        spacing_ms: u64,
+    ) -> (MusicBrainz, Log) {
         let log = Log::default();
         let (seen, answers) = (
             log.clone(),
@@ -964,14 +991,15 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Fake {
-        id: &'static str,
-        kind: Option<SourceKind>,
-        isrc: bool,
-        links: bool,
-        answers: HashMap<String, Vec<Item>>,
-        albums: HashMap<String, Album>,
-        asked: Mutex<Vec<String>>,
+    pub(crate) struct Fake {
+        pub(crate) id: &'static str,
+        pub(crate) kind: Option<SourceKind>,
+        pub(crate) isrc: bool,
+        pub(crate) links: bool,
+        pub(crate) answers: HashMap<String, Vec<Item>>,
+        pub(crate) albums: HashMap<String, Album>,
+        pub(crate) artists: HashMap<String, Artist>,
+        pub(crate) asked: Mutex<Vec<String>>,
     }
 
     impl Source for Fake {
@@ -997,12 +1025,15 @@ mod tests {
         fn album(&self, id: &str, _: Option<&str>) -> Result<Album, String> {
             self.albums.get(id).cloned().ok_or("no album".into())
         }
+        fn artist(&self, id: &str, _: Option<&str>) -> Result<Artist, String> {
+            self.artists.get(id).cloned().ok_or("no artist".into())
+        }
         fn open(&self, _: &str, _: Option<&str>) -> io::Result<Opened> {
             Err(io::ErrorKind::Unsupported.into())
         }
     }
 
-    fn song(id: &str, title: &str, artist: &str, seconds: f64) -> Track {
+    pub(crate) fn song(id: &str, title: &str, artist: &str, seconds: f64) -> Track {
         Track {
             id: id.into(),
             title: title.into(),
@@ -1013,7 +1044,7 @@ mod tests {
         }
     }
 
-    fn answer(query: &str, items: Vec<Item>) -> (String, Vec<Item>) {
+    pub(crate) fn answer(query: &str, items: Vec<Item>) -> (String, Vec<Item>) {
         (query.to_owned(), items)
     }
 
@@ -1037,9 +1068,9 @@ mod tests {
         )
     }
 
-    fn host(fakes: &[Arc<Fake>], musicbrainz: MusicBrainz) -> Sources {
+    pub(crate) fn host(fakes: &[Arc<Fake>], musicbrainz: MusicBrainz) -> Sources {
         let list = fakes.iter().map(|f| f.clone() as Arc<dyn Source>).collect();
-        Sources::build(None, list, musicbrainz)
+        Sources::build(None, list, musicbrainz, None)
     }
 
     fn run(sources: &Sources, search: &str) -> Vec<OnlineResults> {
@@ -1058,12 +1089,13 @@ mod tests {
         plays
     }
 
-    fn album(id: &str, title: &str, artist: &str, tracks: Vec<Track>) -> Album {
+    pub(crate) fn album(id: &str, title: &str, artist: &str, tracks: Vec<Track>) -> Album {
         Album {
             id: id.into(),
             title: title.into(),
             artist: artist.into(),
             tracks,
+            ..Default::default()
         }
     }
 
@@ -1428,7 +1460,7 @@ mod tests {
                     id: "alb".into(),
                     title: "東方幻想郷 ～ Lotus Land Story".into(),
                     artist: "ZUN".into(),
-                    tracks: Vec::new(),
+                    ..Default::default()
                 })],
             )]),
             albums: HashMap::from([(
@@ -1526,12 +1558,12 @@ mod tests {
                         id: "a1".into(),
                         title: "東方幻想郷".into(),
                         artist: "上海アリス幻樂団".into(),
-                        tracks: Vec::new(),
+                        ..Default::default()
                     }),
                     Item::Artist(Artist {
                         id: "ar1".into(),
                         name: "上海アリス幻樂団".into(),
-                        albums: Vec::new(),
+                        ..Default::default()
                     }),
                 ],
             )]),
@@ -1564,7 +1596,7 @@ mod tests {
                 id: id.into(),
                 title: title.into(),
                 artist: artist.into(),
-                tracks: Vec::new(),
+                ..Default::default()
             })
         };
         let lotus = || vec![album("l1", "Lotus Land Story", "ZUN")];

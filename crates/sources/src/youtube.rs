@@ -18,10 +18,12 @@ use std::{
 };
 
 use engine::{Opened, audio::decoder::Decoder};
-use protocol::{SourceKind, SourceStatus};
+use protocol::{ReleaseSection, SourceKind, SourceStatus};
 use rustypipe::{
     client::RustyPipe,
-    model::{AlbumItem, ArtistId, ArtistItem, MusicItem, TrackItem, TrackType},
+    model::{
+        AlbumItem, AlbumType, ArtistId, ArtistItem, MusicItem, Thumbnail, TrackItem, TrackType,
+    },
 };
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -255,6 +257,8 @@ impl Source for YouTube {
         let title = album.name;
         Ok(Album {
             id: album.id,
+            year: album.year,
+            art: biggest(&album.cover),
             artist: artists(&album.artists),
             tracks: (album.tracks.into_iter())
                 .map(|t| Track {
@@ -263,6 +267,7 @@ impl Source for YouTube {
                 })
                 .collect(),
             title,
+            ..Default::default()
         })
     }
 
@@ -277,6 +282,11 @@ impl Source for YouTube {
             id: artist.id,
             name: artist.name,
             albums: artist.albums.into_iter().map(album).collect(),
+            popular: artist.tracks.into_iter().map(track).collect(),
+            picture: (artist.header_image.iter())
+                .max_by_key(|c| c.width * c.height)
+                .map(|c| c.url.clone()),
+            about: artist.description,
         })
     }
 
@@ -383,14 +393,17 @@ fn track(t: TrackItem) -> Track {
         artist: artists(&t.artists),
         album: t.album.map(|a| a.name),
         duration_ms: t.duration.map(|s| u64::from(s) * 1000),
-        art: t
-            .cover
-            .iter()
-            .max_by_key(|c| c.width * c.height)
-            .map(|c| big_cover(&c.url)),
+        art: biggest(&t.cover),
         id: t.id,
         title: t.name,
     }
+}
+
+/// The biggest of `covers`, at a size worth showing.
+fn biggest(covers: &[Thumbnail]) -> Option<String> {
+    (covers.iter())
+        .max_by_key(|c| c.width * c.height)
+        .map(|c| big_cover(&c.url))
 }
 
 /// YouTube Music's covers are tiny (120 px at most); Google's image host
@@ -409,6 +422,12 @@ fn album(a: AlbumItem) -> Album {
         artist: artists(&a.artists),
         id: a.id,
         title: a.name,
+        year: a.year,
+        art: biggest(&a.cover),
+        section: match a.album_type {
+            AlbumType::Ep | AlbumType::Single => ReleaseSection::Singles,
+            _ => ReleaseSection::Albums,
+        },
         tracks: Vec::new(),
     }
 }
@@ -417,7 +436,7 @@ fn artist(a: ArtistItem) -> Artist {
     Artist {
         id: a.id,
         name: a.name,
-        albums: Vec::new(),
+        ..Default::default()
     }
 }
 

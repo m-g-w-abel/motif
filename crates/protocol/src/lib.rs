@@ -450,6 +450,65 @@ pub struct OnlineArtist {
     pub on: Vec<OnlineAt>,
 }
 
+/// An artist's page as MusicBrainz and the sources have it (#377), from
+/// [`LibraryQuery::ArtistOnline`]. What the library holds of them the
+/// client asks the library for.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ArtistOnline {
+    pub name: String,
+    /// The MusicBrainz artist shown; `None` where MusicBrainz lacks them,
+    /// and the sources' pages fill in.
+    pub musicbrainz: Option<String>,
+    /// A short description ("American rock band").
+    pub about: Option<String>,
+    /// Their picture, an art key: Wikidata's, else a source's.
+    pub picture: Option<String>,
+    /// Their releases, newest first.
+    pub releases: Vec<OnlineRelease>,
+    /// Their popular songs on a source, most played first.
+    pub popular: Vec<OnlineSong>,
+    /// Their pages on the sources.
+    pub on: Vec<OnlineAt>,
+    /// Why MusicBrainz couldn't be asked, if it couldn't: then only the
+    /// sources' pages fill in.
+    pub failed: Option<String>,
+}
+
+/// A release group of an artist's: an album, single or EP, as one.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OnlineRelease {
+    pub title: String,
+    pub section: ReleaseSection,
+    /// A bootleg, remix, demo or the like: shown only with "Show all".
+    pub extra: bool,
+    pub year: Option<u16>,
+    /// How many songs its usual edition has, where MusicBrainz says.
+    pub tracks: Option<u32>,
+    /// The MusicBrainz release group, if it is one.
+    pub musicbrainz: Option<String>,
+    /// Its cover, an art key.
+    pub art: Option<String>,
+    /// The sources that have it.
+    pub on: Vec<OnlineAt>,
+}
+
+/// Where an artist's page lists a release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReleaseSection {
+    #[default]
+    Albums,
+    /// Singles and EPs.
+    Singles,
+    Compilations,
+    Live,
+    /// Someone else's releases they are on.
+    AppearsOn,
+}
+
 /// A song, album or artist on a source: [`SourceInfo::id`] and
 /// [`SourceInfo::name`], and its id there.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
@@ -1290,6 +1349,23 @@ pub enum LibraryQuery {
         artist: String,
         title: String,
     },
+    /// Artist `name`'s page online (#377): the MusicBrainz artist
+    /// `musicbrainz` if given, else the one picked for that name
+    /// ([`LibraryQuery::SetArtistId`]), else the one their songs' tags name,
+    /// else the one of that name; [`QueryResult::ArtistChoices`] if several
+    /// go by it. Refused while [`IntegrationSettings::online_search`] is off.
+    ArtistOnline {
+        name: String,
+        #[serde(default)]
+        #[ts(optional)]
+        musicbrainz: Option<String>,
+    },
+    /// Picks the MusicBrainz artist `name` is, or forgets the pick with
+    /// `None`; kept and synced to linked engines. Safe to repeat.
+    SetArtistId {
+        name: String,
+        musicbrainz: Option<String>,
+    },
     /// Writes the lyrics [`LibraryQuery::Lyrics`] finds as `<track>.lrc`
     /// next to the file, every time moved by `offset_ms` (positive shows
     /// lines later). Never touches the audio file.
@@ -1503,6 +1579,14 @@ pub enum QueryResult {
     },
     AlbumOnline {
         songs: Vec<StreamedSong>,
+    },
+    ArtistOnline {
+        page: ArtistOnline,
+    },
+    /// The MusicBrainz artists going by the name asked for, none picked
+    /// yet: ask which, then [`LibraryQuery::SetArtistId`].
+    ArtistChoices {
+        choices: Vec<OnlineArtist>,
     },
     Done,
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EngineClient } from './engine.svelte';
 import type { LibraryClient } from './library.svelte';
-import { markItems } from './menus';
+import { albumMenu, markItems } from './menus';
 import type { TrackRef } from './protocol/TrackRef';
 
 const track = { source: 'local', id: '/a.flac' } as TrackRef;
@@ -33,5 +33,16 @@ describe('markItems', () => {
     const other = { source: 'other', id: 'x' } as TrackRef;
     expect(markItems(engine(false), library() as unknown as LibraryClient, 'hearts', [track])).toEqual([]);
     expect(markItems(engine(), library() as unknown as LibraryClient, 'hearts', [other])).toEqual([]);
+  });
+});
+
+describe('albumMenu', () => {
+  it('goes to the artist where it can, and only for one album with an artist', () => {
+    const open = vi.fn();
+    const items = albumMenu(engine(false), { title: 'Nevermind', artist: 'Nirvana' }, () => {}, async () => [], 1, open);
+    items.find((i) => i.label === 'Go to artist')!.run();
+    expect(open).toHaveBeenCalledWith('Nirvana');
+    expect(labels(albumMenu(engine(false), { title: 'X', artist: '' }, () => {}, async () => [], 1, open))).not.toContain('Go to artist');
+    expect(labels(albumMenu(engine(false), { title: 'X', artist: 'Y' }, () => {}, async () => []))).not.toContain('Go to artist');
   });
 });

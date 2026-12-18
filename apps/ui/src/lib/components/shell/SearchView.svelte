@@ -102,11 +102,8 @@
   let grid = $state<AlbumGrid>();
 
   const openAlbum = (key: string, title: string, art?: string | null, artist?: string) => views.open({ kind: 'album', key, title, art, artist });
-  /** An artist's row: search for them, to see their albums and songs. */
-  function pickArtist(name: string) {
-    filter = 'All';
-    search(name, true);
-  }
+  /** An artist's row: their page (#377). */
+  const pickArtist = (name: string) => views.open({ kind: 'artist', name });
   /** An artist's menu: Download or Remove download, every album of theirs, later ones too. */
   const artistMenu = (name: string) => downloads.items([{ kind: 'artist', name }]);
   function playFolder(path: string) {
@@ -247,7 +244,7 @@
     {@const artist = found.artists[0]}
     <div class="best">
       <span class="kind">artist</span>
-      <span class="name static" title={artist.about ?? undefined}>{artist.name}</span>
+      <button class="name" title={artist.about ?? undefined} onclick={() => pickArtist(artist.name)}>{artist.name}</button>
     </div>
   {/if}
   {#if found?.albums.length}

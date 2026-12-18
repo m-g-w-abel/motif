@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { openArtist } from '../../views.svelte';
   import type { ImageKind } from '../../protocol/ImageKind';
 
   const KINDS: Record<ImageKind, string> = { front: 'Front', back: 'Back', booklet: 'Booklet', disc: 'Disc', artist: 'Artist' };
@@ -36,6 +37,8 @@
   } = $props();
 
   const { engine, sheet, library, settings, position } = getApp();
+  const app = getApp();
+  const goToArtist = (name: string) => openArtist(app, name);
   const view = getViewState();
   const track = $derived(playing ? engine.current?.track : (view.browse.selectedTrack ?? undefined));
 
@@ -53,6 +56,8 @@
       { title: t.album, artist: t.artist ?? '' },
       () => albumTracks(t).then((tracks) => playTracks(engine, tracks)).catch((e: Error) => (engine.error = e.message)),
       () => albumTracks(t),
+      1,
+      goToArtist,
     );
   };
 

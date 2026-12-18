@@ -4,6 +4,7 @@
 //! engine knows none of this: the server's resolver asks [`Sources::stream`].
 
 mod addon;
+mod artist;
 mod links;
 mod online;
 mod tone;
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 pub use addon::{COMPANION_PAGE, Companion, set_companion};
+pub use artist::ArtistFound;
 pub use links::Links;
 pub use online::{MusicBrainz, is_link};
 pub use tone::Tone;
@@ -78,6 +80,11 @@ pub struct Album {
     pub artist: String,
     /// Empty where the source lists albums without their songs (search).
     pub tracks: Vec<Track>,
+    pub year: Option<u16>,
+    /// Its cover's URL, if the source has one.
+    pub art: Option<String>,
+    /// Album, single or EP and the like, as the source tells.
+    pub section: protocol::ReleaseSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -86,6 +93,12 @@ pub struct Artist {
     pub name: String,
     /// Empty where the source lists artists without their albums (search).
     pub albums: Vec<Album>,
+    /// Their popular songs, most played first; empty in search.
+    pub popular: Vec<Track>,
+    /// Their picture's URL, if the source has one.
+    pub picture: Option<String>,
+    /// What the source says of them.
+    pub about: Option<String>,
 }
 
 /// A setting a source offers, on or off; `on` is its default.
@@ -218,6 +231,8 @@ struct Host {
     saved: Mutex<Saved>,
     state: watch::Sender<SourcesState>,
     musicbrainz: MusicBrainz,
+    /// Where artist pages are kept a few days (artist.rs); `None` keeps none.
+    artists: Option<PathBuf>,
     /// The pictures search online has shown, by art key: their URLs.
     online_art: Mutex<std::collections::HashMap<String, String>>,
 }
@@ -236,19 +251,23 @@ impl Sources {
     }
 
     fn new(store: Option<(PathBuf, Secrets)>, sources: Vec<Arc<dyn Source>>) -> Self {
-        Self::build(store, sources, MusicBrainz::online())
+        let artists = store
+            .as_ref()
+            .and_then(|(file, _)| Some(file.parent()?.join("artists")));
+        Self::build(store, sources, MusicBrainz::online(), artists)
     }
 
     /// `sources`, keeping nothing, with MusicBrainz unreachable: for tests
     /// that must stay off the network.
     pub fn offline(sources: Vec<Arc<dyn Source>>) -> Self {
-        Self::build(None, sources, MusicBrainz::offline())
+        Self::build(None, sources, MusicBrainz::offline(), None)
     }
 
     fn build(
         store: Option<(PathBuf, Secrets)>,
         sources: Vec<Arc<dyn Source>>,
         musicbrainz: MusicBrainz,
+        artists: Option<PathBuf>,
     ) -> Self {
         let mut saved: Saved = store
             .as_ref()
@@ -276,6 +295,7 @@ impl Sources {
                 add_on: Default::default(),
             }),
             musicbrainz,
+            artists,
         };
         let sources = Self(Arc::new(host));
         if let Some(add_on) = addon::add_on() {
