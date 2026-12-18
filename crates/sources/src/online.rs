@@ -999,6 +999,7 @@ pub(crate) mod tests {
         pub(crate) answers: HashMap<String, Vec<Item>>,
         pub(crate) albums: HashMap<String, Album>,
         pub(crate) artists: HashMap<String, Artist>,
+        pub(crate) tracks: HashMap<String, Track>,
         pub(crate) asked: Mutex<Vec<String>>,
     }
 
@@ -1027,6 +1028,9 @@ pub(crate) mod tests {
         }
         fn artist(&self, id: &str, _: Option<&str>) -> Result<Artist, String> {
             self.artists.get(id).cloned().ok_or("no artist".into())
+        }
+        fn track(&self, id: &str, _: Option<&str>) -> Result<Track, String> {
+            self.tracks.get(id).cloned().ok_or("no track".into())
         }
         fn open(&self, _: &str, _: Option<&str>) -> io::Result<Opened> {
             Err(io::ErrorKind::Unsupported.into())

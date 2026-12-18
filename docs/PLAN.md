@@ -383,7 +383,8 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   Built (#377, 2026-12-18): a first visit to a big artist (Nirvana: 172
   release groups) took about 8 s, nearly all MusicBrainz's one request a
   second (artist, two pages of releases, the releases they appear on);
-  the page is then kept three days on disk.
+  the page is then kept on disk and shows at once on later visits, looked
+  up anew in the background once it is three days old.
 - **Album page:** albums you don't own show the MusicBrainz track list with
   what would play each row; default edition is the one matching your files,
   else the most common, with a switch.

@@ -235,10 +235,12 @@ impl Library {
             } => {
                 let fts = db::fts_query(search.as_deref());
                 let filter = format!(
-                    "{} AND (?4 IS NULL OR coalesce(album_artist, artist, '') = ?4) AND {}",
+                    "{} AND (?4 IS NULL OR {} = ?4) AND {}",
                     db::SEARCH,
+                    artists::sql_key("coalesce(album_artist, artist, '')"),
                     ratings::filter(&filter)
                 );
+                let artist = artist.as_deref().map(artists::key);
                 let total = conn.query_row(
                     &format!(
                         "SELECT count(DISTINCT {}) FROM tracks WHERE {filter}",

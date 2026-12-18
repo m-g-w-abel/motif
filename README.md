@@ -188,7 +188,8 @@ control isn't an add-on: it's the normal code path.
   to play, and their popular songs on a source. The artist is the one their
   songs' MusicBrainz tags name, else the one of that name; a name several
   artists share is asked once, and the pick syncs to linked engines. Artists
-  MusicBrainz lacks get the sources' pages; a page is kept three days.
+  MusicBrainz lacks get the sources' pages. A page seen before shows at once,
+  and is looked up anew once it is three days old.
 - Streamed songs join the library: a song added from search online is a
   library song without a file, marked with its source, and an ordinary
   synced change (an op in the log, with the source as its match), so it goes

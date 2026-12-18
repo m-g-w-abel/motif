@@ -1,15 +1,23 @@
+<script lang="ts" module>
+  import type { ArtistOnline } from '../../protocol/ArtistOnline';
+  import type { LibraryAlbum } from '../../protocol/LibraryAlbum';
+  import type { OnlineArtist } from '../../protocol/OnlineArtist';
+  import type { TrackRef } from '../../protocol/TrackRef';
+
+  /** What artist pages showed, so going back to one shows it at once while it's asked for again. */
+  // shortcut: kept until the app closes, every artist visited; bound it if that ever adds up.
+  const shownOnline = new Map<string, { page: ArtistOnline | null; choices: OnlineArtist[] | null }>();
+  const shownMine = new Map<string, { albums: LibraryAlbum[]; owned: TrackRef[] }>();
+</script>
+
 <script lang="ts">
   import { getApp } from '../../context';
   import { menu, type MenuItem } from '../../contextMenu.svelte';
   import { markOf, popularMark, sectionsOf, type Mark } from '../../artistPage';
   import { formatTime } from '../../format';
   import { playTracks } from '../../menus';
-  import type { ArtistOnline } from '../../protocol/ArtistOnline';
-  import type { LibraryAlbum } from '../../protocol/LibraryAlbum';
-  import type { OnlineArtist } from '../../protocol/OnlineArtist';
   import type { OnlineRelease } from '../../protocol/OnlineRelease';
   import type { OnlineSong } from '../../protocol/OnlineSong';
-  import type { TrackRef } from '../../protocol/TrackRef';
   import { addAlbum, addStreamed, streamedSong } from '../../streamed';
   import { viewOptions } from '../../viewOptions';
   import Icon from '../Icon.svelte';
@@ -28,6 +36,8 @@
     void engine.library?.revision;
     if (engine.status !== 'open') return;
     let current = true;
+    const mine = shownMine.get(name);
+    if (mine) ({ albums, owned } = mine);
     void (async () => {
       const found = await engine.query({ type: 'albums', search: null, artist: name, sort: ALBUM_SORT, filter: library.scope(), offset: 0, limit: 500 });
       const theirs = found.type === 'albums' ? found.albums : [];
@@ -37,6 +47,7 @@
       if (!current) return;
       albums = theirs;
       owned = tracks?.type === 'tracks' ? tracks.tracks.map((t) => t.track) : [];
+      shownMine.set(name, { albums, owned });
     })().catch(() => {});
     return () => (current = false);
   });
@@ -50,13 +61,16 @@
   $effect(() => {
     if (!online || engine.status !== 'open') return;
     let current = true;
-    page = choices = failed = null;
+    const key = `${name}\n${picked ?? ''}`;
+    ({ page, choices } = shownOnline.get(key) ?? { page: null, choices: null });
+    failed = null;
     engine
       .query({ type: 'artist_online', name, musicbrainz: picked ?? undefined })
       .then((r) => {
         if (!current) return;
-        if (r.type === 'artist_online') page = r.page;
-        if (r.type === 'artist_choices') choices = r.choices;
+        page = r.type === 'artist_online' ? r.page : null;
+        choices = r.type === 'artist_choices' ? r.choices : null;
+        shownOnline.set(key, { page, choices });
       })
       .catch((e: Error) => current && (failed = e.message));
     return () => (current = false);
@@ -193,7 +207,7 @@
 
   {#if !online}
     <p class="meta note">Turn on Search online in Settings to see their discography and popular songs.</p>
-  {:else if failed}
+  {:else if failed && !page && !choices}
     <p class="meta note">Couldn’t look them up: {failed}</p>
   {:else if !page && !choices}
     <p class="meta note" role="status">Looking them up…</p>

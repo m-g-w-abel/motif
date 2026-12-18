@@ -10,11 +10,17 @@ pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS artist_ids (name TEXT PRIMARY KEY, musicbrainz TEXT NOT NULL);";
 
 /// How a name is kept: names differ only in case and spaces are one artist.
-fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     name.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+/// [`key`] in SQL, of the column `expr`, to compare with a bound `key(name)`.
+// shortcut: collapses runs of up to four spaces and ignores tabs, as SQLite has no regex; enough for tags.
+pub(crate) fn sql_key(expr: &str) -> String {
+    format!("lower(trim(replace(replace({expr}, '  ', ' '), '  ', ' ')))")
 }
 
 /// Applies an [`sync::Op::ArtistId`]; whether it changed anything.
@@ -80,12 +86,14 @@ impl Library {
     /// with, for telling which artist of that name they are.
     pub fn artist_releases(&self, name: &str) -> Result<Vec<String>> {
         let conn = self.db();
-        let mut found = conn.prepare(
+        let mut found = conn.prepare(&format!(
             "SELECT DISTINCT musicbrainz_album FROM tracks
              WHERE missing = 0 AND musicbrainz_album IS NOT NULL AND musicbrainz_album != ''
-               AND (lower(artist) = ?1 OR lower(album_artist) = ?1)
+               AND ({} = ?1 OR {} = ?1)
              LIMIT 3",
-        )?;
+            sql_key("artist"),
+            sql_key("album_artist")
+        ))?;
         let found = found
             .query_map([key(name)], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -152,5 +160,49 @@ mod tests {
         assert_eq!(phone.library.artist_releases("band").unwrap(), ["rel-1"]);
         assert_eq!(phone.library.artist_releases("Guest").unwrap(), ["rel-1"]);
         assert!(phone.library.artist_releases("Other").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_artists_albums_are_theirs_whatever_the_case_and_spaces() {
+        let phone = engine("phone");
+        phone
+            .library
+            .db()
+            .execute_batch(
+                "INSERT INTO tracks (path, size, mtime, title, artist, album, musicbrainz_album)
+                 VALUES ('/a.flac', 1, 1, 'A', 'my bloody valentine', 'Loveless', 'rel-mbv');
+                 INSERT INTO tracks (path, size, mtime, title, artist, album_artist, album)
+                 VALUES ('/b.flac', 1, 1, 'B', 'Guest', ' My  Bloody Valentine', 'EPs');
+                 INSERT INTO tracks (path, size, mtime, title, artist, album)
+                 VALUES ('/c.flac', 1, 1, 'C', 'Other', 'Theirs');",
+            )
+            .unwrap();
+        let protocol::QueryResult::Albums { total, albums, .. } = phone
+            .library
+            .query(protocol::LibraryQuery::Albums {
+                search: None,
+                artist: Some("My Bloody Valentine".into()),
+                sort: vec![],
+                filter: Default::default(),
+                offset: 0,
+                limit: 10,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let mut titles: Vec<_> = albums.iter().map(|a| a.title.clone()).collect();
+        titles.sort();
+        assert_eq!(
+            (total, titles),
+            (2, vec!["EPs".to_owned(), "Loveless".to_owned()])
+        );
+        assert_eq!(
+            phone
+                .library
+                .artist_releases(" MY BLOODY  valentine")
+                .unwrap(),
+            ["rel-mbv"]
+        );
     }
 }

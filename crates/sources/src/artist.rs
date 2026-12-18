@@ -5,8 +5,9 @@
 //! their popular songs and, where MusicBrainz lacks them, the rest.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
+    sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -15,15 +16,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Item, Sources,
+    Item, Sources, Track,
     online::{COVER_ART, aliases, core, list, norm, text},
 };
 
 /// Pages of 100 releases read; enough for all but the most reissued.
 // shortcut: an artist with more than 300 releases misses the rest; page on if that shows up.
 const PAGES: u64 = 3;
-/// How long a page is kept before it is asked for again.
+/// How old a kept page gets before it is looked up anew (while it shows).
 const KEEP: Duration = Duration::from_secs(3 * 24 * 3600);
+/// Kept pages being looked up anew, so a page is asked for once at a time.
+static REFRESHING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 /// Popular songs shown.
 const POPULAR: usize = 10;
 /// Release groups shown only with "Show all": not the artist's records as such.
@@ -64,8 +67,9 @@ struct Kept {
 impl Sources {
     /// Artist `name`'s page: MusicBrainz artist `chosen` if given, else the
     /// one credited on one of MusicBrainz releases `releases` (their songs'
-    /// tags), else the one of that name. Kept a few days. Blocks on the
-    /// network.
+    /// tags), else the one of that name. Kept: a page a few days old shows at
+    /// once and is looked up anew in the background. Blocks on the network
+    /// unless kept.
     pub fn artist_online(
         &self,
         name: &str,
@@ -73,9 +77,33 @@ impl Sources {
         releases: &[String],
     ) -> ArtistFound {
         let file = self.kept_file(name, chosen);
-        if let Some(page) = file.as_ref().and_then(|f| self.kept(f)) {
-            return ArtistFound::Page(page);
+        match file.as_ref().and_then(|f| self.kept(f)) {
+            Some((page, false)) => return ArtistFound::Page(page),
+            // Old: shown at once, and looked up anew for next time.
+            Some((page, true)) => {
+                let file = file.clone().expect("a kept page has a file");
+                if REFRESHING.lock().unwrap().insert(file.clone()) {
+                    let (this, name) = (self.clone(), name.to_owned());
+                    let (chosen, releases) = (chosen.map(str::to_owned), releases.to_vec());
+                    std::thread::spawn(move || {
+                        this.look_up(&name, chosen.as_deref(), &releases, Some(file.clone()));
+                        REFRESHING.lock().unwrap().remove(&file);
+                    });
+                }
+                return ArtistFound::Page(page);
+            }
+            None => {}
         }
+        self.look_up(name, chosen, releases, file)
+    }
+
+    fn look_up(
+        &self,
+        name: &str,
+        chosen: Option<&str>,
+        releases: &[String],
+        file: Option<PathBuf>,
+    ) -> ArtistFound {
         let mut page = ArtistOnline {
             name: name.to_owned(),
             ..Default::default()
@@ -262,6 +290,28 @@ impl Sources {
         }
     }
 
+    /// `songs` with the lengths their source's artist page left out looked
+    /// up, all at once; a song it can't look up stays without.
+    fn with_lengths(&self, source: &str, songs: Vec<Track>) -> Vec<Track> {
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = (songs.into_iter())
+                .map(|song| {
+                    scope.spawn(move || match song.duration_ms {
+                        Some(_) => song,
+                        None => {
+                            let found = self.call(source, |s, secret| s.track(&song.id, secret));
+                            Track {
+                                duration_ms: found.ok().and_then(|t| t.duration_ms),
+                                ..song
+                            }
+                        }
+                    })
+                })
+                .collect();
+            asked.into_iter().filter_map(|a| a.join().ok()).collect()
+        })
+    }
+
     /// Adds what the sources' artist pages have to `page`: where its
     /// releases play, popular songs, a picture and description where it
     /// lacks them, and the releases themselves where MusicBrainz has none.
@@ -302,7 +352,7 @@ impl Sources {
             }
             if page.popular.is_empty() {
                 let mut seen = Vec::new();
-                page.popular = (artist.popular.into_iter())
+                let popular: Vec<Track> = (artist.popular.into_iter())
                     // A song's music video is the same song.
                     .filter(|t| {
                         let title = core(&t.title);
@@ -311,6 +361,10 @@ impl Sources {
                         !again
                     })
                     .take(POPULAR)
+                    .collect();
+                page.popular = self
+                    .with_lengths(id, popular)
+                    .into_iter()
                     .map(|t| OnlineSong {
                         plays: vec![at(&t.id)],
                         art: t.art.map(|url| self.art_key(url)),
@@ -369,16 +423,14 @@ impl Sources {
         )
     }
 
-    fn kept(&self, file: &PathBuf) -> Option<ArtistOnline> {
+    /// The page kept in `file`, and whether it's old.
+    fn kept(&self, file: &PathBuf) -> Option<(ArtistOnline, bool)> {
         let kept: Kept = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-        if now().saturating_sub(kept.at) > KEEP.as_secs() {
-            return None;
-        }
         // The pictures' keys stand for their URLs again.
         for url in kept.art.into_values() {
             self.art_key(url);
         }
-        Some(kept.page)
+        Some((kept.page, now().saturating_sub(kept.at) > KEEP.as_secs()))
     }
 
     fn keep(&self, file: &PathBuf, page: &ArtistOnline) {
@@ -599,7 +651,11 @@ mod tests {
                         album("yt-other", "Something MusicBrainz Lacks", "Nirvana", vec![]),
                     ],
                     popular: vec![
-                        song("teen", "Smells Like Teen Spirit", "Nirvana", 301.0),
+                        // An artist's page may not say how long its songs are.
+                        Track {
+                            duration_ms: None,
+                            ..song("teen", "Smells Like Teen Spirit", "Nirvana", 0.0)
+                        },
                         song(
                             "teen-video",
                             "Smells Like Teen Spirit (Official Music Video)",
@@ -610,6 +666,10 @@ mod tests {
                     picture: Some("https://yt/nirvana.jpg".into()),
                     about: Some("Nirvana was an American rock band…".into()),
                 },
+            )]),
+            tracks: HashMap::from([(
+                "teen".to_owned(),
+                song("teen", "Smells Like Teen Spirit", "Nirvana", 301.0),
             )]),
             ..Default::default()
         })
@@ -717,6 +777,11 @@ mod tests {
         assert_eq!(page.on[0].id, "UC-nirvana");
         assert_eq!(page.popular.len(), 1, "a song's video is the same song");
         assert_eq!(page.popular[0].plays[0].id, "teen");
+        assert_eq!(
+            page.popular[0].duration_ms,
+            Some(301_000),
+            "its length looked up where the page lacks it"
+        );
         assert_eq!(page.failed, None);
     }
 
@@ -805,13 +870,42 @@ mod tests {
 
         let (second, log) = musicbrainz(&[], 0, 1);
         let again = Sources::build(None, vec![], second, kept());
-        let kept = page(again.artist_online("nirvana", Some("mb-nirvana"), &[]));
-        assert_eq!(kept, shown);
+        let back = page(again.artist_online("nirvana", Some("mb-nirvana"), &[]));
+        assert_eq!(back, shown);
         assert!(log.lock().unwrap().is_empty(), "nothing asked again");
         assert!(
-            again.online_art(kept.picture.as_deref().unwrap()).is_some(),
+            again.online_art(back.picture.as_deref().unwrap()).is_some(),
             "its pictures still serve"
         );
+
+        // Days later: the old page shows at once while a new one is looked up.
+        let file = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        old["at"] = json!(0);
+        std::fs::write(&file, old.to_string()).unwrap();
+        let (third, log) = musicbrainz(&nirvana(), 0, 1);
+        let later = Sources::build(None, vec![], third, kept());
+        let stale = page(later.artist_online("Nirvana", Some("mb-nirvana"), &[]));
+        assert_eq!(stale, shown, "the kept page, without waiting");
+        let at = || {
+            let kept: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            kept["at"].as_u64().unwrap()
+        };
+        for _ in 0..100 {
+            if at() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(at() > 0, "kept anew in the background");
+        assert!(!log.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
