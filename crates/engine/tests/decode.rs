@@ -277,3 +277,22 @@ fn streams_decode_to_the_same_samples_as_their_files() {
         assert!(decode(&stream(file)) == decode(&path.into()), "{file}");
     }
 }
+
+/// A radio stream: bytes with no way back, and a title its reader heard.
+#[test]
+fn a_live_stream_decodes_without_seeking_and_says_its_title() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sine.mp3");
+    let bytes = std::fs::read(path).unwrap();
+    let title: decoder::Title = Default::default();
+    let mut live = decoder::live(Cursor::new(bytes), title.clone(), Some(128)).unwrap();
+    assert_eq!(live.title(), None);
+    *title.lock().unwrap() = Some("Artist - Song".into());
+    assert_eq!(live.title().as_deref(), Some("Artist - Song"));
+    let mut samples = Vec::new();
+    while live.decode(&mut samples).unwrap() {}
+    assert!(samples.len() > 40_000, "{} samples", samples.len());
+    assert_eq!(live.sample_rate(), 44_100);
+    assert!(live.seek(Duration::from_secs(1)).is_err());
+    let format = live.format().unwrap();
+    assert_eq!((format.codec.as_str(), format.kbps), ("MP3", Some(128)));
+}

@@ -255,6 +255,27 @@ impl Library {
         retire(&self.db(), &self.shared)
     }
 
+    /// The streamed songs of `source` in the library, as (id, title, artist)
+    /// by title.
+    pub fn streamed_from(&self, source: &str) -> Result<Vec<(String, String, String)>> {
+        let conn = self.db();
+        let prefix = format!("{STREAM}:{source}:");
+        let mut rows = conn.prepare(
+            "SELECT path, coalesce(title, ''), coalesce(artist, '') FROM tracks
+             WHERE device = ?1 AND substr(path, 1, ?2) = ?3 ORDER BY lower(title)",
+        )?;
+        let rows = rows.query_map(
+            rusqlite::params![STREAM, prefix.len() as i64, prefix],
+            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .filter_map(|(path, title, artist)| {
+                Some((at(&path)?.id.as_str().to_owned(), title, artist))
+            })
+            .collect())
+    }
+
     /// Takes the streamed songs at `paths` out of the library; other paths
     /// are left alone. Safe to repeat.
     pub fn remove_streamed(&self, paths: &[String]) -> Result<()> {
@@ -401,6 +422,54 @@ mod tests {
         let err = a.library.add_streamed(&[nameless]).unwrap_err();
         assert!(err.to_string().contains("title and artist"), "{err}");
         assert!(ids(&a).is_empty());
+    }
+
+    fn station(id: &str, name: &str) -> StreamedSong {
+        StreamedSong {
+            track: TrackRef {
+                source: "radio".into(),
+                id: id.into(),
+                title: Some(name.into()),
+                artist: Some("Stream Land".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn favourite_stations_are_the_streamed_songs_of_the_radio_source_and_sync() {
+        let (a, b) = (engine("a"), engine("b"));
+        a.library
+            .add_streamed(&[
+                station("s2", "Zed FM"),
+                station("s1", "alpha radio"),
+                song("v1", "First", 1),
+            ])
+            .unwrap();
+        let listed = |e: &Engine| e.library.streamed_from("radio").unwrap();
+        let expected = [
+            (
+                "s1".to_owned(),
+                "alpha radio".to_owned(),
+                "Stream Land".to_owned(),
+            ),
+            (
+                "s2".to_owned(),
+                "Zed FM".to_owned(),
+                "Stream Land".to_owned(),
+            ),
+        ];
+        // By name, and no other source's songs.
+        assert_eq!(listed(&a), expected);
+        // On a linked engine too, which plays it from its source.
+        meet(&a, &b);
+        assert_eq!(listed(&b), expected);
+        a.library
+            .remove_streamed(&["stream:radio:s2".into()])
+            .unwrap();
+        meet(&a, &b);
+        assert_eq!(listed(&b).len(), 1);
     }
 
     #[test]

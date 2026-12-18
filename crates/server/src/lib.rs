@@ -524,6 +524,27 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         let songs = songs.await.map_err(|e| e.to_string())?;
         return Ok(QueryResult::AlbumOnline { songs });
     }
+    if let LibraryQuery::Stations { search } = query {
+        let needle = search.trim().to_lowercase();
+        let favourites = (state.library.as_ref())
+            .and_then(|l| l.streamed_from("radio").ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, name, _)| name.to_lowercase().contains(&needle))
+            .map(|(id, name, country)| protocol::Station {
+                id,
+                name,
+                country,
+                tags: String::new(),
+                codec: String::new(),
+                kbps: 0,
+            })
+            .collect();
+        let sources = state.sources.clone();
+        let found = tokio::task::spawn_blocking(move || sources.stations(&search));
+        let found = found.await.map_err(|e| e.to_string())??;
+        return Ok(QueryResult::Stations { favourites, found });
+    }
     let library = state.library.clone().ok_or("this engine has no library")?;
     // Covers found online are known only till the engine stops: keep added songs' now.
     if let LibraryQuery::AddStreamed { songs } = &query
@@ -648,7 +669,9 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::Downloaded
             | LibraryQuery::Heard => None,
             // The host looks it up on the web, as it would play the songs.
-            LibraryQuery::AlbumOnline { .. } => Some(Scope::Playback),
+            LibraryQuery::AlbumOnline { .. } | LibraryQuery::Stations { .. } => {
+                Some(Scope::Playback)
+            }
             LibraryQuery::Play { .. }
             | LibraryQuery::PlayAlbum { .. }
             | LibraryQuery::PlayFolder { .. }

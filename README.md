@@ -179,6 +179,14 @@ control isn't an add-on: it's the normal code path.
   Rows stay put as results fill in, and covers (a source's own picture, else
   the Cover Art Archive's) come through the engine like library art, so
   phones and remotes never contact those sites themselves.
+- Internet radio is a source too: the Radio view searches an open station
+  directory and plays a station as an endless, unseekable stream decoded
+  with Symphonia, read on a thread of its own so a connection gone silent
+  times out and is joined again instead of stalling playback. The stream's
+  own metadata (ICY) is taken out of the audio and names the playing song
+  ("Artist - Song" on the station's album) wherever the song shows: the
+  player, media controls, remote clients. A favourite station is a streamed
+  library song, so it syncs to linked engines like any other.
 - Streamed songs join the library: a song added from search online is a
   library song without a file, marked with its source, and an ordinary
   synced change (an op in the log, with the source as its match), so it goes

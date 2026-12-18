@@ -1,0 +1,57 @@
+[
+ {
+  "stationuuid": "961e6cac-0601-11e8-ae97-52543be04c81",
+  "name": "NTS Radio 1",
+  "url_resolved": "http://stream-relay-geo.ntslive.net/stream",
+  "tags": "community radio,dj sets,eclectic,freeform",
+  "country": "The United Kingdom Of Great Britain And Northern Ireland",
+  "codec": "MP3",
+  "bitrate": 256,
+  "hls": 0,
+  "lastcheckok": 1
+ },
+ {
+  "stationuuid": "9634ab94-0601-11e8-ae97-52543be04c81",
+  "name": "NTS Radio 2",
+  "url_resolved": "http://stream-relay-geo.ntslive.net/stream2",
+  "tags": "community radio,dj sets,eclectic,freeform",
+  "country": "The United Kingdom Of Great Britain And Northern Ireland",
+  "codec": "MP3",
+  "bitrate": 256,
+  "hls": 0,
+  "lastcheckok": 1
+ },
+ {
+  "stationuuid": "hls-1",
+  "name": "HLS only",
+  "url_resolved": "http://stream-relay-geo.ntslive.net/stream",
+  "tags": "community radio,dj sets,eclectic,freeform",
+  "country": "The United Kingdom Of Great Britain And Northern Ireland",
+  "codec": "MP3",
+  "bitrate": 256,
+  "hls": 1,
+  "lastcheckok": 1
+ },
+ {
+  "stationuuid": "dead-1",
+  "name": "Dead",
+  "url_resolved": "http://stream-relay-geo.ntslive.net/stream",
+  "tags": "community radio,dj sets,eclectic,freeform",
+  "country": "The United Kingdom Of Great Britain And Northern Ireland",
+  "codec": "MP3",
+  "bitrate": 256,
+  "hls": 0,
+  "lastcheckok": 0
+ },
+ {
+  "stationuuid": "nourl-1",
+  "name": "No URL",
+  "url_resolved": "",
+  "tags": "community radio,dj sets,eclectic,freeform",
+  "country": "The United Kingdom Of Great Britain And Northern Ireland",
+  "codec": "MP3",
+  "bitrate": 256,
+  "hls": 0,
+  "lastcheckok": 1
+ }
+]

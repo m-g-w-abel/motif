@@ -399,6 +399,7 @@ impl Output {
                 format,
                 skipped,
             } => player.decoded(item, format, skipped),
+            AudioEvent::Title { item, title } => player.live_title(item, title),
             AudioEvent::DeviceLost(reason) => {
                 tracing::warn!(%reason, "audio output lost");
                 // Reopened (perhaps on another device) when playback resumes.

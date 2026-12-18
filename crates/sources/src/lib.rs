@@ -6,6 +6,7 @@
 mod addon;
 mod links;
 mod online;
+mod radio;
 mod tone;
 mod youtube;
 mod ytdlp;
@@ -44,6 +45,7 @@ pub fn built_in(dir: &Path) -> Vec<Arc<dyn Source>> {
     let mut sources: Vec<Arc<dyn Source>> = vec![
         Arc::new(YouTube::new(dir.join("youtube"))),
         Arc::new(Links::new(dir.join("links"))),
+        Arc::new(radio::Radio),
     ];
     if cfg!(debug_assertions) {
         sources.push(Arc::new(Tone::new("tone", true)));
@@ -432,6 +434,14 @@ impl Sources {
     /// Whether a source that can play here looks up pasted links.
     pub fn takes_links_here(&self) -> bool {
         (self.0.sources.iter()).any(|s| s.takes_links() && self.ready(s.as_ref()).is_ok())
+    }
+
+    /// Internet radio stations named like `search` (the popular ones if
+    /// empty). Blocks on the network.
+    pub fn stations(&self, search: &str) -> Result<Vec<protocol::Station>, String> {
+        let source = self.find("radio").ok_or("no radio source here")?;
+        self.usable(source.as_ref())?;
+        radio::search(search)
     }
 
     /// Runs `call` on source `id` with its sign-in, if it is on and signed

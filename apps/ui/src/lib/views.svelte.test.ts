@@ -109,9 +109,9 @@ describe('views', () => {
 });
 
 describe('categoriesFor', () => {
-  it("leaves out the host's history and downloads for a jam guest", () => {
+  it("leaves out the host's history, downloads and radio search for a jam guest", () => {
     const kinds = (guest: boolean) => categoriesFor('hearts', guest).map((c) => c.kind);
-    expect(kinds(false)).toEqual(['songs', 'albums', 'playlists', 'played', 'added', 'favourites', 'downloaded']);
+    expect(kinds(false)).toEqual(['songs', 'albums', 'playlists', 'played', 'added', 'favourites', 'downloaded', 'radio']);
     expect(kinds(true)).toEqual(['songs', 'albums', 'playlists', 'added', 'favourites']);
   });
 });

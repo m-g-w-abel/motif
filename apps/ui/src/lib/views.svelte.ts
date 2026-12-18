@@ -17,11 +17,12 @@ export type View =
   | { kind: 'added' }
   | { kind: 'favourites' }
   | { kind: 'downloaded' }
+  | { kind: 'radio' }
   | { kind: 'album'; key: string; title: string; art?: string | null; artist?: string }
   | { kind: 'playlist'; id: string; name: string }
   | { kind: 'search' };
 
-export type Category = Extract<View['kind'], 'songs' | 'albums' | 'playlists' | 'played' | 'added' | 'favourites' | 'downloaded'>;
+export type Category = Extract<View['kind'], 'songs' | 'albums' | 'playlists' | 'played' | 'added' | 'favourites' | 'downloaded' | 'radio'>;
 
 /** The Library home's entries, in order, each with its round icon's colour. */
 export const CATEGORIES: { kind: Category; label: string; icon: IconName; colour: string }[] = [
@@ -32,14 +33,15 @@ export const CATEGORIES: { kind: Category; label: string; icon: IconName; colour
   { kind: 'added', label: 'Recently Added', icon: 'plus', colour: '#4e6043' },
   { kind: 'favourites', label: 'Favourites', icon: 'heart', colour: '#a8405a' },
   { kind: 'downloaded', label: 'Downloaded', icon: 'cloud-done', colour: '#2f7a78' },
+  { kind: 'radio', label: 'Radio', icon: 'radio', colour: '#b0642c' },
 ];
 
 /**
  * The Library home's entries for the Hearts or Stars setting: Favourites are loved songs, so Stars hides them.
- * A jam guest doesn't get the host's listening history or downloads.
+ * A jam guest doesn't get the host's listening history, downloads or radio search.
  */
 export const categoriesFor = (style: RatingStyle, guest = false) =>
-  CATEGORIES.filter((c) => (c.kind !== 'favourites' || style === 'hearts') && !(guest && (c.kind === 'played' || c.kind === 'downloaded')));
+  CATEGORIES.filter((c) => (c.kind !== 'favourites' || style === 'hearts') && !(guest && (c.kind === 'played' || c.kind === 'downloaded' || c.kind === 'radio')));
 
 const HOME: View = { kind: 'home' };
 

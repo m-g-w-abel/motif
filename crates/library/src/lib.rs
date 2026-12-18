@@ -498,6 +498,9 @@ impl Library {
             LibraryQuery::AlbumOnline { .. } => {
                 return Err(Error::Other("the sources look albums up".into()));
             }
+            LibraryQuery::Stations { .. } => {
+                return Err(Error::Other("the sources list stations".into()));
+            }
             LibraryQuery::Waveform { .. }
             | LibraryQuery::RecentlyPlayed { .. }
             | LibraryQuery::RecentlyPlayedAlbums { .. } => unreachable!("answered above"),

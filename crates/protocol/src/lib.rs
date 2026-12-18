@@ -1290,6 +1290,13 @@ pub enum LibraryQuery {
         artist: String,
         title: String,
     },
+    /// Internet radio stations whose name has `search` (the popular ones if
+    /// empty), and the favourite stations (streamed library songs of source
+    /// `radio`, [`LibraryQuery::AddStreamed`]) whose name has it. Refused
+    /// while the radio source is off.
+    Stations {
+        search: String,
+    },
     /// Writes the lyrics [`LibraryQuery::Lyrics`] finds as `<track>.lrc`
     /// next to the file, every time moved by `offset_ms` (positive shows
     /// lines later). Never touches the audio file.
@@ -1504,7 +1511,26 @@ pub enum QueryResult {
     AlbumOnline {
         songs: Vec<StreamedSong>,
     },
+    Stations {
+        favourites: Vec<Station>,
+        found: Vec<Station>,
+    },
     Done,
+}
+
+/// An internet radio station: its id on the radio source, which plays it
+/// as a [`TrackRef`] of source `radio`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Station {
+    pub id: String,
+    pub name: String,
+    pub country: String,
+    /// Comma-separated, as the directory lists them; empty for a favourite.
+    pub tags: String,
+    /// "MP3", "AAC"; empty for a favourite.
+    pub codec: String,
+    pub kbps: u32,
 }
 
 /// What the listener hears: `position_us` into `track` at `wall_us` (the

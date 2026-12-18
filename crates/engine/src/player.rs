@@ -118,6 +118,31 @@ pub struct Player {
     /// What the audio output decodes for the entries it opened last (the
     /// current one and the preloaded next), by entry id.
     decoded: VecDeque<(u64, Option<decoder::Format>, Vec<Range<Duration>>)>,
+    /// What a live stream said it plays, and for which entry.
+    live_title: Option<(u64, String)>,
+}
+
+/// `station`, a live stream, as it shows while it says it plays `live`:
+/// "Artist - Song" is that artist's song on the station's album; anything
+/// else is the title, by the station.
+fn live_track(station: TrackRef, live: &str) -> TrackRef {
+    let name = station.title.clone();
+    match live.split_once(" - ") {
+        Some((artist, title)) if !artist.trim().is_empty() && !title.trim().is_empty() => {
+            TrackRef {
+                title: Some(title.trim().to_owned()),
+                artist: Some(artist.trim().to_owned()),
+                album: name,
+                ..station
+            }
+        }
+        _ => TrackRef {
+            title: Some(live.to_owned()),
+            artist: name,
+            album: None,
+            ..station
+        },
+    }
 }
 
 impl Default for Player {
@@ -150,6 +175,7 @@ impl Default for Player {
             unreachable: None,
             skip_unreachable: false,
             decoded: VecDeque::new(),
+            live_title: None,
         }
     }
 }
@@ -630,9 +656,18 @@ impl Player {
         self.decoded.push_back((item, format, skipped));
     }
 
-    /// The current entry as it plays: as long as what its decoder leaves in (#409).
+    /// Live stream `item` says it plays `title`.
+    pub fn live_title(&mut self, item: u64, title: String) {
+        self.live_title = Some((item, title));
+    }
+
+    /// The current entry as it plays: as long as what its decoder leaves in
+    /// (#409), and named for what a live stream says it plays.
     pub fn current_entry(&self) -> Option<QueueItem> {
         let mut entry = self.current_item()?.clone();
+        if let Some((_, live)) = self.live_title.as_ref().filter(|(id, _)| *id == entry.id) {
+            entry.track = live_track(entry.track, live);
+        }
         if let Some((_, _, skipped)) = self.decoded.iter().find(|(id, ..)| *id == entry.id)
             && let Some(ms) = entry.track.duration_ms.filter(|_| !skipped.is_empty())
         {
@@ -1243,6 +1278,37 @@ mod tests {
                 current
             })
             .collect()
+    }
+
+    #[test]
+    fn a_live_stream_is_named_for_what_it_plays_while_it_is_the_current_entry() {
+        let t0 = Instant::now();
+        let mut p = player_with(&[("a", 200_000), ("b", 1000)], t0);
+        p.apply(Command::Play, t0).unwrap();
+        let a = p.current_item().unwrap().id;
+        let b = p.context_window().1.iter().find(|i| i.id != a).unwrap().id;
+        let shown = |p: &Player| p.current_entry().unwrap().track;
+        let station = shown(&p);
+        assert_eq!(station.title.as_deref(), Some("a"));
+        // The next entry's isn't shown yet.
+        p.live_title(b, "Next - Song".into());
+        assert_eq!(shown(&p), station);
+        p.live_title(a, "Artist - Song".into());
+        let now = shown(&p);
+        let named = |t: &TrackRef| (t.title.clone(), t.artist.clone(), t.album.clone());
+        // The artist's song, on the station's album.
+        assert_eq!(
+            named(&now),
+            (Some("Song".into()), Some("Artist".into()), Some("a".into()))
+        );
+        // Without an artist, by the station.
+        p.live_title(a, "Just news".into());
+        assert_eq!(
+            named(&shown(&p)),
+            (Some("Just news".into()), Some("a".into()), None)
+        );
+        // Same identity, so it is still the song queued.
+        assert_eq!((now.source, now.id), (station.source, station.id));
     }
 
     #[test]

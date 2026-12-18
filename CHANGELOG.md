@@ -5,6 +5,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Internet radio**: a Radio entry in the Library finds stations from an
+  open directory and plays them live. The song title the station sends shows
+  as the song, with the station as its album, and changes as it does.
+  Favourite stations are kept in your library and appear on your linked
+  devices too. Settings → Sources turns it off.
 - **Skipped parts leave the song's time**: when the parts of a music video
   that aren't music are skipped, the song is as long as what plays: the bar
   starts at 0:00 and ends at the end, and the media controls and anyone
