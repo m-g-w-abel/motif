@@ -15,7 +15,7 @@ use std::{
 
 use protocol::{
     MusicBrainzStatus, OnlineAlbum, OnlineArtist, OnlineAt, OnlineResults, OnlineSong, SourceKind,
-    StreamedSong, TrackRef,
+    SourceStatus, StreamedSong, TrackRef,
 };
 use serde_json::Value;
 
@@ -28,6 +28,8 @@ const COVER_ART: &str = "https://coverartarchive.org/";
 const SPACING: Duration = Duration::from_millis(1100);
 /// How many recordings are looked for on the sources.
 const RECORDINGS: usize = 8;
+/// How many of a metadata source's albums are looked for on the sources.
+const METADATA_ALBUMS: usize = 2;
 
 /// Why a request got no answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -459,6 +461,10 @@ impl Search<'_> {
                 }
             }
         }
+        // Game music MusicBrainz lacks: the metadata sources know its albums.
+        if !self.results.albums.iter().any(|a| a.musicbrainz.is_some()) {
+            self.metadata(search);
+        }
         if let Some(found) = self.musicbrainz(
             "artist",
             &[("query", search), ("dismax", "true"), ("limit", "8")],
@@ -473,6 +479,59 @@ impl Search<'_> {
         }
         self.results.done = true;
         self.show();
+    }
+
+    /// Where MusicBrainz found no album: the songs of the first albums the
+    /// metadata sources (#388) have for `search`, each looked for on the
+    /// sources that play, as a MusicBrainz recording is.
+    fn metadata(&mut self, search: &str) {
+        let sources = (self.host.0.sources.iter())
+            .filter(|s| s.metadata_only() && self.host.usable(s.as_ref()).is_ok())
+            .filter(|s| matches!(s.status(), SourceStatus::Working))
+            .cloned()
+            .collect::<Vec<_>>();
+        for source in sources {
+            if !(self.wanted)() {
+                return;
+            }
+            let id = source.id();
+            let found = self.host.call(id, |s, secret| s.search(search, secret));
+            let albums = match found {
+                Ok(items) => items,
+                Err(err) => {
+                    self.results
+                        .failed
+                        .push(format!("{}: {err}", source.name()));
+                    continue;
+                }
+            };
+            for item in albums.into_iter().take(METADATA_ALBUMS) {
+                let Item::Album(album) = item else { continue };
+                let Ok(album) = self.host.call(id, |s, secret| s.album(&album.id, secret)) else {
+                    continue;
+                };
+                for track in album.tracks.into_iter().take(RECORDINGS) {
+                    if !(self.wanted)() {
+                        return;
+                    }
+                    let want = OnlineSong {
+                        title: track.title,
+                        artist: track.artist.clone(),
+                        album: track.album.clone(),
+                        duration_ms: track.duration_ms,
+                        ..Default::default()
+                    };
+                    let credit = Credit {
+                        shown: track.artist.clone(),
+                        names: vec![track.artist],
+                        aliased: true,
+                        release: track.album,
+                        ..Default::default()
+                    };
+                    self.find(want, credit);
+                }
+            }
+        }
     }
 
     fn show(&mut self) {
@@ -969,6 +1028,7 @@ mod tests {
         kind: Option<SourceKind>,
         isrc: bool,
         links: bool,
+        metadata: bool,
         answers: HashMap<String, Vec<Item>>,
         albums: HashMap<String, Album>,
         asked: Mutex<Vec<String>>,
@@ -989,6 +1049,9 @@ mod tests {
         }
         fn takes_links(&self) -> bool {
             self.links
+        }
+        fn metadata_only(&self) -> bool {
+            self.metadata
         }
         fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
             self.asked.lock().unwrap().push(query.to_owned());
@@ -1065,6 +1128,59 @@ mod tests {
             artist: artist.into(),
             tracks,
         }
+    }
+
+    #[test]
+    fn where_musicbrainz_has_no_album_a_metadata_sources_songs_are_found_on_the_players() {
+        let meta = Arc::new(Fake {
+            id: "meta",
+            metadata: true,
+            answers: [answer(
+                "Chrono",
+                vec![Item::Album(album("/album/1", "Chrono OST", "", vec![]))],
+            )]
+            .into(),
+            albums: [(
+                "/album/1".to_owned(),
+                album(
+                    "/album/1",
+                    "Chrono OST",
+                    "Yasunori Mitsuda",
+                    vec![Track {
+                        album: Some("Chrono OST".into()),
+                        ..song("/album/1#1", "Corridors of Time", "Yasunori Mitsuda", 200.0)
+                    }],
+                ),
+            )]
+            .into(),
+            ..Default::default()
+        });
+        let player = Arc::new(Fake {
+            id: "player",
+            answers: [answer(
+                "Yasunori Mitsuda Corridors of Time",
+                vec![Item::Track(song(
+                    "p1",
+                    "Corridors of Time",
+                    "Yasunori Mitsuda",
+                    201.0,
+                ))],
+            )]
+            .into(),
+            ..Default::default()
+        });
+        let (mb, _) = musicbrainz(&[], 0, 0);
+        let sources = host(&[meta.clone(), player], mb);
+        let found = run(&sources, "Chrono").pop().unwrap();
+        assert_eq!(found.songs.len(), 1);
+        assert_eq!(
+            plays(&found.songs[0]),
+            ["player:p1"],
+            "nothing plays from the metadata source"
+        );
+        assert_eq!(found.songs[0].album.as_deref(), Some("Chrono OST"));
+        // It was never searched for songs as if it played them.
+        assert_eq!(*meta.asked.lock().unwrap(), ["Chrono"]);
     }
 
     #[test]

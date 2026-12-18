@@ -143,6 +143,9 @@ control isn't an add-on: it's the normal code path.
   Cloudflare's challenge, which Motif never solves: you pass it in a
   browser and paste its User-Agent and `cf_clearance` cookie into Settings →
   Sources. A challenge again shows "blocked", changed pages "broken".
+- A game-music database fills MusicBrainz's gaps as a metadata-only source
+  (no audio): its albums' song lists are looked for on the sources that
+  play. Same browser check as the archive; parsers are tested on saved pages.
 - yt-dlp is an optional add-on. It plays the video site's songs, and a link
   from any site it knows (video sites, mix and audio-sharing sites), pasted
   into search, plays at once. A recent system yt-dlp is used if there is

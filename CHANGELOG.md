@@ -5,6 +5,10 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Game music MusicBrainz lacks**: where MusicBrainz knows no album for your
+  search, a game-music database is asked for matching albums, and their songs
+  are looked for on the sources that play. It has no audio of its own; it
+  uses the same browser check as the archive below (Settings → Sources).
 - **A game-music archive**: search it, open albums (listed by game), and
   play songs from it, in FLAC where the site has it. The site only lets
   browsers in, so you pass its check once in your browser and paste the

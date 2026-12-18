@@ -19,7 +19,7 @@ use protocol::{SourceKind, SourceStatus};
 
 use crate::{Album, Item, SignedIn, Source, Track, online::client};
 
-const SITE: &str = "https://downloads.khinsider.com";
+const HOST: &str = "downloads.khinsider.com";
 const ALBUMS: &str = "/game-soundtracks/album/";
 /// Between requests to the site's pages; files come from another host.
 const SPACING: Duration = Duration::from_millis(1500);
@@ -45,16 +45,16 @@ impl From<Fail> for String {
 
 /// What the user's browser earned.
 #[derive(Debug, Clone, PartialEq)]
-struct Clearance {
-    user_agent: String,
-    cookie: String,
+pub(crate) struct Clearance {
+    pub(crate) user_agent: String,
+    pub(crate) cookie: String,
 }
 
 impl Clearance {
     /// What a browser's Network tab gives: a request copied as cURL, or its
     /// raw headers (the cookie is HttpOnly, so no console command reads it).
     /// Falls back to [`Clearance::parse`]'s two lines.
-    fn parse_any(text: &str) -> Result<Self, String> {
+    pub(crate) fn parse_any(text: &str) -> Result<Self, String> {
         let after = |key: &str, stop: &[char]| -> Option<String> {
             let at = text.to_ascii_lowercase().find(key)? + key.len();
             let rest = text[at..].trim_start();
@@ -76,7 +76,7 @@ impl Clearance {
 
     /// Two lines: the browser's User-Agent, then the `cf_clearance` value
     /// (or the whole `cf_clearance=…` pair).
-    fn parse(secret: &str) -> Result<Self, String> {
+    pub(crate) fn parse(secret: &str) -> Result<Self, String> {
         let mut lines = secret.lines().map(str::trim).filter(|l| !l.is_empty());
         let (Some(user_agent), Some(cookie), None) = (lines.next(), lines.next(), lines.next())
         else {
@@ -94,7 +94,10 @@ impl Clearance {
 
 pub(crate) type Pages = Box<dyn Fn(&str, Option<&str>) -> Result<String, Fail> + Send + Sync>;
 
-pub struct Khinsider {
+/// Pages asked for politely: spaced apart, and how the last went noted so
+/// the source can say it is blocked or broken. Shared by the sources that
+/// scrape a site behind the browser check (#379, #388).
+pub(crate) struct Paced {
     pages: Pages,
     /// When the site's last page was asked for.
     last: Mutex<Option<Instant>>,
@@ -102,26 +105,8 @@ pub struct Khinsider {
     health: Mutex<Option<Fail>>,
 }
 
-impl Default for Khinsider {
-    fn default() -> Self {
-        Self::with(Box::new(|path, secret| {
-            let clearance = secret.and_then(|s| Clearance::parse(s).ok());
-            let bytes = http(
-                &format!("{SITE}{path}"),
-                clearance.as_ref(),
-                Duration::from_secs(20),
-            )?;
-            let page = String::from_utf8_lossy(&bytes).into_owned();
-            match is_challenge(&page) {
-                true => Err(Fail::Challenged),
-                false => Ok(page),
-            }
-        }))
-    }
-}
-
-impl Khinsider {
-    pub(crate) fn with(pages: Pages) -> Self {
+impl Paced {
+    pub(crate) fn new(pages: Pages) -> Self {
         Self {
             pages,
             last: Mutex::default(),
@@ -130,7 +115,7 @@ impl Khinsider {
     }
 
     /// Asks for a page, paced, and notes how it went.
-    fn page(&self, path: &str, secret: Option<&str>) -> Result<String, String> {
+    pub(crate) fn page(&self, path: &str, secret: Option<&str>) -> Result<String, String> {
         {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(wait) = last.and_then(|t| SPACING.checked_sub(t.elapsed())) {
@@ -145,7 +130,7 @@ impl Khinsider {
 
     /// Records a failure, or that a request worked (a bad network doesn't
     /// make the source broken, so only the site's own answers count).
-    fn note(&self, fail: Option<&Fail>) {
+    pub(crate) fn note(&self, fail: Option<&Fail>) {
         let mut health = self.health.lock().unwrap_or_else(|e| e.into_inner());
         match fail {
             None => *health = None,
@@ -155,11 +140,70 @@ impl Khinsider {
     }
 
     /// Reports `parsed` as the site changing when it didn't parse.
-    fn parsed<T>(&self, parsed: Result<T, String>) -> Result<T, String> {
+    pub(crate) fn parsed<T>(&self, parsed: Result<T, String>) -> Result<T, String> {
         if let Err(what) = &parsed {
             self.note(Some(&Fail::Changed(what.clone())));
         }
         parsed
+    }
+
+    pub(crate) fn status(&self) -> SourceStatus {
+        match &*self.health.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(Fail::Challenged) => SourceStatus::Blocked,
+            Some(Fail::Changed(reason)) => SourceStatus::Broken {
+                reason: reason.clone(),
+            },
+            _ => SourceStatus::Working,
+        }
+    }
+}
+
+/// How a source's pages are fetched from `host`: with the user's browser
+/// check, a challenge in return being [`Fail::Challenged`].
+pub(crate) fn fetch(host: &'static str) -> Pages {
+    Box::new(move |path, secret| {
+        let clearance = secret.and_then(|s| Clearance::parse(s).ok());
+        let bytes = http(
+            &format!("https://{host}{path}"),
+            host,
+            clearance.as_ref(),
+            Duration::from_secs(20),
+        )?;
+        let page = String::from_utf8_lossy(&bytes).into_owned();
+        match is_challenge(&page) {
+            true => Err(Fail::Challenged),
+            false => Ok(page),
+        }
+    })
+}
+
+pub struct Khinsider {
+    paced: Paced,
+}
+
+impl Default for Khinsider {
+    fn default() -> Self {
+        Self::with(fetch(HOST))
+    }
+}
+
+impl Khinsider {
+    pub(crate) fn with(pages: Pages) -> Self {
+        Self {
+            paced: Paced::new(pages),
+        }
+    }
+
+    fn page(&self, path: &str, secret: Option<&str>) -> Result<String, String> {
+        self.paced.page(path, secret)
+    }
+
+    fn note(&self, fail: Option<&Fail>) {
+        self.paced.note(fail)
+    }
+
+    fn parsed<T>(&self, parsed: Result<T, String>) -> Result<T, String> {
+        self.paced.parsed(parsed)
     }
 
     /// The URL of song `id`'s best file: FLAC if offered.
@@ -192,13 +236,7 @@ impl Source for Khinsider {
     }
 
     fn status(&self) -> SourceStatus {
-        match &*self.health.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(Fail::Challenged) => SourceStatus::Blocked,
-            Some(Fail::Changed(reason)) => SourceStatus::Broken {
-                reason: reason.clone(),
-            },
-            _ => SourceStatus::Working,
-        }
+        self.paced.status()
     }
 
     fn sign_in(&self, credential: &str) -> Result<SignedIn, String> {
@@ -257,7 +295,7 @@ impl Source for Khinsider {
 impl Khinsider {
     fn bytes(&self, url: &str, secret: Option<&str>) -> io::Result<Vec<u8>> {
         let clearance = secret.and_then(|s| Clearance::parse(s).ok());
-        http(url, clearance.as_ref(), Duration::from_secs(300)).map_err(|fail| {
+        http(url, HOST, clearance.as_ref(), Duration::from_secs(300)).map_err(|fail| {
             self.note(Some(&fail));
             io::Error::other(String::from(fail))
         })
@@ -283,14 +321,19 @@ impl ByteSource for Held {
     }
 }
 
-fn http(url: &str, clearance: Option<&Clearance>, timeout: Duration) -> Result<Vec<u8>, Fail> {
+pub(crate) fn http(
+    url: &str,
+    host: &str,
+    clearance: Option<&Clearance>,
+    timeout: Duration,
+) -> Result<Vec<u8>, Fail> {
     use reqwest::header::{COOKIE, USER_AGENT};
     let other = |e: reqwest::Error| Fail::Other(e.to_string());
     let mut ask = client().map_err(Fail::Other)?.get(url).timeout(timeout);
     // The cookie goes to the site only, never to the file host.
     if let Some(c) = clearance {
         ask = ask.header(USER_AGENT, &c.user_agent);
-        if is_site(url) {
+        if is_host(url, host) {
             ask = ask.header(COOKIE, &c.cookie);
         }
     }
@@ -305,13 +348,12 @@ fn http(url: &str, clearance: Option<&Clearance>, timeout: Duration) -> Result<V
     response.bytes().map(|b| b.to_vec()).map_err(other)
 }
 
-/// Whether `url` is on the site's own host, https, exactly (not a look-alike).
-fn is_site(url: &str) -> bool {
-    reqwest::Url::parse(url)
-        .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("downloads.khinsider.com"))
+/// Whether `url` is on `host`, https, exactly (not a look-alike).
+pub(crate) fn is_host(url: &str, host: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(host))
 }
 
-fn is_challenge(page: &str) -> bool {
+pub(crate) fn is_challenge(page: &str) -> bool {
     page.contains("/cdn-cgi/challenge-platform") || page.contains("<title>Just a moment")
 }
 
@@ -446,13 +488,13 @@ fn link(html: &str) -> Option<(String, String)> {
     Some((decode(href), text(html)))
 }
 
-fn between<'a>(s: &'a str, from: &str, to: &str) -> Option<&'a str> {
+pub(crate) fn between<'a>(s: &'a str, from: &str, to: &str) -> Option<&'a str> {
     let s = &s[s.find(from)? + from.len()..];
     s.find(to).map(|end| &s[..end])
 }
 
 /// `html` as text: tags dropped, entities decoded.
-fn text(html: &str) -> String {
+pub(crate) fn text(html: &str) -> String {
     let mut out = String::new();
     let mut tag = false;
     for c in html.chars() {
@@ -466,7 +508,7 @@ fn text(html: &str) -> String {
     decode(out.trim())
 }
 
-fn decode(s: &str) -> String {
+pub(crate) fn decode(s: &str) -> String {
     s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
@@ -475,7 +517,7 @@ fn decode(s: &str) -> String {
 }
 
 /// `3:21` or `1:02:03` as milliseconds.
-fn clock(s: &str) -> Option<u64> {
+pub(crate) fn clock(s: &str) -> Option<u64> {
     let mut secs = 0u64;
     let parts: Vec<&str> = s.trim().split(':').collect();
     if parts.len() < 2 || parts.len() > 3 {
@@ -601,14 +643,14 @@ mod tests {
 
     #[test]
     fn the_cookie_goes_to_the_sites_own_host_only() {
-        assert!(is_site("https://downloads.khinsider.com/a.flac"));
+        assert!(is_host("https://downloads.khinsider.com/a.flac", HOST));
         for url in [
             "https://downloads.khinsider.com.evil.example/x.flac",
             "http://downloads.khinsider.com/x",
             "https://evil.example/downloads.khinsider.com",
             "https://downloads.khinsider.com@evil.example/x",
         ] {
-            assert!(!is_site(url), "{url}");
+            assert!(!is_host(url, HOST), "{url}");
         }
     }
 

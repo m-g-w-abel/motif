@@ -1,0 +1,506 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html dir="ltr" lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<title>Search Results: 11 results found for "vagran" - VGMdb</title>
+
+
+
+
+
+
+
+
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+<meta name="generator" content="VGMdb" />
+
+
+<!-- CSS Stylesheet -->
+<style type="text/css" id="vbulletin_css">
+/**
+* vBulletin 3.8.11 CSS
+* Style: 'Default Style'; Style ID: 1
+*/
+@import url("/forums/clientscript/vbulletin_css/style-c8a06978-00001.css");
+</style>
+<link rel="stylesheet" type="text/css" href="/forums/clientscript/vbulletin_important.css?v=3811" />
+
+
+<link rel="stylesheet" type="text/css" href="/db/vgmdb.css?20210705" />
+<link rel="stylesheet" type="text/css" href="/db/css/vgmdb-colorcode-title.css?20190227" id="colorcode" />
+<link rel="stylesheet" type="text/css" href="/db/jquery.autocomplete.css?20091023" />
+<link rel="stylesheet" type="text/css" href="/db/jquery.jcarousel.css?20091124" />
+<link rel="stylesheet" type="text/css" href="/db/highslide.css?080623" />
+<!--[if lte IE 6]>
+<link rel="stylesheet" type="text/css" href="/db/iepngfix.css" />
+<![endif]-->
+<!-- / CSS Stylesheet -->
+
+<script type="text/javascript" src="https://yui-s.yahooapis.com/2.9.0/build/yahoo-dom-event/yahoo-dom-event.js?v=3811"></script>
+<script type="text/javascript" src="https://yui-s.yahooapis.com/2.9.0/build/connection/connection-min.js?v=3811"></script>
+<script type="text/javascript">
+<!--
+var SESSIONURL = "s=cf650a4fb8f0cef09f9f10feb1ca0c19&";
+var SECURITYTOKEN = "guest";
+var IMGDIR_MISC = "/db/images/misc";
+var vb_disable_ajax = parseInt("1", 10);
+// -->
+</script>
+<script type="text/javascript" src="/forums/clientscript/vbulletin_global.js?v=3811"></script>
+<script type="text/javascript" src="/forums/clientscript/vbulletin_menu.js?v=3811"></script>
+<link rel="alternate" type="application/rss+xml" title="VGMdb Forums RSS Feed" href="/forums/external.php?type=RSS2" />
+
+<script type="text/javascript" src="/db/clientscript/jquery-1.4.min.js"></script>
+<script type="text/javascript" src="/db/clientscript/jquery.compressed.js"></script>
+<script type="text/javascript" src="/db/clientscript/jquery.tristate.js?20100420"></script>
+<script type="text/javascript" src="/db/clientscript/highslide.packed.js?080620"></script>
+<script type="text/javascript" src="/db/clientscript/vgmdb_global.js?0906"></script>
+<link rel="search" type="application/opensearchdescription+xml" title="Search VGMdb" href="/db/search.xml" />
+<link rel="icon" href="/favicon.ico" type="image/vnd.microsoft.icon" />
+<link rel="shortcut icon" href="/favicon.ico" type="image/vnd.microsoft.icon" />
+<script language="javascript" type="text/javascript">
+$(document).ready(function() {
+	var ItemType = new Array;
+	ItemType["0"] = "Album";
+	ItemType["1"] = "Artist";
+	ItemType["2"] = "Organization";
+	hs.showCredits = false;
+	hs.allowMultipleInstances = false;
+	hs.graphicsDir = '/db/highslide/graphics/';
+	function formatItem(row) {
+		return "<span style='float: right; margin-left: 10px' class='tinyfont label'>" + ItemType[row[3]] + " #" + row[1] + "</span>" + row[0];
+	}
+	$('#navoptions a').click(function() {
+		if (!$('#pref_content form').length) {
+			$.ajax({
+				url: '/db/user.php?do=preferences',
+				beforeSend: function() {
+					$('#navoptions').css('visibility', 'hidden').parent('li').css('background', 'transparent url(/db/img/ajax_loader_small.gif) center center no-repeat');
+				},
+				success: function(data) { 
+					$('#navoptions').css('visibility', 'visible').parent('li').css('background', 'transparent url(/db/img/vgmdbsubnav2010.gif) -593px 0 no-repeat');
+					$('#pref_content').html(data.html);
+					$('#pref_content form label.tristate').tristate();
+					$('#pref_content form').ajaxForm({
+						beforeSubmit: function() {
+							$('#pref_content form input[type=submit]').css('visibility', 'hidden').parent('div').css('background', 'transparent url(/db/img/ajax_loader_small.gif) center center no-repeat');
+						},
+						success: function() {
+							$('#pref').slideUp('fast');
+							$('#pref_content form input[type=submit]').css('visibility', 'visible').parent('div').css('background', 'none');
+							$('#navoptions a').blur();
+						}
+					});
+					$('#pref').slideDown('fast');
+				},
+				dataType: 'json'
+			});
+		}
+		else {
+			if ($('#pref').is(':visible')) {
+				$('#pref').slideUp('fast');
+				$('#navoptions a').blur();
+			}
+			else $('#pref').slideDown('fast');
+		}
+		return false;
+	});
+	$("#simplesearch").autocomplete('/db/ajax-autocomplete.php', {
+		minChars: 3,
+		delay: 1000,
+		max: 150,
+		width: 500,
+		scrollHeight: 600,
+		selectFirst: false,
+		formatItem: formatItem
+	}).result(function(event, item) {
+		location.href = item[2];
+	});
+	$('label.tristate').tristate(); // 'sup IRA
+	
+});</script>
+<script type="text/javascript">
+
+  var _gaq = _gaq || [];
+  _gaq.push(['_setAccount', 'UA-4758350-1']);
+  _gaq.push(['_trackPageview']);
+
+  (function() {
+    var ga = document.createElement('script');
+    ga.src = ('https:' == document.location.protocol ? 'https://ssl' : 'http://www') + '.google-analytics.com/ga.js';
+    ga.setAttribute('async', 'true');
+    document.documentElement.firstChild.appendChild(ga);
+  })();
+
+</script>
+<style>
+.alt1_dark {
+    background: #151F30;
+    color: #FFFFFF;
+}
+
+.alt2_dark {
+    background: #252B3F;
+    color: #FFFFFF;
+}
+span.link_doc { display: block; background: transparent url('/db/icons/album-cover.gif') 0 2px no-repeat; padding-left: 14px; margin-bottom: 4px; }
+</style>
+<meta name="keywords" content="VGM, Video Game Music, Game Music, Anime, Animation, OST, Soundtrack, Doujin, database, composer, arranger, discography" />
+<meta name="description" content="VGMdb provides media, tracklist and artist information for video game soundtracks and anime music." />
+<!--<script src="https://www.google.com/jsapi?key=ABQIAAAAW5Jm6vbiPbTj5Ap1mWRO-hRmiAiORCb__-Cp8ud4SQlD6zSexRQRqO1GbMP8gjoWvoSblF5Je8T2pg" type="text/javascript"></script>
+<script type="text/javascript">google.load('search', '1', {language : 'en'});</script>-->
+
+
+<script type="text/javascript" src="/db/clientscript/tail.select.min.js"></script>
+<link rel="stylesheet" type="text/css" href="/db/css/tail.select-dark.css?ver=2" />
+<script type="text/javascript" src="/db/clientscript/vgmdb_artist.js?ver=12"></script>
+
+<style>tr.extracred { display: none; }</style>
+
+<script language="javascript" type="text/javascript">
+$(document).ready(function() {
+	$('textarea.resizable:not(.processed), select.resizable:not(.processed), div.resizable:not(.processed)').TextAreaResizer();
+	
+	
+	if ($('#albumfilter_menu').length > 0) { albumFilter(); }
+	$('#searchtab_album a, #searchtab_artist a, #searchtab_org a, #searchtab_product a, #searchtab_google a').click(function() {
+		$('#searchnav li').removeClass('active');
+		$(this).parent('li').addClass('active');
+		$('#albumresults, #albumfilter, #artistresults, #orgresults, #productresults, #googleresults').hide();
+		$('#' + $(this).attr('rel') + 'results, #' + $(this).attr('rel') + 'filter').show();
+		return false;
+	});
+	$('#searchtab_google a').click(function() {
+		if ($('div.gsc-results').length) return false;
+		var CustomSearchControl = new google.search.CustomSearchControl('001698374257288645236:td7uoa4mkd8');
+		CustomSearchControl.setResultSetSize(google.search.Search.FILTERED_CSE_RESULTSET);
+		CustomSearchControl.draw('googleresultscse');
+		CustomSearchControl.execute("vagran");
+	});
+	function albumFilter() {
+		$('#albumresults table.results tr:not(:first)').hide();
+		$('#albumfilter_menu input:checked').each(function() {
+			$("#albumresults table.results tr[rel='" + $(this).val() + "']").show();
+		});
+		$('#albumresults table.results tr:not(:first):visible:odd').children('td').removeClass('alt1, alt2').addClass('alt1');
+		$('#albumresults table.results tr:not(:first):visible:even').children('td').removeClass('alt1, alt2').addClass('alt2');
+	}
+	$('#albumfilter_menu input:checkbox').change(function() { albumFilter(); });
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	$("#simplesearch").val("vagran");
+	$(".catalog, .albumtitle, .artistname, .orgname").highlight("vagran")
+
+	
+	
+	
+	
+	
+	
+	// shamelessly ripped from Digg
+	var cheatCode = '';
+	var maxCode = 40;
+	$(document).keydown(function(key) {
+		if (cheatCode.length < maxCode) {
+			var k = (key.keyCode == 0) ? key.charCode : key.keyCode;
+			cheatCode = cheatCode + String(k) + ' ';
+			switch (cheatCode) {
+				case '38 40 37 39 65 13 ':
+				window.location='/album/2072';
+				break;
+				case '38 38 40 40 37 39 37 39 66 65 13 ':
+				window.location='/album/3778';
+				break;
+				case '73 68 68 81 68 ':
+				window.location='/album/2950';
+				break;
+			}
+		}
+	});
+});
+</script>
+</head>
+<body style="padding: 0; margin: 0">
+<a name="top"></a>
+<div class="page" style="background-color: #1B273D; height: 100px; width: 100%;">
+<div style="float: right; margin-top: 10px; margin-right: 10px;">
+	<ul class="pipelist tinyfont">
+	
+	<li class="smallfont first-child"><span id="navlogin"><a href="#">Login</a><script type="text/javascript"> vBmenu.register('navlogin'); </script></span></li>
+	<li class="smallfont"><a title="Register a new account" href="/forums/register.php">Register</a></li>
+	
+	</ul>
+</div>
+<div style="white-space: nowrap;">
+<!-- logo -->
+<div style="height: 100px; float: left;"><a href="/"><img src="/db/img/vgmdblogo.png" alt="VGMdb" style="padding: 10px; width: 250px; height: 80px; border: 0" /></a></div>
+<!-- /logo -->
+<!-- top nav -->
+<div style="height: 100px; float: left; position: relative; margin-left: 1px;">
+<ul id="topnav">
+	<li id="nav_album"><a title="Official Albums, Enclosures, Doujins" href="/db/albums.php">Albums</a><a class="buttonSubmit" href="/album/new" title="Submit a new album"><img src="/db/img/button-add-big.png" alt="" /></a></li>
+	<li id="nav_artist"><a title="Composers, Arrangers, Lyricists, Performers" href="/db/artists.php">Artists</a><a class="buttonSubmit" href="/db/artists-submit.php" title="Submit a new artist"><img src="/db/img/button-add-big.png" alt="" /></a></li>
+	<!-- <li id="nav_track"><a title="Instrumentals, Vocals, Sound Effects, Voice Dramas" href="#">Tracks</a></li> -->
+	<li id="nav_label"><a title="Music Labels, Publishers, Organizations and Groups" href="/db/org.php">Labels</a><a class="buttonSubmit" href="/db/org-submit.php" title="Submit a new publisher"><img src="/db/img/button-add-big.png" alt="" /></a></li>
+	<li id="nav_product"><a title="Games, Video, Radio/Drama Programs, Print Publications" href="/db/product.php">Products</a><a class="buttonSubmit" href="/db/product-submit.php" title="Submit a new product"><img src="/db/img/button-add-big.png" alt="" /></a></li>
+	<li id="nav_event"><a title="Conventions, Gatherings and Shows" href="/db/events.php">Events</a><a class="buttonSubmit" href="/db/event-submit.php" title="Submit a new event"><img src="/db/img/button-add-big.png" alt="" /></a></li>
+	<!--li id="nav_podcast"><a title="VGM Decibel, our bi-monthly podcast" href="/cast">Podcast</a></li-->
+</ul>
+</div>
+<!-- / top nav -->
+</div>
+</div>
+<div class="label" style="clear: both; width: 100%; background-color: #2F364F; font-family: Arial">
+<ul id="subnav">
+	<li id="nav_search" style="width: 250px">
+		<form name="navsearch" action="/search" method="get">
+			<div>
+                 <input type="text" class="bginput smallfont ac_input ac_default" name="q" id="simplesearch" maxlength="150" style="width: 160px;" />
+                 <select name="type" style="width: 70px;" >
+                    <option value=""  selected="selected">all</option>
+                    <option value="album" >albums</option>
+                    <option value="artist" >artists</option>
+                    <option value="org" >organizations</option>
+                    <option value="product" >products</option>
+                </select>
+            </div>
+		</form>
+	</li>
+	<li id="nav_advsearch"><a title="More search options" href="/search">Advanced Search</a></li>
+	<li id="nav_update"><a title="Latest submissions and edits" href="/db/recent.php">Updates</a></li>
+	<li id="nav_calendar"><a title="Release schedules" href="/db/calendar.php?year=2021&month=8">Calendar</a></li>
+	<li id="nav_forum"><a title="Community discussions" href="/forums/">Forums</a></li>
+	<li id="nav_market"><a title="Trade with other members" href="/db/marketplace.php?do=view">Marketplace</a></li>
+	<!--li id="nav_users"><a title="User collections" href="/db/collection.php">Users</a></li-->
+	<li id="nav_chat"><a title="Real-time chat" rel="nofollow" href="https://discord.gg/VXgKQUa" target="vgmdbchat">Chat</a></li>
+	
+	<li id="nav_submit"><a title="Submit an album" href="/album/new">Submit Album</a></li>
+	<li id="nav_customize"><span id="navoptions"><a title="Edit your preferences" href="#">Customize</a></span></li>
+</ul>
+</div>
+
+
+	<!-- login form -->
+	<div class="vbmenu_popup" id="navlogin_menu" style="display:none;">
+	<table cellpadding="4" cellspacing="1" border="0"><tr><td style="background: #BBC7CE;">
+	<form action="/forums/login.php?do=login" method="post" onsubmit="md5hash(vb_login_password, vb_login_md5password, vb_login_md5password_utf, 0)">
+	<script type="text/javascript" src="/forums/clientscript/vbulletin_md5.js?v=3811"></script>
+	<table cellpadding="0" cellspacing="3" border="0">
+	<tr>
+		<td class="smallfont"><label for="navbar_username">User Name</label></td>
+		<td><input type="text" class="bginput" style="font-size: 11px" name="vb_login_username" id="navbar_username" size="10" accesskey="u" tabindex="101" value="User Name" onfocus="if (this.value == 'User Name') this.value = '';" /></td>
+		<td class="smallfont" colspan="2" nowrap="nowrap"><label for="cb_cookieuser_navbar"><input type="checkbox" name="cookieuser" value="1" tabindex="103" id="cb_cookieuser_navbar" accesskey="c" />Remember</label></td>
+	</tr><tr>
+		<td class="smallfont"><label for="navbar_password">Password</label></td>
+		<td><input type="password" class="bginput" style="font-size: 11px" name="vb_login_password" id="navbar_password" size="10" tabindex="102" /></td>
+		<td><input type="submit" class="button" value="Log in" tabindex="104" title="Enter your username and password in the boxes provided to login, or click the 'register' button to create a profile for yourself." accesskey="s" /></td>
+	</tr>
+	</table>
+	<input type="hidden" name="s" value="cf650a4fb8f0cef09f9f10feb1ca0c19" />
+	<input type="hidden" name="securitytoken" value="guest" />
+	<input type="hidden" name="do" value="login" />		
+	<input type="hidden" name="vb_login_md5password" />
+	<input type="hidden" name="vb_login_md5password_utf" />
+	</form>
+	</td></tr></table>
+	</div>
+	<!-- / login form -->
+
+
+<!-- content table -->
+<div class="page" style="padding:20px 20px 0 20px">
+
+<div id="pref" style="width: 100%; background-color:#1B273D; margin-bottom: 20px; display: none">
+	<b class="rtop"><b></b></b>
+	<div id="pref_content"></div>
+	<b class="rbot"><b></b></b>
+</div>
+
+
+
+<!-- main page contents -->
+<div style="width: 100%; background-color:#1B273D;">
+	<b class="rtop"><b></b></b>
+	<div style="padding: 6px 10px 10px 10px">
+		<h1 style="float: left;">Search Results</h1>
+		<ul id="searchnav" class="tabnav">
+			<li id="searchtab_album" class="active"><a rel="album" href="#"><h3>Albums</h3>
+			<span class="smallfont time">(8)</span></a></li>
+			<li id="searchtab_artist" ><a rel="artist" href="#"><h3>Artists</h3>
+			<span class="smallfont time">(1)</span></a></li>
+			<li id="searchtab_org" ><a rel="org" href="#"><h3>Labels</h3>
+			<span class="smallfont time">(1)</span></a></li>
+			<li id="searchtab_product" ><a rel="product" href="#"><h3>Products</h3>
+			<span class="smallfont time">(1)</span></a></li>
+			<li id="searchtab_google" ><a rel="google" href="#"><h3>Google</h3></a></li>
+		</ul>
+	</div>
+
+<div id="innermain" style="padding: 0px 20px 14px 20px">
+<div style="background-color: #2F364F; clear: both">
+<b class="rtop"><b></b></b>
+
+
+
+<div id="albumresults" style="padding: 6px 10px 6px 10px;">
+
+
+
+<h3 class="label">8 album results for "vagran"</h3>
+
+<table class="results" border="0" cellpadding="0" cellspacing="0" width="100%">
+<tr>
+<td style="padding-left: 4px;"><a href="search?q=vagran&amp;field=cn"><h4>CATALOG</h4></a></td>
+<td style="padding-left: 4px;">&nbsp;</td>
+<td style="padding-left: 4px; width: 75%"><a href="search?q=vagran&amp;field=title&amp;order=desc"><h4>ALBUM TITLE</h4></a></td>
+<td style="padding-right: 4px; text-align:right;"><a href="search?q=vagran&amp;field=date"><h4>RELEASED</h4></a></td>
+<td style="padding-right: 4px; text-align:right;"><h4>MEDIA FORMAT</h4></td>
+</tr>
+<tbody>
+<tr rel='rel_invalid'><td class='alt2' style='padding: 4px; font-size:9pt' nowrap='nowrap'><span class="catalog album-game">MCOL-0038</span></td><td class='alt2' style='padding: 4px' align='right' nowrap='nowrap'></td><td class='alt2' style='padding: 4px; font-size:9pt'><a class="albumtitle album-game" href="https://vgmdb.net/album/71068" title='The Vagrant Original Game Soundtrack'><span class="albumtitle" lang="en" style="display:inline">The Vagrant Original Game Soundtrack</span><span class="albumtitle" lang="ja" style="display:none"><em> / </em>The Vagrant Original Game Soundtrack</span><span class="albumtitle" lang="ja-Latn" style="display:none"><em> / </em>The Vagrant Original Game Soundtrack</span></a></td><td class='alt2' style='padding: 4px; font-size:9pt; text-align: right'  nowrap='nowrap'><a title="View albums released on Sep 05, 2017" href="/db/calendar.php?year=2017&month=9#20170905">Sep 05, 2017</a></td><td class='alt2' style='padding: 4px; font-size:9pt; text-align: right' nowrap='nowrap'>Digital</td></tr>
+<tr rel='rel_invalid'><td class='alt1' style='padding: 4px; font-size:9pt' nowrap='nowrap'><span class="catalog album-bootleg">GM-311~2</span></td><td class='alt1' style='padding: 4px' align='right' nowrap='nowrap'><img alt="Child album" class="inlineimg" src="/db/icons/album-reprint.gif" width="15" height="15" /></td><td class='alt1' style='padding: 4px; font-size:9pt'><a class="albumtitle album-bootleg" href="https://vgmdb.net/album/15634" title='Vagrant Story Original Soundtrack'><span class="albumtitle" lang="en" style="display:inline">Vagrant Story Original Soundtrack</span><span class="albumtitle" lang="ja" style="display:none"><em> / </em>ベイグラントストーリー　オリジナル・サウンドトラック</span><span class="albumtitle" lang="ja-Latn" style="display:none"><em> / </em>Vagrant Story Original Soundtrack</span></a></td><td class='alt1' style='padding: 4px; font-size:9pt; text-align: right'  nowrap='nowrap'>2000</td><td class='alt1' style='padding: 4px; font-size:9pt; text-align: right' nowrap='nowrap'>2 CD</td></tr>
+<tr rel='rel_invalid'><td class='alt2' style='padding: 4px; font-size:9pt' nowrap='nowrap'><span class="catalog album-bootleg">MICA-0368~9</span></td><td class='alt2' style='padding: 4px' align='right' nowrap='nowrap'><img alt="Child album" class="inlineimg" src="/db/icons/album-reprint.gif" width="15" height="15" /></td><td class='alt2' style='padding: 4px; font-size:9pt'><a class="albumtitle album-bootleg" href="https://vgmdb.net/album/17890" title='Vagrant Story Original Soundtrack'><span class="albumtitle" lang="en" style="display:inline">Vagrant Story Original Soundtrack</span><span class="albumtitle" lang="ja" style="display:none"><em> / </em>ベイグラントストーリー　オリジナル・サウンドトラック</span><span class="albumtitle" lang="ja-Latn" style="display:none"><em> / </em>Vagrant Story Original Soundtrack</span></a></td><td class='alt2' style='padding: 4px; font-size:9pt; text-align: right'  nowrap='nowrap'>2004</td><td class='alt2' style='padding: 4px; font-size:9pt; text-align: right' nowrap='nowrap'>CD</td></tr>
+<tr rel='rel_invalid'><td class='alt1' style='padding: 4px; font-size:9pt' nowrap='nowrap'><span class="catalog album-game">N/A</span></td><td class='alt1' style='padding: 4px' align='right' nowrap='nowrap'></td><td class='alt1' style='padding: 4px; font-size:9pt'><a class="albumtitle album-game" href="https://vgmdb.net/album/104505" title='Vagrant Story Piano Collections '><span class="albumtitle" lang="en" style="display:inline">Vagrant Story Piano Collections </span><span class="albumtitle" lang="ja" style="display:none"><em> / </em>Fantasy on Themes from &quot;Vagrant Story&quot;</span><span class="albumtitle" lang="ja-Latn" style="display:none"><em> / </em>Vagrant Story Piano Collections </span></a></td><td class='alt1' style='padding: 4px; font-size:9pt; text-align: right'  nowrap='nowrap'><a title="View albums released on Sep 28, 2020" href="/db/calendar.php?year=2020&month=9#20200928">Sep 28, 2020</a></td><td class='alt1' style='padding: 4px; font-size:9pt; text-align: right' nowrap='nowrap'>Digital</td></tr>
+<tr rel='rel_invalid'><td class='alt2' style='padding: 4px; font-size:9pt' nowrap='nowrap'><span class="catalog album-bonus">STEG-03027</span></td><td class='alt2' style='padding: 4px' align='right' nowrap='nowrap'></td><td class='alt2' style='padding: 4px; font-size:9pt'><a class="albumtitle album-bonus" href="https://vgmdb.net/album/18643" title='Vagrants Original Sound Track'><span class="albumtitle" lang="en" style="display:inline">Vagrants Original Sound Track</span><span class="albumtitle" lang="ja" style="display:none"><em> / </em>Vagrants Original Sound Track</span><span class="albumtitle" lang="ja-Latn" style="display:none"><em> / </em>Vagrants Original Sound Track</span></a></td><td class='alt2' style='padding: 4px; font-size:9pt; text-align: right'  nowrap='nowrap'><a title="View albums released on Dec 28, 2003" href="/db/calendar.php?year=2003&month=12#20031228">Dec 28, 2003</a></td><td class='alt2' style='padding: 4px; font-size:9pt; text-align: right' nowrap='nowrap'>CD</td></tr>
+<tr rel='rel_invalid'><td class='alt1' style='padding: 4px; font-size:9pt' nowrap='nowrap'><span class="catalog album-game">STEG-03024</span></td><td class='alt1' style='padding: 4px' align='right' nowrap='nowrap'></td><td class='alt1' style='padding: 4px; font-size:9pt'><a class="albumtitle album-game" href="https://vgmdb.net/album/18642" title='Vagrants Theme Song CD'><span class="albumtitle" lang="en" style="display:inline">Vagrants Theme Song CD</span><span class="albumtitle" lang="ja" style="display:none"><em> / </em>Vagrants Theme Song CD</span><span class="albumtitle" lang="ja-Latn" style="display:none"><em> / </em>Vagrants Theme Song CD</span></a></td><td class='alt1' style='padding: 4px; font-size:9pt; text-align: right'  nowrap='nowrap'><a title="View albums released on Dec 26, 2003" href="/db/calendar.php?year=2003&month=12#20031226">Dec 26, 2003</a></td><td class='alt1' style='padding: 4px; font-size:9pt; text-align: right' nowrap='nowrap'>CD</td></tr>
+<tr rel='rel_invalid'><td class='alt2' style='padding: 4px; font-size:9pt' nowrap='nowrap'><span class="catalog album-game">SSCX-10042</span></td><td class='alt2' style='padding: 4px' align='right' nowrap='nowrap'></td><td class='alt2' style='padding: 4px; font-size:9pt'><a class="albumtitle album-game" href="https://vgmdb.net/album/28" title='VAGRANTSTORY Original Soundtrack'><span class="albumtitle" lang="en" style="display:inline">VAGRANTSTORY Original Soundtrack</span><span class="albumtitle" lang="ja" style="display:none"><em> / </em>ベイグラントストーリー オリジナル・サウンドトラック</span><span class="albumtitle" lang="ja-Latn" style="display:none"><em> / </em>VAGRANTSTORY Original Soundtrack</span></a></td><td class='alt2' style='padding: 4px; font-size:9pt; text-align: right'  nowrap='nowrap'><a title="View albums released on Mar 08, 2000" href="/db/calendar.php?year=2000&month=3#20000308">Mar 08, 2000</a></td><td class='alt2' style='padding: 4px; font-size:9pt; text-align: right' nowrap='nowrap'>2 CD</td></tr>
+<tr rel='rel_invalid'><td class='alt1' style='padding: 4px; font-size:9pt' nowrap='nowrap'><span class="catalog album-game">SQEX-10068~9</span></td><td class='alt1' style='padding: 4px' align='right' nowrap='nowrap'></td><td class='alt1' style='padding: 4px; font-size:9pt'><a class="albumtitle album-game" href="https://vgmdb.net/album/307" title='VAGRANTSTORY Original Soundtrack'><span class="albumtitle" lang="en" style="display:inline">VAGRANTSTORY Original Soundtrack</span><span class="albumtitle" lang="ja" style="display:none"><em> / </em>ベイグラントストーリー　オリジナル・サウンドトラック</span><span class="albumtitle" lang="ja-Latn" style="display:none"><em> / </em>VAGRANTSTORY Original Soundtrack</span></a></td><td class='alt1' style='padding: 4px; font-size:9pt; text-align: right'  nowrap='nowrap'><a title="View albums released on Mar 24, 2006" href="/db/calendar.php?year=2006&month=3#20060324">Mar 24, 2006</a></td><td class='alt1' style='padding: 4px; font-size:9pt; text-align: right' nowrap='nowrap'>2 CD</td></tr>
+
+</tbody></table>
+<br /><span class="smallfont">Source Category: <span style="color: #CEFFFF">Game</span>, <span style="color: yellowgreen">Animation</span>, <span style="color: white">Publication</span>, <span style="color: silver">Audio Drama</span>, <span style="color: #0FFFFF">Live Action</span>, <span style="color: pink">Tokusatsu/Puppetry</span>, <span style="color: #D2B48C">Multimedia Franchise</span>, <span style="color: violet">Demo Scene</span>, <span style="color: cadetblue">Event</span>, <span style="color: #00BFFF">Artist Works</span><br />Extra Classification: <span style="color: yellow">Enclosure/Promo</span>, <span style="color: orange">Doujin/Indie</span>, <span style="color: seagreen">Delayed/Cancelled</span>, <span style="color: tomato">Bootleg</span></span>
+</div>
+
+<div id="artistresults" style="padding: 6px 10px 6px 10px;display:none">
+
+<h3 class="label">1 artist results for "vagran"</h3>
+
+<table class="results" border="0" cellpadding="0" cellspacing="0" width="100%">
+<tr><td style="padding-left: 4px;"><h4>ARTIST</h4></td></tr>
+<tbody>
+<tr><td class='alt2 artistname' style='padding: 4px; font-size:9pt'><a href='/artist/7195'>Samuel Day</a> <span class='label'> / The Vagrance</span></td></tr>
+
+</tbody></table>
+</div>
+
+<div id="orgresults" style="padding: 6px 10px 6px 10px;display:none">
+
+<h3 class="label">1 label results for "vagran"</h3>
+
+<table class="results" border="0" cellpadding="0" cellspacing="0" width="100%">
+<tr><td style="padding-left: 4px;"><h4>ORGANIZATION</h4></td></tr>
+<tbody>
+<tr><td class='alt2 orgname' style='padding: 4px; font-size:9pt'><a href='/org/203'>VAGRANCY</a> <span class='label'></span></td></tr>
+
+</tbody></table>
+</div>
+
+<div id="productresults" style="padding: 6px 10px 6px 10px;display:none">
+
+<h3 class="label">1 product results for "vagran"</h3>
+
+<table class="results" border="0" cellpadding="0" cellspacing="0" width="100%">
+<tr><td style="padding-left: 4px; width:95%"><a href="search?q=vagran&amp;tab=product&amp;field=title"><h4>PRODUCT</h4></a></td>
+<td style="padding-left: 4px;"><a href="search?q=vagran&amp;tab=product&amp;field=date"><h4>RELEASED</h4></a></td></tr>
+<tbody>
+<tr><td class='alt2 productname' style='padding: 4px; font-size:9pt'><a href='/product/427'><span style="color:#CEFFFF"><span class="productname" lang="en" style="display:inline">Vagrant Story</span><span style="display:none"><em> / </em></span><span class="productname" lang="ja" style="display:none">ベイグラントストーリー</span><span style="display:none"><em> / </em></span><span class="productname" lang="ja-Latn" style="display:none">Vagrant Story</span></span></a></td><td class='alt2' style='padding: 4px; font-size:9pt; text-align: right' nowrap="nowrap"><a title="View products released on Feb 10, 2000" href="/db/calendar.php?type=product&year=2000&month=2#2000210">Feb 10, 2000</a></td></tr>
+
+</tbody></table>
+<br /><span class="smallfont">Product Medium: <span style="color: #CEFFFF">Game</span>, <span style="color: yellowgreen">Animation</span>, <span style="color: silver">Radio &amp; Drama</span>, <span style="color: white">Print Publication</span>, <span style="color: violet">Goods</span>, <span style="color: #0FFFFF">Live Action</span>, <span style="color: pink">Tokusatsu/Puppetry</span>, <span style="color: #D2B48C">Multimedia Franchise</span>, <span style="color: #00BFFF">Other</span>, <span style="color: yellow">Franchise</span>, <span style="color: orange">Meta-franchise</span></span>
+</div>
+
+<div id="googleresults" style="padding: 6px 10px 6px 10px;display:none">
+
+<h3 class="label">Google Custom Search</h3>
+
+<div id="googleresultscse">
+<script>
+  (function() {
+    var cx = '001698374257288645236:td7uoa4mkd8';
+    var gcse = document.createElement('script');
+    gcse.type = 'text/javascript';
+    gcse.async = true;
+    gcse.src = 'https://cse.google.com/cse.js?cx=' + cx;
+    var s = document.getElementsByTagName('script')[0];
+    s.parentNode.insertBefore(gcse, s);
+  })();
+</script>
+<gcse:search></gcse:search>
+</div>
+</div>
+
+<b class="rbot"><b></b></b>
+</div>
+
+	</div>
+	<b class="rbot"><b></b></b>
+</div>
+<!-- / main page contents -->
+
+</div>
+<!-- /content area table -->
+<div style="clear: both; height: 20px"></div>
+
+<div class="alt1" style="width: 100%">
+<div id="footer">
+<div style="padding: 20px 10px 0 200px">
+
+
+
+	<div style="float: right; text-align: right; font-family: Arial;" class="label">
+		<a href="/about">About Us</a> &bull;
+		<a href="/faq">F.A.Q.</a> &bull;
+		<a href="/forums/sendmessage.php?s=cf650a4fb8f0cef09f9f10feb1ca0c19" rel="nofollow" accesskey="9">Contact Us</a> &bull;
+		<a href="/db/statistics.php" rel="nofollow">Statistics</a> &bull;
+		<a href="https://vgmdb.net">Home</a>
+
+		<div class="smallfont" style="font-family: Arial; margin-top: 10px">
+		
+		
+		
+		<a href="/forums/archive/index.php">Archive</a> &bull;
+		
+		<a href="/privacy">Privacy Statement</a> &bull;
+		
+		<a href="#top" onclick="self.scrollTo(0, 0); return false;">Top</a>
+		</div>
+
+	<div style="margin-top: 10px"><form action="index.php" method="get">
+	
+	
+	
+
+	</form></div>
+	</div>
+
+	<div class="label">
+		<h3>VGMdb 1.4</h3>
+		<div class="smallfont"><!-- Do not remove this copyright notice -->
+		
+		<!-- Do not remove this copyright notice --></div>
+		<div class="smallfont">Site code and design copyright VGMdb.net</div>
+		<div class="smallfont">Site material is property of their respective owners.</div>
+		<div class="smallfont">All times are GMT -8. The time now is <span class="time">11:29 AM</span>.</div>
+	</div>
+
+
+
+
+
+</div></div></div>
+
+
+<script type="text/javascript">
+<!--
+	// Main vBulletin Javascript Initialization
+	vBulletin_init();
+//-->
+</script>
+</body>
+</html>

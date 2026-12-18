@@ -8,6 +8,7 @@ mod khinsider;
 mod links;
 mod online;
 mod tone;
+mod vgmdb;
 mod youtube;
 mod ytdlp;
 
@@ -32,6 +33,7 @@ pub use khinsider::Khinsider;
 pub use links::Links;
 pub use online::{MusicBrainz, is_link};
 pub use tone::Tone;
+pub use vgmdb::Vgmdb;
 pub use youtube::YouTube;
 
 /// Which sources are off and who is signed in, kept in the data directory.
@@ -47,6 +49,7 @@ pub fn built_in(dir: &Path) -> Vec<Arc<dyn Source>> {
         Arc::new(YouTube::new(dir.join("youtube"))),
         Arc::new(Links::new(dir.join("links"))),
         Arc::new(Khinsider::default()),
+        Arc::new(Vgmdb::default()),
     ];
     if cfg!(debug_assertions) {
         sources.push(Arc::new(Tone::new("tone", true)));
@@ -120,6 +123,12 @@ pub trait Source: Send + Sync + 'static {
     /// Where it goes in the order songs play from ([`Ranking`]).
     fn kind(&self) -> SourceKind {
         SourceKind::OtherWeb
+    }
+
+    /// Whether it has songs' details only, no audio: it is asked about
+    /// albums and their songs, which play from the sources that can (#388).
+    fn metadata_only(&self) -> bool {
+        false
     }
 
     /// Whether it plays only once signed in.
@@ -461,6 +470,9 @@ impl Sources {
     fn ready(&self, source: &dyn Source) -> Result<(), String> {
         self.usable(source)?;
         let name = source.name();
+        if source.metadata_only() {
+            return Err(format!("{name} has no audio"));
+        }
         match source.status() {
             SourceStatus::Working | SourceStatus::NeedsSignIn | SourceStatus::BotCheck => Ok(()),
             SourceStatus::NeedsAddOn { add_on } => Err(format!("{name} needs the {add_on} add-on")),
