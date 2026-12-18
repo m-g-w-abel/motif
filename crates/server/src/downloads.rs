@@ -226,13 +226,16 @@ async fn download(
         true => "opus".into(),
         false => wanted.extension(),
     };
-    let name = library.download_folder().join(&wanted.name);
+    let folder = library.download_folder();
     let (library, wanted, store) = (library.clone(), wanted.clone(), pairing.store());
     tokio::task::spawn_blocking(move || {
-        let to = save(&fetched, &name, &ext, encoded).map_err(|(to, err)| match err.kind() {
-            std::io::ErrorKind::StorageFull => "the disk is full".to_string(),
-            _ => format!("can't save {}: {err}", to.display()),
-        })?;
+        let to =
+            save(&fetched, &folder, &wanted.name, &ext, encoded).map_err(|(to, err)| match err
+                .kind()
+            {
+                std::io::ErrorKind::StorageFull => "the disk is full".to_string(),
+                _ => format!("can't save {}: {err}", to.display()),
+            })?;
         match encoded {
             true => {
                 let _ = std::fs::remove_file(fetched.with_extension("have"));
@@ -291,10 +294,11 @@ async fn cover(
     image
 }
 
-/// Saves `fetched` as `name.ext`, or under the next [`free`] name: where it
-/// went, or where it failed to.
+/// Saves `fetched` as `folder/name.ext`, or under the next [`free`] name:
+/// where it went, or where it failed to.
 fn save(
     fetched: &Path,
+    folder: &Path,
     name: &Path,
     ext: &str,
     encoded: bool,
@@ -303,13 +307,41 @@ fn save(
     // writes it at a time, so none takes the path another just picked.
     static SAVING: Mutex<()> = Mutex::new(());
     let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-    let to = free(name, ext);
+    let to = free(&in_folders_there(folder, name), ext);
     let saved = match encoded {
         true => place(fetched, &to),
         // The original's file may be open for playing too: it stays for that.
         false => share(fetched, &to),
     };
     saved.map(|()| to.clone()).map_err(|err| (to, err))
+}
+
+/// `folder/name`, each folder of `name` spelt as one already there that
+/// differs only in case: the storage may ignore case (Android's does) and put
+/// the copy there anyway, and the path noted must be the one it scans (#421).
+fn in_folders_there(folder: &Path, name: &Path) -> PathBuf {
+    let mut at = folder.to_path_buf();
+    let mut parts = name.components().peekable();
+    while let Some(part) = parts.next() {
+        let part = part.as_os_str();
+        let wanted = part.to_string_lossy().to_lowercase();
+        let there = match parts.peek() {
+            Some(_) => std::fs::read_dir(&at).ok().and_then(|entries| {
+                let names: Vec<_> = entries.flatten().map(|e| e.file_name()).collect();
+                let same = names.iter().find(|n| n.as_os_str() == part);
+                same.or_else(|| {
+                    names
+                        .iter()
+                        .find(|n| n.to_string_lossy().to_lowercase() == wanted)
+                })
+                .cloned()
+            }),
+            // The file's own name: [`free`] picks it.
+            None => None,
+        };
+        at.push(there.as_deref().unwrap_or(part));
+    }
+    at
 }
 
 /// `name.ext`, or `name (2).ext` and so on if that is taken.
@@ -722,18 +754,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("motif-dl-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let name = dir.join("Album/01 Song");
         const THREADS: usize = 8;
         for round in 0..20 {
             let start = std::sync::Barrier::new(THREADS);
             std::thread::scope(|s| {
                 for n in 0..THREADS {
-                    let (start, name, dir) = (&start, &name, &dir);
+                    let (start, dir) = (&start, &dir);
                     s.spawn(move || {
                         let fetched = dir.join(format!("{round}-{n}"));
                         std::fs::write(&fetched, [n as u8]).unwrap();
                         start.wait();
-                        save(&fetched, name, "opus", n % 2 == 0).unwrap();
+                        save(
+                            &fetched,
+                            dir,
+                            Path::new("Album/01 Song"),
+                            "opus",
+                            n % 2 == 0,
+                        )
+                        .unwrap();
                     });
                 }
             });
@@ -749,6 +787,26 @@ mod tests {
             );
             std::fs::remove_dir_all(dir.join("Album")).unwrap();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_goes_into_the_folder_already_there_in_another_case() {
+        let dir = std::env::temp_dir().join(format!("motif-dl-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("My Band/Other")).unwrap();
+        let fetched = dir.join("fetched");
+        std::fs::write(&fetched, b"x").unwrap();
+        let to = save(
+            &fetched,
+            &dir,
+            Path::new("my band/Album/01 Song"),
+            "opus",
+            true,
+        )
+        .unwrap();
+        assert_eq!(to, dir.join("My Band/Album/01 Song.opus"));
+        assert!(!dir.join("my band").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
