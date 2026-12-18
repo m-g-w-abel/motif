@@ -4,6 +4,7 @@
 //! engine knows none of this: the server's resolver asks [`Sources::stream`].
 
 mod addon;
+mod khinsider;
 mod links;
 mod online;
 mod tone;
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 pub use addon::{COMPANION_PAGE, Companion, set_companion};
+pub use khinsider::Khinsider;
 pub use links::Links;
 pub use online::{MusicBrainz, is_link};
 pub use tone::Tone;
@@ -44,6 +46,7 @@ pub fn built_in(dir: &Path) -> Vec<Arc<dyn Source>> {
     let mut sources: Vec<Arc<dyn Source>> = vec![
         Arc::new(YouTube::new(dir.join("youtube"))),
         Arc::new(Links::new(dir.join("links"))),
+        Arc::new(Khinsider::default()),
     ];
     if cfg!(debug_assertions) {
         sources.push(Arc::new(Tone::new("tone", true)));

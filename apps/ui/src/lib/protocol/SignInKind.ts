@@ -7,4 +7,4 @@ export type SignInKind = { "kind": "password" } | { "kind": "youtube",
 /**
  * The browsers with a cookie store on the engine's computer.
  */
-browsers: Array<string>, };
+browsers: Array<string>, } | { "kind": "clearance" };

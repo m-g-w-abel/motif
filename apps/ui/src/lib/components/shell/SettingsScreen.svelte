@@ -1170,6 +1170,26 @@
                   <p class="status">Off until set. Only for when YouTube asks this device to prove it isn't a bot: {androidStorage() ? 'sign in on YouTube’s page' : 'Motif reads the browser’s YouTube sign-in on the computer running it'}, or imports a cookies.txt exported from a browser signed in to YouTube. Either is checked for a YouTube sign-in first. Only YouTube gets them.</p>
                   {#if !androidStorage() && !browsers.length}<p class="status">No browser Motif can read a sign-in from was found on the computer running it; import a cookies.txt instead.</p>{/if}
                 {/if}
+              {:else if source.sign_in?.kind === 'clearance'}
+                {#if source.user}
+                  <div class="actions">
+                    <p class="status">{source.user}.</p>
+                    <button class="button" onclick={() => engine.setSource({ source: source.id, sign_in: '' })}>Forget it</button>
+                  </div>
+                {:else}
+                  <p class="status">The site only lets browsers in. Open it in your browser, pass its check, then paste two lines here: the browser’s User-Agent (type <code>navigator.userAgent</code> in the developer console) and the value of its <code>cf_clearance</code> cookie. Only that site gets them, and they stop working when the site asks again.</p>
+                  <form
+                    class="actions token"
+                    onsubmit={(e) => {
+                      e.preventDefault();
+                      engine.setSource({ source: source.id, sign_in: sourcePasswords[source.id]?.trim() ?? '' });
+                      sourcePasswords[source.id] = '';
+                    }}
+                  >
+                    <textarea class="select" rows="2" autocomplete="off" spellcheck="false" placeholder={'User-Agent\ncf_clearance value'} aria-label="{source.name} browser check" bind:value={sourcePasswords[source.id]}></textarea>
+                    <button class="button" disabled={!sourcePasswords[source.id]?.trim()}>Use it</button>
+                  </form>
+                {/if}
               {:else if source.sign_in?.kind === 'password'}
                 {#if source.user}
                   <div class="actions">

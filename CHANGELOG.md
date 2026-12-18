@@ -5,6 +5,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **A game-music archive**: search it, open albums (listed by game), and
+  play songs from it, in FLAC where the site has it. The site only lets
+  browsers in, so you pass its check once in your browser and paste what
+  that gave you into Settings → Sources; when the site asks again, or
+  changes, Sources says so. Songs can be saved as real files.
 - **Skipped parts leave the song's time**: when the parts of a music video
   that aren't music are skipped, the song is as long as what plays: the bar
   starts at 0:00 and ends at the end, and the media controls and anyone

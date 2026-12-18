@@ -137,6 +137,12 @@ control isn't an add-on: it's the normal code path.
   the decoder plays and seeks in the song's own time, so the bar, the OS
   media controls and listening guests all see the shorter song. Pasted links
   from the video site skip them too.
+- A game-music archive is a second source, scraped from its pages (parsers
+  are tested against saved pages, never the live site) and offering FLAC
+  where it has it, saved as real files on request. It sits behind
+  Cloudflare's challenge, which Motif never solves: you pass it in a
+  browser and paste its User-Agent and `cf_clearance` cookie into Settings →
+  Sources. A challenge again shows "blocked", changed pages "broken".
 - yt-dlp is an optional add-on. It plays the video site's songs, and a link
   from any site it knows (video sites, mix and audio-sharing sites), pasted
   into search, plays at once. A recent system yt-dlp is used if there is

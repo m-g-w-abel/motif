@@ -622,6 +622,9 @@ pub enum SignInKind {
         /// The browsers with a cookie store on the engine's computer.
         browsers: Vec<String>,
     },
+    /// A site's browser check, passed once in a browser (#379): its
+    /// User-Agent, then its `cf_clearance` cookie, as two lines.
+    Clearance,
 }
 
 /// A setting of one source, on or off.
