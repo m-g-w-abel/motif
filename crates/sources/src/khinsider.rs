@@ -70,6 +70,9 @@ impl Clearance {
                 user_agent,
                 cookie: format!("cf_clearance={value}"),
             }),
+            None if text.to_ascii_lowercase().contains("user-agent:") => Err(
+                "that request has no cf_clearance cookie: pass the site's check in the browser first, then copy a request to the site itself".into(),
+            ),
             None => Self::parse(text),
         }
     }
@@ -643,8 +646,9 @@ mod tests {
             assert_eq!(c.cookie, "cf_clearance=tok-en.1_2", "{text}");
             assert_eq!(c.user_agent, "Mozilla/5.0 (X11) Firefox/1", "{text}");
         }
-        // No cookie in it: not taken for a sign-in.
-        assert!(Clearance::parse_any("curl 'x' -H 'user-agent: A'").is_err());
+        // No cookie in it: not taken for a sign-in, and told so.
+        let err = Clearance::parse_any("curl 'x' -H 'user-agent: A'").unwrap_err();
+        assert!(err.contains("no cf_clearance cookie"), "{err}");
         assert!(Clearance::parse_any("").is_err());
     }
 
