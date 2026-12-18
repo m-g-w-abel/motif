@@ -9,7 +9,7 @@
 
 use std::{
     io::{self, Cursor, Read, Seek},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -217,15 +217,16 @@ impl Source for Khinsider {
         Ok(Opened::Bytes(Box::new(Held(Cursor::new(bytes)))))
     }
 
-    /// Writes the file the site offers (FLAC if it has one) to `to`, with
-    /// `to`'s extension changed to the file's own.
-    fn save(&self, id: &str, to: &Path, secret: Option<&str>) -> io::Result<()> {
+    /// Writes the file the site offers (FLAC if it has one) to `to` with the
+    /// file's own extension added, and returns that path.
+    fn save(&self, id: &str, to: &Path, secret: Option<&str>) -> io::Result<PathBuf> {
         let url = self.file(id, secret).map_err(io::Error::other)?;
         let bytes = self.bytes(&url, secret)?;
-        let to = to.with_extension(extension(&url));
-        let part = to.with_extension("part");
+        let to = appended(to, extension(&url));
+        let part = appended(&to, "part");
         std::fs::write(&part, bytes)?;
-        std::fs::rename(&part, &to)
+        std::fs::rename(&part, &to)?;
+        Ok(to)
     }
 }
 
@@ -265,7 +266,7 @@ fn http(url: &str, clearance: Option<&Clearance>, timeout: Duration) -> Result<V
     // The cookie goes to the site only, never to the file host.
     if let Some(c) = clearance {
         ask = ask.header(USER_AGENT, &c.user_agent);
-        if url.starts_with(SITE) {
+        if is_site(url) {
             ask = ask.header(COOKIE, &c.cookie);
         }
     }
@@ -280,6 +281,12 @@ fn http(url: &str, clearance: Option<&Clearance>, timeout: Duration) -> Result<V
     response.bytes().map(|b| b.to_vec()).map_err(other)
 }
 
+/// Whether `url` is on the site's own host, https, exactly (not a look-alike).
+fn is_site(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("downloads.khinsider.com"))
+}
+
 fn is_challenge(page: &str) -> bool {
     page.contains("/cdn-cgi/challenge-platform") || page.contains("<title>Just a moment")
 }
@@ -290,6 +297,14 @@ fn checked(id: &str) -> Result<String, String> {
         true => Ok(id.to_owned()),
         false => Err(format!("{id:?} isn't a page of this source")),
     }
+}
+
+/// `path` with `.ext` added (a dot in the name is part of the name).
+fn appended(path: &Path, ext: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(ext);
+    name.into()
 }
 
 fn extension(url: &str) -> &'static str {
@@ -558,6 +573,29 @@ mod tests {
         fixed.note(Some(&Fail::Changed("x".into())));
         fixed.album("/game-soundtracks/album/x", None).unwrap();
         assert_eq!(fixed.status(), SourceStatus::Working);
+    }
+
+    #[test]
+    fn the_cookie_goes_to_the_sites_own_host_only() {
+        assert!(is_site("https://downloads.khinsider.com/a.flac"));
+        for url in [
+            "https://downloads.khinsider.com.evil.example/x.flac",
+            "http://downloads.khinsider.com/x",
+            "https://evil.example/downloads.khinsider.com",
+            "https://downloads.khinsider.com@evil.example/x",
+        ] {
+            assert!(!is_site(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_dot_in_the_name_is_kept_when_saving() {
+        let to = Path::new("/m/Vol. 2");
+        assert_eq!(appended(to, "flac"), Path::new("/m/Vol. 2.flac"));
+        assert_eq!(
+            appended(&appended(to, "flac"), "part"),
+            Path::new("/m/Vol. 2.flac.part")
+        );
     }
 
     #[test]

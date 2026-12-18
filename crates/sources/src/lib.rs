@@ -190,8 +190,9 @@ pub trait Source: Send + Sync + 'static {
     /// stream URLs are found here, not when the song is queued.
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened>;
 
-    /// Saves song `id` as a file at `to`, where the site allows it.
-    fn save(&self, _id: &str, _to: &Path, _secret: Option<&str>) -> io::Result<()> {
+    /// Saves song `id` as a file named `to` plus the extension of the audio
+    /// the site gave, where it allows it; returns the path written.
+    fn save(&self, _id: &str, _to: &Path, _secret: Option<&str>) -> io::Result<PathBuf> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
