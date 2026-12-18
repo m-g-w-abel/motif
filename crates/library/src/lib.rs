@@ -1404,11 +1404,23 @@ fn groups(
 }
 
 /// Where the library and engine keep their data: `MOTIF_DATA_DIR`, else the
-/// OS data directory (e.g. `~/.local/share/motif`).
+/// OS data directory (e.g. `~/.local/share/motif`; debug builds use
+/// `motif-dev`, so tests and dev engines never touch the installed app's library).
 pub fn data_dir() -> Option<PathBuf> {
-    std::env::var_os("MOTIF_DATA_DIR")
-        .map(PathBuf::from)
-        .or_else(|| Some(dirs::data_dir()?.join("motif")))
+    pick_data_dir(
+        std::env::var_os("MOTIF_DATA_DIR"),
+        dirs::data_dir(),
+        cfg!(debug_assertions),
+    )
+}
+
+fn pick_data_dir(
+    over: Option<std::ffi::OsString>,
+    os_dir: Option<PathBuf>,
+    debug: bool,
+) -> Option<PathBuf> {
+    over.map(PathBuf::from)
+        .or_else(|| Some(os_dir?.join(if debug { "motif-dev" } else { "motif" })))
 }
 
 /// Exclusive use of a library directory by one engine. The desktop app and
@@ -1454,6 +1466,23 @@ impl Claim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_folder_depends_on_build_and_env_overrides() {
+        let os = || Some(PathBuf::from("/data"));
+        assert_eq!(pick_data_dir(None, os(), false), Some("/data/motif".into()));
+        assert_eq!(
+            pick_data_dir(None, os(), true),
+            Some("/data/motif-dev".into())
+        );
+        let over = Some("/tmp/x".into());
+        assert_eq!(
+            pick_data_dir(over.clone(), os(), false),
+            Some("/tmp/x".into())
+        );
+        assert_eq!(pick_data_dir(over, os(), true), Some("/tmp/x".into()));
+        assert_eq!(pick_data_dir(None, None, false), None);
+    }
 
     #[test]
     fn search_words_match_word_starts() {

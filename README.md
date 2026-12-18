@@ -354,6 +354,14 @@ Desktop app (starts Vite and the Tauri window):
 npm run tauri dev
 ```
 
+Installable release (Linux `.deb`, shows in the launcher; run it again to
+update). Debug builds keep their data in `motif-dev` next to the installed
+app's `motif`, so the two never share a library:
+
+```bash
+scripts/release.sh
+```
+
 Web UI against a headless engine, in two terminals:
 
 ```bash
