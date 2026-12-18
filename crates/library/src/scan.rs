@@ -244,6 +244,7 @@ pub(crate) fn scan(shared: &Shared, conn: &mut Connection) -> rusqlite::Result<(
             changes += 1;
         }
         // Copies the user deleted by hand: the linked engine's tracks stand in for them.
+        changes += crate::downloads::repoint_by_case(&batch)?;
         changes += crate::downloads::forget_vanished(&batch)?;
         changes += crate::downloads::adopt_source_hashes(&batch)?;
         batch.commit()?;
