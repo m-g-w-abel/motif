@@ -261,10 +261,16 @@ impl Sources {
             } else {
                 (first, second)
             };
+            // "A and B" matches no credit as a phrase: ask by the lead artist.
+            let lead = [" and ", " & ", " feat. ", " ft. ", ", "]
+                .iter()
+                .filter_map(|sep| artist.split_once(sep).map(|(a, _)| a))
+                .min_by_key(|a| a.len())
+                .unwrap_or(artist);
             let query = format!(
                 "recording:\"{}\" AND artist:\"{}\"",
                 quoted(title),
-                quoted(artist)
+                quoted(lead)
             );
             let found = (self.0.musicbrainz)
                 .get("recording", &[("query", &query), ("limit", "10")], wanted)
@@ -1749,6 +1755,24 @@ mod tests {
         // The artist alone isn't a match: the title must fit too.
         let (found, _) = radio("Team Shanghai Alice", "Another Song", None);
         assert_eq!(found, None);
+    }
+
+    #[test]
+    fn a_radio_title_naming_two_artists_is_looked_up_by_the_first() {
+        // Answered only for the lead artist alone, as MusicBrainz does.
+        let exact = ("artist%3A%22Team+Shanghai+Alice%22", recordings().1);
+        let (mb, _) = musicbrainz(&[exact], 0, 0);
+        let host = host(&[], mb);
+        for duo in [
+            "Team Shanghai Alice and ZUN",
+            "Team Shanghai Alice & ZUN",
+            "Team Shanghai Alice feat. ZUN",
+            "Team Shanghai Alice ft. ZUN",
+            "Team Shanghai Alice, ZUN",
+        ] {
+            let found = host.recording_of("Bad Apple!!", duo, None, &|| true);
+            assert_eq!(found.map(|r| r.swapped), Some(true), "{duo}");
+        }
     }
 
     #[test]
