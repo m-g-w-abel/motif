@@ -272,9 +272,15 @@ impl Sources {
                 quoted(title),
                 quoted(lead)
             );
-            let found = (self.0.musicbrainz)
-                .get("recording", &[("query", &query), ("limit", "10")], wanted)
-                .ok()?;
+            let params = [("query", query.as_str()), ("limit", "10")];
+            // Busy answers are waited out (get paces the retry); a few, as a song lasts minutes.
+            let found = (0..5).find_map(|_| {
+                match self.0.musicbrainz.get("recording", &params, wanted) {
+                    Err(Missed::Busy(_)) => None,
+                    other => Some(other),
+                }
+            })?;
+            let found = found.ok()?;
             for found in list(&found, "recordings") {
                 let credit = credit(found);
                 if !overlaps(&credit.names, artist) || !title_ok(title, &text(found, "title")) {
@@ -1755,6 +1761,14 @@ mod tests {
         // The artist alone isn't a match: the title must fit too.
         let (found, _) = radio("Team Shanghai Alice", "Another Song", None);
         assert_eq!(found, None);
+    }
+
+    #[test]
+    fn a_radio_title_waits_out_a_busy_musicbrainz() {
+        let (mb, _) = musicbrainz(&[apple()], 2, 0);
+        let host = host(&[], mb);
+        let found = host.recording_of("Team Shanghai Alice", "Bad Apple!!", None, &|| true);
+        assert_eq!(found.map(|r| r.swapped), Some(false));
     }
 
     #[test]
