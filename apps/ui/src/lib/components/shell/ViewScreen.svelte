@@ -31,6 +31,7 @@
   import SongList from '../widgets/SongList.svelte';
   import PlaylistPage from '../playlists/PlaylistPage.svelte';
   import DownloadedView from './DownloadedView.svelte';
+  import RadioView from './RadioView.svelte';
   import NavButton from './NavButton.svelte';
   import SearchView from './SearchView.svelte';
   import ArtistView from './ArtistView.svelte';
@@ -427,6 +428,9 @@
     {:else if view.kind === 'downloaded'}
       {@render head()}
       <DownloadedView />
+    {:else if view.kind === 'radio'}
+      {@render head()}
+      <RadioView />
     {:else if view.kind === 'playlist' && editing}
       <PlaylistPage id={view.id} name={title} />
     {:else if songView && options}

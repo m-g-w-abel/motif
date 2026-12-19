@@ -48,6 +48,7 @@ use tokio::sync::watch;
 
 pub use lyrics::{LRCLIB, tls_roots};
 pub use matches::{Match, Named, Where};
+pub use streamed::Listed;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -507,6 +508,9 @@ impl Library {
                 drop(conn);
                 self.set_artist_id(&name, musicbrainz.as_deref())?;
                 QueryResult::Done
+            }
+            LibraryQuery::Stations { .. } => {
+                return Err(Error::Other("the sources list stations".into()));
             }
             LibraryQuery::Waveform { .. }
             | LibraryQuery::RecentlyPlayed { .. }

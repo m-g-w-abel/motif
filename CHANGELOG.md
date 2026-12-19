@@ -5,6 +5,13 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Internet radio**: a Radio entry in the Library finds stations from an
+  open directory and plays them live. The song title the station sends shows
+  as the song, with the station as its album, and changes as it does.
+  With Search online on, the cover of that song shows (else the station's
+  own picture, else a radio icon), and a station that sends "Title - Artist"
+  is turned the right way round. Favourite stations are kept in your library
+  and appear on your linked devices too. Settings → Sources turns it off.
 - **Artist pages**: tap an artist's name (in a song's menu, on an album's
   page, in Now Playing or in search) for their page: what you have of
   theirs, their picture and a short description, their whole discography

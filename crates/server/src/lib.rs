@@ -169,6 +169,9 @@ fn app(live: live::Live, config: Config) -> Router {
         Some(_) => page(post(join_jam)),
         None => post(join_jam).get(|| async { JAM_LINK_TEXT }),
     };
+    config
+        .sources
+        .set_online_search(config.integrations.borrow().online_search);
     let gate = axum::middleware::from_fn_with_state(config.pairing.clone(), lan_gate);
     let router = Router::new()
         .route("/ws", get(upgrade))
@@ -524,6 +527,28 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         let songs = songs.await.map_err(|e| e.to_string())?;
         return Ok(QueryResult::AlbumOnline { songs });
     }
+    if let LibraryQuery::Stations { search } = query {
+        let needle = search.trim().to_lowercase();
+        let favourites = (state.library.as_ref())
+            .and_then(|l| l.streamed_from("radio").ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.title.to_lowercase().contains(&needle))
+            .map(|s| protocol::Station {
+                id: s.id,
+                name: s.title,
+                country: s.artist,
+                tags: String::new(),
+                codec: String::new(),
+                kbps: 0,
+                art: s.art,
+            })
+            .collect();
+        let sources = state.sources.clone();
+        let found = tokio::task::spawn_blocking(move || sources.stations(&search));
+        let found = found.await.map_err(|e| e.to_string())??;
+        return Ok(QueryResult::Stations { favourites, found });
+    }
     if let LibraryQuery::ArtistOnline { name, musicbrainz } = query {
         if !state.integrations.borrow().online_search {
             return Err("Search online is off in Settings".into());
@@ -667,9 +692,9 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::Downloaded
             | LibraryQuery::Heard => None,
             // The host looks it up on the web, as it would play the songs.
-            LibraryQuery::AlbumOnline { .. } | LibraryQuery::ArtistOnline { .. } => {
-                Some(Scope::Playback)
-            }
+            LibraryQuery::AlbumOnline { .. }
+            | LibraryQuery::Stations { .. }
+            | LibraryQuery::ArtistOnline { .. } => Some(Scope::Playback),
             LibraryQuery::Play { .. }
             | LibraryQuery::PlayAlbum { .. }
             | LibraryQuery::PlayFolder { .. }
@@ -1033,6 +1058,7 @@ async fn session(
                     }
                     if let Some(on) = changes.online_search {
                         settings.online_search = on;
+                        state.sources.set_online_search(on);
                     }
                     for (new, old) in [
                         (changes.listenbrainz, &mut settings.listenbrainz),

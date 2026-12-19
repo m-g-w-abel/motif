@@ -428,6 +428,35 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
     45 s on desktop). Through a linked desktop, Niconico and Mixcloud
     started in 5.5 to 6.3 s; the phone now waits up to 3 minutes for the
     desktop to fetch a song, where 5 s had made every one fail.
+- **Internet radio (#380, 2026-12-18):**
+  - A station is a song of source `radio` whose id is the directory's
+    station id; a favourite station is a streamed library song (path
+    `stream:radio:<id>`), so favourites sync like any added song. They also
+    show in All Songs, as a streamed song does.
+  - The stream plays through `Opened::Decoded`: Symphonia over a reader that
+    can't seek or go back (`decoder::live`). It is read on a thread of its
+    own so a silent connection times out (20 s) and is joined again (3
+    tries); a pause stops the thread's reads, so resuming plays what was
+    buffered, not the live edge.
+  - ICY metadata is taken out of the stream; its `StreamTitle` reaches the
+    player as an `AudioEvent::Title`, and the current entry is shown as that
+    song ("Artist - Song" is the artist's song on the station's album; with
+    no " - ", the title by the station), in every client and the media
+    controls, with no field of its own in `PlayerState`.
+  - Stations come from radio-browser.info (mirrors de1, de2, fi1 in turn),
+    most clicked first; HLS stations and ones it found down are left out;
+    playing one asks `/json/url/<id>`, which counts the listen for it.
+    The station's `favicon` is its art key (`Station.art`), shown until the
+    song has a cover, else a radio icon.
+  - What a station plays is looked up once per title change, on a thread, only
+    with Search online on (`Sources::set_online_search`): a MusicBrainz
+    recording search ("artist:A AND recording:B", shared pacing and cache),
+    the release's front cover if the Cover Art Archive has one (HEAD). The
+    order is a per-station flag learned from the first match: unknown, "A - B"
+    is tried, then "B - A" (two requests); learned, only that way (one). A
+    swapped match turns the title round for every client; no match leaves the
+    title as sent and the station's picture. Nothing runs while paused (the
+    title only changes as the decoder reads).
 
 ## UI rework decisions (2026-11-08)
 

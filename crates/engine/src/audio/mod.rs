@@ -48,6 +48,8 @@ pub enum AudioEvent {
         format: Option<decoder::Format>,
         skipped: Vec<std::ops::Range<Duration>>,
     },
+    /// Live stream `item` says it now plays `title`.
+    Title { item: u64, title: decoder::Live },
 }
 
 /// State shared with the device callback. Atomics only: the callback must
@@ -690,6 +692,8 @@ struct Loaded {
     decoder: Box<dyn Decoder>,
     /// Its source's observer, for a decode from the start not yet seeked.
     watch: Option<Watching>,
+    /// The last title of a live stream sent on.
+    title: Option<decoder::Live>,
 }
 
 /// A [`Watch`] on one decode; dropped before the end (skipped, stopped,
@@ -984,6 +988,15 @@ impl Feeder {
                         (loaded.decoder.sample_rate(), loaded.decoder.channels());
                     watch.samples(rate, channels, &decoded);
                 }
+                if let Some(title) = loaded.decoder.title()
+                    && loaded.title.as_ref() != Some(&title)
+                {
+                    loaded.title = Some(title.clone());
+                    let _ = self.events.send(AudioEvent::Title {
+                        item: loaded.item,
+                        title,
+                    });
+                }
                 match result {
                     Ok(true) => {}
                     Ok(false) => {
@@ -1109,6 +1122,7 @@ impl Feeder {
                     gain: open.gain,
                     decoder,
                     watch,
+                    title: None,
                 };
                 (loaded, reached)
             })

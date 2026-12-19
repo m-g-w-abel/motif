@@ -55,6 +55,10 @@ pub trait Decoder: Send {
     fn skipped(&self) -> &[Range<Duration>] {
         &[]
     }
+    /// What a live stream says it is playing now (radio's "artist - title").
+    fn title(&self) -> Option<Live> {
+        None
+    }
 }
 
 /// `listed`, the length of a source, with `skipped` (in order, apart) taken out.
@@ -133,7 +137,21 @@ pub struct Symphonia {
     channels: usize,
     scratch: Vec<f32>,
     format: Option<Format>,
+    /// Set for a live stream: it can't seek, and says what plays.
+    live: Option<Title>,
 }
+
+/// What a live stream says it is playing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Live {
+    /// Radio's "artist - title".
+    pub text: String,
+    /// Its picture's art key, once one is found.
+    pub art: Option<String>,
+}
+
+/// What a live stream's reader last heard it was playing.
+pub type Title = std::sync::Arc<std::sync::Mutex<Option<Live>>>;
 
 /// Opens `source` with Symphonia's container readers and returns the reader,
 /// its default audio track, that track's parameters and what a stream said.
@@ -153,7 +171,14 @@ fn demux(source: &Source) -> Result<Demuxed, String> {
     {
         hint.with_extension(ext);
     }
-    let stream = MediaSourceStream::new(file, Default::default());
+    probe(MediaSourceStream::new(file, Default::default()), hint, said)
+}
+
+fn probe(
+    stream: MediaSourceStream<'static>,
+    hint: Hint,
+    said: Option<Said>,
+) -> Result<Demuxed, String> {
     let reader = symphonia::default::get_probe()
         .probe(&hint, stream, Default::default(), Default::default())
         .map_err(|e| e.to_string())?;
@@ -226,7 +251,10 @@ fn seek_reader(
 
 impl Symphonia {
     pub fn open(source: &Source) -> Result<Self, String> {
-        let (reader, track_id, params, said) = demux(source)?;
+        Self::new(demux(source)?, None)
+    }
+
+    fn new((reader, track_id, params, said): Demuxed, live: Option<Title>) -> Result<Self, String> {
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&params, &Default::default())
             .map_err(|e| e.to_string())?;
@@ -244,8 +272,47 @@ impl Symphonia {
             channels,
             scratch: Vec::new(),
             format,
+            live,
         })
     }
+}
+
+/// A reader that can't go back: a radio stream.
+struct Endless<R>(R);
+
+impl<R: Read> Read for Endless<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl<R> std::io::Seek for Endless<R> {
+    fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl<R: Read + Send + Sync> symphonia::core::io::MediaSource for Endless<R> {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Decodes a live stream (internet radio) read from `stream`, which has no
+/// end and no way back: it can't seek. `title` is where the reader keeps
+/// what the station says it plays; `kbps` the bitrate it announced.
+pub fn live(
+    stream: impl Read + Send + Sync + 'static,
+    title: Title,
+    kbps: Option<u32>,
+) -> Result<Box<dyn Decoder>, String> {
+    let stream = MediaSourceStream::new(Box::new(Endless(stream)), Default::default());
+    let demuxed = probe(stream, Hint::new(), Some((0, kbps)))?;
+    Ok(Box::new(Symphonia::new(demuxed, Some(title))?))
 }
 
 impl Decoder for Symphonia {
@@ -280,9 +347,17 @@ impl Decoder for Symphonia {
     }
 
     fn seek(&mut self, to: Duration) -> Result<Duration, String> {
+        // No way back on air: a restored or seeked station carries on from now.
+        if self.live.is_some() {
+            return Ok(Duration::ZERO);
+        }
         let reached = seek_reader(self.reader.as_mut(), self.track_id, to)?;
         self.decoder.reset();
         Ok(reached)
+    }
+
+    fn title(&self) -> Option<Live> {
+        self.live.as_ref()?.lock().ok()?.clone()
     }
 }
 

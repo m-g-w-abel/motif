@@ -33,7 +33,9 @@
   const { library } = getApp();
   const details = $derived(art !== undefined ? null : library.details(track ?? undefined));
   // A track from outside the library (search online) carries its own.
-  const id = $derived(art !== undefined ? art : (details?.art ?? track?.art ?? null));
+  // A station's own track carries the picture of what it plays now, ahead of the library's (the station's).
+  const live = $derived(track?.source === 'radio');
+  const id = $derived(art !== undefined ? art : live ? (track?.art ?? details?.art ?? null) : (details?.art ?? track?.art ?? null));
   // Still being looked up: neither the gradient nor an image yet.
   const loading = $derived(art === undefined && details === undefined);
   let failed = $state<string | null>(null);
@@ -107,6 +109,8 @@
     />
   {:else if !track}
     <Icon name="music" size={size ? Math.round(size * 0.4) : 48} />
+  {:else if live && !waiting}
+    <Icon name="radio" size={size ? Math.round(size * 0.4) : 48} />
   {/if}
 </div>
 
