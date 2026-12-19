@@ -179,6 +179,17 @@ control isn't an add-on: it's the normal code path.
   Rows stay put as results fill in, and covers (a source's own picture, else
   the Cover Art Archive's) come through the engine like library art, so
   phones and remotes never contact those sites themselves.
+- Artist pages: an artist's name anywhere (song menus, album pages, Now
+  Playing, search) opens their page: their music in the library, then, with
+  search online on, a picture and description from Wikidata, their
+  discography from MusicBrainz release groups (albums, singles and EPs,
+  compilations, live, appears on; bootlegs, remixes and demos behind "Show
+  all"), each cover marked owned, partly owned (3/12), streamable or nowhere
+  to play, and their popular songs on a source. The artist is the one their
+  songs' MusicBrainz tags name, else the one of that name; a name several
+  artists share is asked once, and the pick syncs to linked engines. Artists
+  MusicBrainz lacks get the sources' pages. A page seen before shows at once,
+  and is looked up anew once it is three days old.
 - Streamed songs join the library: a song added from search online is a
   library song without a file, marked with its source, and an ordinary
   synced change (an op in the log, with the source as its match), so it goes

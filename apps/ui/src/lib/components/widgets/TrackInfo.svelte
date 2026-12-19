@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openArtist } from '../../views.svelte';
   import type { Snippet } from 'svelte';
   import { fade } from 'svelte/transition';
   import { getApp, getViewState } from '../../context';
@@ -17,6 +18,7 @@
   let { style, playing = false, aside }: { style: InfoStyle; playing?: boolean; /** Hero: beside the title and artist. */ aside?: Snippet } = $props();
 
   const { engine, library, settings, sheet } = getApp();
+  const app = getApp();
   const view = getViewState();
   let scroller = $state<HTMLElement>();
   const track = $derived(playing ? engine.current?.track : (view.browse.selectedTrack ?? undefined));
@@ -105,7 +107,7 @@
     <div class="hero-title">
       <div class="names">
         <h1 use:marquee={scrolling}><span class="marquee" data-move={playing ? 'title:now' : undefined}>{track ? trackTitle(track) : none}</span></h1>
-        {#if track}<p class="hero-artist" use:marquee={scrolling}><span class="marquee" data-move={playing ? 'artist:now' : undefined}>{track.artist ?? 'Unknown artist'}</span></p>{/if}
+        {#if track}<p class="hero-artist" use:marquee={scrolling}><button class="marquee artist-link" title="Go to artist" disabled={!track.artist} onclick={() => track.artist && openArtist(app, track.artist)} data-move={playing ? 'artist:now' : undefined}>{track.artist ?? 'Unknown artist'}</button></p>{/if}
       </div>
       {@render aside?.()}
     </div>
@@ -205,6 +207,25 @@
     font-size: 1.15em;
     font-weight: 600;
     color: var(--accent);
+  }
+
+  /* The artist's name opens their page (#377), looking just as it did. */
+  .artist-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+    cursor: pointer;
+  }
+
+  .artist-link:disabled {
+    cursor: default;
+  }
+
+  .artist-link:hover:enabled {
+    text-decoration: underline;
   }
 
   .hero-album {

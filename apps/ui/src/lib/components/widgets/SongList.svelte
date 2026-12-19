@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import { openArtist } from '../../views.svelte';
   import { surface } from '../../motion/surface';
   import { tick, untrack, type Snippet } from 'svelte';
   import { getApp, getViewState } from '../../context';
@@ -68,6 +69,8 @@
   } = $props();
 
   const { engine, library, settings, playlists, views, downloads } = getApp();
+  const app = getApp();
+  const goToArtist = (name: string) => openArtist(app, name);
   /** The mark of a song the album lacks, streamed from its source. */
   const onlineMark = ({ track }: StreamedSong) => {
     // A jam guest isn't told the host's sources: the search result names it.
@@ -289,7 +292,7 @@
               onkeydown={(e) => onKey(e, i)}
               onpointerdown={(e) => press(e, i)}
               onclick={() => activate(i)}
-              use:menu={() => trackMenu(engine, library, settings.current.ratings, playlists, downloads, data, view, i, openAlbum && ((key, title) => goToAlbum(i, key, title)))}
+              use:menu={() => trackMenu(engine, library, settings.current.ratings, playlists, downloads, data, view, i, openAlbum && ((key, title) => goToAlbum(i, key, title)), goToArtist)}
             >
               <span class="lead">
                 {#if mode !== 'list'}

@@ -9,6 +9,7 @@
 
 #[macro_use]
 mod ratings;
+mod artists;
 pub mod catalog;
 mod db;
 pub mod downloads;
@@ -234,10 +235,12 @@ impl Library {
             } => {
                 let fts = db::fts_query(search.as_deref());
                 let filter = format!(
-                    "{} AND (?4 IS NULL OR coalesce(album_artist, artist, '') = ?4) AND {}",
+                    "{} AND (?4 IS NULL OR {} = ?4) AND {}",
                     db::SEARCH,
+                    artists::sql_key("coalesce(album_artist, artist, '')"),
                     ratings::filter(&filter)
                 );
+                let artist = artist.as_deref().map(artists::key);
                 let total = conn.query_row(
                     &format!(
                         "SELECT count(DISTINCT {}) FROM tracks WHERE {filter}",
@@ -495,8 +498,15 @@ impl Library {
                 self.remove_streamed(&paths)?;
                 QueryResult::Done
             }
-            LibraryQuery::AlbumOnline { .. } => {
-                return Err(Error::Other("the sources look albums up".into()));
+            LibraryQuery::AlbumOnline { .. } | LibraryQuery::ArtistOnline { .. } => {
+                return Err(Error::Other(
+                    "the sources look albums and artists up".into(),
+                ));
+            }
+            LibraryQuery::SetArtistId { name, musicbrainz } => {
+                drop(conn);
+                self.set_artist_id(&name, musicbrainz.as_deref())?;
+                QueryResult::Done
             }
             LibraryQuery::Waveform { .. }
             | LibraryQuery::RecentlyPlayed { .. }

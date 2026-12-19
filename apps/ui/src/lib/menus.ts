@@ -112,6 +112,10 @@ export function markItems(
   return [{ label: 'Clear rating', run: () => library.setRating(tracks, null) }];
 }
 
+/** Go to artist, where `open` can and the artist is known (#377). */
+const artistItem = (open: ((name: string) => void) | undefined, artist: string | null | undefined): MenuItem[] =>
+  open && artist ? [{ label: 'Go to artist', run: () => open(artist) }] : [];
+
 /**
  * The menu of row `i` in a track list; of the whole selection when the row is part of one.
  * `openAlbum` goes to the album's page; without it Go to album shows the album in the layout.
@@ -126,6 +130,7 @@ export function trackMenu(
   view: ViewState,
   i: number,
   openAlbum?: (key: string, title: string) => void,
+  openArtist?: (name: string) => void,
 ): MenuItem[] {
   const track = data.track(i);
   if (!track) return [];
@@ -162,6 +167,7 @@ export function trackMenu(
     const key = albumKey({ ...track, artist });
     items.push({ label: 'Go to album', run: () => (openAlbum ? openAlbum(key, track.album!) : (view.browse.focusAlbum = key)) });
   }
+  items.push(...artistItem(openArtist, track.artist));
   if (track.source === 'local' && !streamed && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
   const sources = sourcesItem(engine, track);
   if (sources) items.push(sources);
@@ -169,12 +175,13 @@ export function trackMenu(
 }
 
 /** The menu of an entry under Up next: one in the queue (`queued`) or coming from the context. */
-export function queueMenu(engine: EngineClient, item: QueueItem, queued: boolean): MenuItem[] {
+export function queueMenu(engine: EngineClient, item: QueueItem, queued: boolean, openArtist?: (name: string) => void): MenuItem[] {
   const { track } = item;
   const items = playItem(engine, () => engine.run({ type: 'play_item', item_id: item.id }));
   if (queued && engine.can('queue')) items.push({ label: 'Remove from queue', run: () => engine.run({ type: 'remove_item', item_id: item.id }) });
   else if (engine.owns(item.id)) items.push({ label: 'Remove my song', run: () => void engine.jam({ type: 'remove_own', item_id: item.id }) });
   else if (!engine.guest) items.push(...queueItems(engine, [track]));
+  items.push(...artistItem(openArtist, track.artist));
   if (track.source === 'local' && !streamedFrom(track) && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
   const sources = sourcesItem(engine, track);
   if (sources) items.push(sources);
@@ -191,6 +198,7 @@ export function albumMenu(
   play: () => void,
   tracks: () => Promise<TrackRef[]>,
   count = 1,
+  openArtist?: (name: string) => void,
 ): MenuItem[] {
   const label = count > 1 ? `${count} albums` : album.title || 'Unknown album';
   const items: MenuItem[] = [...playItem(engine, play)];
@@ -202,6 +210,7 @@ export function albumMenu(
     );
   }
   if (count > 1) return items;
+  items.push(...artistItem(openArtist, album.artist));
   if (album.title) items.push({ label: 'Copy album title', run: () => copy(album.title) });
   if (album.title && album.artist) items.push({ label: 'Copy artist – album', run: () => copy(`${album.artist} – ${album.title}`) });
   return items;

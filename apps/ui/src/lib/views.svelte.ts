@@ -19,6 +19,7 @@ export type View =
   | { kind: 'downloaded' }
   | { kind: 'album'; key: string; title: string; art?: string | null; artist?: string }
   | { kind: 'playlist'; id: string; name: string }
+  | { kind: 'artist'; name: string }
   | { kind: 'search' };
 
 export type Category = Extract<View['kind'], 'songs' | 'albums' | 'playlists' | 'played' | 'added' | 'favourites' | 'downloaded'>;
@@ -48,12 +49,14 @@ export function viewTitle(view: View): string {
   if (view.kind === 'search') return 'Search';
   if (view.kind === 'album') return view.title || 'Unknown album';
   if (view.kind === 'playlist') return view.name;
+  if (view.kind === 'artist') return view.name || 'Unknown artist';
   return CATEGORIES.find((c) => c.kind === view.kind)!.label;
 }
 
 function same(a: View, b: View): boolean {
   if (a.kind === 'album') return b.kind === 'album' && a.key === b.key;
   if (a.kind === 'playlist') return b.kind === 'playlist' && a.id === b.id;
+  if (a.kind === 'artist') return b.kind === 'artist' && a.name === b.name;
   return a.kind === b.kind;
 }
 
@@ -141,6 +144,12 @@ export class Views {
   }
 }
 
+/** Opens artist `name`'s page (#377), out of the now-playing sheet if it is open. */
+export function openArtist(app: { views: Views; sheet: { collapse(): void } }, name: string) {
+  app.sheet.collapse();
+  app.views.open({ kind: 'artist', name });
+}
+
 /** The stack a view opens afresh with: the Library home, then the view's category. */
 function stackOf(view: View): View[] {
   if (view.kind === 'home') return [HOME];
@@ -149,8 +158,12 @@ function stackOf(view: View): View[] {
   return [HOME, view];
 }
 
-/** The stack `?dev-view=` opens: a category (`albums`), `search`, `album:<key>` or `playlist:<id>`. */
+/** The stack `?dev-view=` opens: a category (`albums`), `search`, `album:<key>`, `playlist:<id>` or `artist:<name>`. */
 export function devViews(param: string): View[] | null {
+  if (param.startsWith('artist:')) {
+    const name = param.slice('artist:'.length);
+    return name ? stackOf({ kind: 'artist', name }) : null;
+  }
   if (param.startsWith('album:')) {
     const key = param.slice('album:'.length);
     return key ? stackOf({ kind: 'album', key, title: key }) : null;
@@ -166,7 +179,11 @@ export function devViews(param: string): View[] | null {
 /** The link a launcher shortcut opens `view` with (`MainActivity.kt`), e.g. `motif://view/album?key=…&title=…`. */
 export function viewLink(view: View): string {
   const params: Record<string, string> =
-    view.kind === 'album' ? { key: view.key, title: view.title } : view.kind === 'playlist' ? { id: view.id, name: view.name } : {};
+    view.kind === 'album'
+      ? { key: view.key, title: view.title }
+      : view.kind === 'playlist' || view.kind === 'artist'
+        ? { ...(view.kind === 'playlist' && { id: view.id }), name: view.name }
+        : {};
   const query = new URLSearchParams(params).toString();
   return `motif://view/${view.kind}${query ? `?${query}` : ''}`;
 }
@@ -181,6 +198,7 @@ export function parseViewLink(text: string): View | null {
   const id = get('id');
   if (kind === 'album') return key ? { kind, key, title: get('title') ?? '' } : null;
   if (kind === 'playlist') return id ? { kind, id, name: get('name') ?? '' } : null;
+  if (kind === 'artist') return get('name') ? { kind, name: get('name')! } : null;
   if (kind === 'home') return HOME;
   return devViews(kind)?.at(-1) ?? null;
 }
