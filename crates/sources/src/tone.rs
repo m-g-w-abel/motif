@@ -182,6 +182,7 @@ fn tones() -> Album {
                 art: None,
             })
             .collect(),
+        ..Default::default()
     }
 }
 

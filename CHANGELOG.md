@@ -12,6 +12,14 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   own picture, else a radio icon), and a station that sends "Title - Artist"
   is turned the right way round. Favourite stations are kept in your library
   and appear on your linked devices too. Settings → Sources turns it off.
+- **Artist pages**: tap an artist's name (in a song's menu, on an album's
+  page, in Now Playing or in search) for their page: what you have of
+  theirs, their picture and a short description, their whole discography
+  in sections with each record marked as in your library, partly there
+  (3/12), streamable or nowhere to play, and their popular songs. Bootlegs,
+  remixes and demos wait behind "Show all". When several artists share a
+  name, Motif asks which one once and remembers it on all your devices.
+  With Search online off, the page shows your music only.
 - **Skipped parts leave the song's time**: when the parts of a music video
   that aren't music are skipped, the song is as long as what plays: the bar
   starts at 0:00 and ends at the end, and the media controls and anyone

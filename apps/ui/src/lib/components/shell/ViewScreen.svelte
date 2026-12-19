@@ -34,6 +34,7 @@
   import RadioView from './RadioView.svelte';
   import NavButton from './NavButton.svelte';
   import SearchView from './SearchView.svelte';
+  import ArtistView from './ArtistView.svelte';
   import SortMenu from './SortMenu.svelte';
   import ViewOptionsSheet from './ViewOptionsSheet.svelte';
   import WindowButtons from './WindowButtons.svelte';
@@ -351,7 +352,7 @@
       {#if view.kind === 'album'}
         {@const line = first ? albumLine(first.track, first.details) : { artist: view.artist ?? '', year: undefined }}
         <!-- The tile's artist until the songs arrive, so it has somewhere to fly to. -->
-        <span data-move={`artist:${card}`}>{line.artist}</span>{line.year ? ` · ${line.year}` : ''}
+        <button class="artist-link" title="Go to artist" disabled={!line.artist} onclick={() => views.open({ kind: 'artist', name: line.artist })} data-move={`artist:${card}`}>{line.artist}</button>{line.year ? ` · ${line.year}` : ''}
       {:else}{rows.length}
         {rows.length === 1 ? 'song' : 'songs'}{/if}
     </p>
@@ -422,6 +423,8 @@
       />
     {:else if view.kind === 'search'}
       <SearchView />
+    {:else if view.kind === 'artist'}
+      <ArtistView name={view.name} />
     {:else if view.kind === 'downloaded'}
       {@render head()}
       <DownloadedView />
@@ -687,6 +690,24 @@
   .line {
     margin: var(--space-1) 0 0;
     color: var(--text-muted);
+  }
+
+  /* The album's artist opens their page (#377), looking just as it did. */
+  .artist-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .artist-link:disabled {
+    cursor: default;
+  }
+
+  .artist-link:hover:enabled {
+    text-decoration: underline;
   }
 
   .hero .actions {

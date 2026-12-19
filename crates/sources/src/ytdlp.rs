@@ -753,6 +753,7 @@ fn parse_info(json: &[u8]) -> Result<Item, String> {
                 .flatten()
                 .filter_map(track)
                 .collect(),
+            ..Default::default()
         })),
         _ if live(&info) => Err("live streams can't play".into()),
         _ => track(&info)

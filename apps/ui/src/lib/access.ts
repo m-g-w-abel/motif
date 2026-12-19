@@ -54,6 +54,8 @@ const QUERY_SCOPES: Record<LibraryQuery['type'], Scope | null> = {
   heard: null,
   album_online: 'playback',
   stations: 'playback',
+  artist_online: 'playback',
+  set_artist_id: 'library',
   play: 'playback',
   play_album: 'playback',
   play_folder: 'playback',

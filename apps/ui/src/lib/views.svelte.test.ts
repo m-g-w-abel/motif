@@ -190,3 +190,19 @@ describe('launcher links', () => {
     expect(views.canForward).toBe(false);
   });
 });
+
+describe('the artist view', () => {
+  const artist = { kind: 'artist', name: 'Nirvana' } as const;
+
+  it('is titled by its name, opens once per artist and from a link or ?dev-view=', () => {
+    expect(viewTitle(artist)).toBe('Nirvana');
+    const views = new Views();
+    views.open(artist);
+    views.open({ kind: 'artist', name: 'Nirvana' });
+    expect(views.stack.length).toBe(2);
+    views.open({ kind: 'artist', name: 'Hole' });
+    expect(views.stack.length).toBe(3);
+    expect(devViews('artist:Nirvana')?.at(-1)).toEqual(artist);
+    expect(parseViewLink(viewLink(artist))).toEqual(artist);
+  });
+});

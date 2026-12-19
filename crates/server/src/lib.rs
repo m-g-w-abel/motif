@@ -549,6 +549,25 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         let found = found.await.map_err(|e| e.to_string())??;
         return Ok(QueryResult::Stations { favourites, found });
     }
+    if let LibraryQuery::ArtistOnline { name, musicbrainz } = query {
+        if !state.integrations.borrow().online_search {
+            return Err("Search online is off in Settings".into());
+        }
+        let (sources, library) = (state.sources.clone(), state.library.clone());
+        let found = tokio::task::spawn_blocking(move || {
+            // Which artist of that name: the one asked for, else the one picked, else the one their tags name.
+            let chosen = musicbrainz.or_else(|| library.as_ref()?.artist_id(&name).ok().flatten());
+            let releases = match (&chosen, &library) {
+                (None, Some(library)) => library.artist_releases(&name).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            sources.artist_online(&name, chosen.as_deref(), &releases)
+        });
+        return Ok(match found.await.map_err(|e| e.to_string())? {
+            sources::ArtistFound::Page(page) => QueryResult::ArtistOnline { page },
+            sources::ArtistFound::Choose(choices) => QueryResult::ArtistChoices { choices },
+        });
+    }
     let library = state.library.clone().ok_or("this engine has no library")?;
     // Covers found online are known only till the engine stops: keep added songs' now.
     if let LibraryQuery::AddStreamed { songs } = &query
@@ -673,9 +692,9 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::Downloaded
             | LibraryQuery::Heard => None,
             // The host looks it up on the web, as it would play the songs.
-            LibraryQuery::AlbumOnline { .. } | LibraryQuery::Stations { .. } => {
-                Some(Scope::Playback)
-            }
+            LibraryQuery::AlbumOnline { .. }
+            | LibraryQuery::Stations { .. }
+            | LibraryQuery::ArtistOnline { .. } => Some(Scope::Playback),
             LibraryQuery::Play { .. }
             | LibraryQuery::PlayAlbum { .. }
             | LibraryQuery::PlayFolder { .. }
@@ -699,7 +718,8 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::MovePlaylistItem { .. }
             | LibraryQuery::SetDownloaded { .. }
             | LibraryQuery::SetDownloadFolder { .. }
-            | LibraryQuery::SetDownloadAuto { .. } => Some(Scope::Library),
+            | LibraryQuery::SetDownloadAuto { .. }
+            | LibraryQuery::SetArtistId { .. } => Some(Scope::Library),
         },
         ClientMessage::Subscribe { .. } | ClientMessage::Clock { .. } => None,
         ClientMessage::Listen { .. } | ClientMessage::ListenAudio { .. } => None,
@@ -751,6 +771,7 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
                 | LibraryQuery::Lyrics { .. }
                 | LibraryQuery::StreamedLyrics { .. }
                 | LibraryQuery::AlbumOnline { .. }
+                | LibraryQuery::ArtistOnline { .. }
         ),
         // The host's sources (#383): what it finds, it plays and relays.
         ClientMessage::SearchOnline { .. } => true,
@@ -1532,6 +1553,50 @@ mod tests {
         let got = settings(&mut b).await;
         assert!(got.discord);
         assert!(got.lastfm.enabled && !got.lrclib, "the rest is kept");
+    }
+
+    #[tokio::test]
+    async fn an_artist_page_has_what_the_sources_have_when_musicbrainz_is_offline() {
+        let (integrations, _) = watch::channel(IntegrationSettings::default());
+        let config = Config {
+            addr: "127.0.0.1:0".parse().unwrap(),
+            ui: None,
+            library: None,
+            integrations: integrations.clone(),
+            sources: sources::Sources::offline(vec![Arc::new(sources::Tone::new("tone", false))]),
+            pairing: Pairing::in_memory(),
+        };
+        let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
+            .await
+            .unwrap();
+        tokio::spawn(serve);
+        let (mut ws, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+        let send = |json: &str| WsMessage::Text(json.to_owned().into());
+        let artist = r#"{"id":4,"query":{"type":"artist_online","name":"Motif test tones"}}"#;
+        ws.send(send(artist)).await.unwrap();
+        loop {
+            if let ServerMessage::QueryResult { id: 4, result, .. } = next_message(&mut ws).await {
+                let Some(QueryResult::ArtistOnline { page }) = result else {
+                    panic!("{result:?}")
+                };
+                assert_eq!(page.name, "Motif test tones");
+                assert!(page.failed.is_some());
+                break;
+            }
+        }
+
+        integrations.send_modify(|s| s.online_search = false);
+        ws.send(send(
+            r#"{"id":5,"query":{"type":"artist_online","name":"A"}}"#,
+        ))
+        .await
+        .unwrap();
+        loop {
+            if let ServerMessage::QueryResult { id: 5, error, .. } = next_message(&mut ws).await {
+                assert!(error.unwrap().contains("off"));
+                break;
+            }
+        }
     }
 
     #[tokio::test]
@@ -2360,6 +2425,7 @@ mod tests {
         for json in [
             r#"{"id":1,"search_online":"tone"}"#,
             r#"{"id":1,"query":{"type":"album_online","artist":"A","title":"B"}}"#,
+            r#"{"id":1,"query":{"type":"artist_online","name":"A"}}"#,
         ] {
             assert_eq!(reply_error(&mut ws, json).await, None, "{json}");
         }

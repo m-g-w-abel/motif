@@ -695,7 +695,7 @@ mod tests {
     fn a_station_sending_title_first_is_found_so_and_asked_the_same_way_after() {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let radio = Arc::new(Radio::default());
-        let sources = crate::Sources::build(None, vec![radio.clone()], known(asked.clone()));
+        let sources = crate::Sources::build(None, vec![radio.clone()], known(asked.clone()), None);
         let (a, b) = (radio.resolver("a"), radio.resolver("b"));
         // Off in Settings: nothing is asked.
         assert_eq!(a("Bad Apple!! - Team Shanghai Alice"), None);

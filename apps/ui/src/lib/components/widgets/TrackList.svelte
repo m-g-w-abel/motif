@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openArtist } from '../../views.svelte';
   import { tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { getApp, getViewState } from '../../context';
@@ -48,6 +49,8 @@
   } = $props();
 
   const { engine, library, settings, playlists, downloads } = getApp();
+  const app = getApp();
+  const goToArtist = (name: string) => openArtist(app, name);
   const view = getViewState();
   const memoryKey = $derived(at === undefined ? undefined : `${view.source}/${view.layoutId}/${at}`);
 
@@ -685,7 +688,7 @@
                 onauxclick={(e) => e.button === 1 && queueRow(i)}
                 ondblclick={() => data.play(i)}
                 onkeydown={(e) => e.target === e.currentTarget && onKey(e, i)}
-                use:menu={() => trackMenu(engine, library, settings.current.ratings, playlists, downloads, data, view, i)}
+                use:menu={() => trackMenu(engine, library, settings.current.ratings, playlists, downloads, data, view, i, undefined, goToArtist)}
               >
                 {#each shown as column (column)}
                   <td class={column}>

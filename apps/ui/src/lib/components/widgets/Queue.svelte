@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openArtist } from '../../views.svelte';
   import { tick } from 'svelte';
   import { getApp } from '../../context';
   import { menu } from '../../contextMenu.svelte';
@@ -26,6 +27,8 @@
   const PREVIEW = 10;
 
   const { engine, settings } = getApp();
+  const app = getApp();
+  const goToArtist = (name: string) => openArtist(app, name);
   const queue = $derived(engine.queue);
   // Who added each entry during a jam; the host's own entries have no name.
   const added = $derived(addedBy(engine.jamRules?.added));
@@ -131,7 +134,7 @@
       title={item.error ?? undefined}
       onclick={() => engine.run({ type: 'play_item', item_id: item.id })}
       onkeydown={(e) => keydown(e, item, queued)}
-      use:menu={() => queueMenu(engine, item, queued)}
+      use:menu={() => queueMenu(engine, item, queued, goToArtist)}
     >
       {#if nowPlaying}
         <Artwork track={item.track} size={48} />
