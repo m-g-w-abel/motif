@@ -347,8 +347,9 @@ impl Decoder for Symphonia {
     }
 
     fn seek(&mut self, to: Duration) -> Result<Duration, String> {
+        // No way back on air: a restored or seeked station carries on from now.
         if self.live.is_some() {
-            return Err("a live stream can't seek".into());
+            return Ok(Duration::ZERO);
         }
         let reached = seek_reader(self.reader.as_mut(), self.track_id, to)?;
         self.decoder.reset();

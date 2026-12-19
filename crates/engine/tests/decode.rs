@@ -278,9 +278,9 @@ fn streams_decode_to_the_same_samples_as_their_files() {
     }
 }
 
-/// A radio stream: bytes with no way back, and a title its reader heard.
+/// A radio stream: bytes with no way back (a seek carries on from now), and a title its reader heard.
 #[test]
-fn a_live_stream_decodes_without_seeking_and_says_its_title() {
+fn a_live_stream_decodes_joins_live_when_seeked_and_says_its_title() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sine.mp3");
     let bytes = std::fs::read(path).unwrap();
     let title: decoder::Title = Default::default();
@@ -295,7 +295,8 @@ fn a_live_stream_decodes_without_seeking_and_says_its_title() {
     while live.decode(&mut samples).unwrap() {}
     assert!(samples.len() > 40_000, "{} samples", samples.len());
     assert_eq!(live.sample_rate(), 44_100);
-    assert!(live.seek(Duration::from_secs(1)).is_err());
+    // A station resumed after a restart is joined live, not refused.
+    assert_eq!(live.seek(Duration::from_secs(1)), Ok(Duration::ZERO));
     let format = live.format().unwrap();
     assert_eq!((format.codec.as_str(), format.kbps), ("MP3", Some(128)));
 }
