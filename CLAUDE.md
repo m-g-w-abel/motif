@@ -11,7 +11,8 @@ pairing, LAN, MPD), 5 (Android), 6 (P2P + sync) and 7 (jam / listen-along) are d
 measurements in `docs/PLAN.md`. Phase 8 (streaming) is next. Local files play for real (decoder plugins → `pipeline.rs` →
 cpal, in `crates/engine/src/audio/`), and the library (`crates/library`) is
 scanned from the folders added in Settings. Data lives in the OS data
-directory (`MOTIF_DATA_DIR` overrides it, handy for tests).
+directory (`motif`; debug builds use `motif-dev`, so dev runs never touch the
+installed app's library; `MOTIF_DATA_DIR` overrides both, handy for tests).
 
 ## Rules
 
@@ -71,6 +72,7 @@ directory (`MOTIF_DATA_DIR` overrides it, handy for tests).
 ```bash
 npm install
 npm run tauri dev          # desktop app with hot reload
+scripts/release.sh         # release .deb of this checkout, installed with apt (--no-install: build only)
 cargo run -p headless      # engine for browser testing; then `npm run dev`, open :5173
 npm run check              # svelte-check, fails on warnings
 npm test                   # UI tests (vitest)

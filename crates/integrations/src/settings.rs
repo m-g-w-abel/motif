@@ -137,6 +137,8 @@ impl Secrets {
 fn service_for(data_dir: Option<&std::ffi::OsStr>) -> String {
     match data_dir {
         Some(dir) => format!("{KEYRING_SERVICE}:{}", Path::new(dir).display()),
+        // Debug builds use `motif-dev` data, so their sign-ins stay apart too.
+        None if cfg!(debug_assertions) => format!("{KEYRING_SERVICE}-dev"),
         None => KEYRING_SERVICE.into(),
     }
 }
@@ -166,7 +168,14 @@ mod tests {
 
     #[test]
     fn another_data_dir_keeps_its_secrets_apart() {
-        assert_eq!(service_for(None), "motif");
+        assert_eq!(
+            service_for(None),
+            if cfg!(debug_assertions) {
+                "motif-dev"
+            } else {
+                "motif"
+            }
+        );
         let test = service_for(Some(std::ffi::OsStr::new("/tmp/motif-e2e")));
         assert_eq!(test, "motif:/tmp/motif-e2e");
     }

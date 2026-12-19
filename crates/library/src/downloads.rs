@@ -842,6 +842,43 @@ pub(crate) fn forget_vanished(conn: &Connection) -> rusqlite::Result<usize> {
     Ok(gone.len())
 }
 
+/// Copies whose folder the storage gave another letter case (Android's
+/// ignores case, so a copy saved under `band/` went into the `Band/` already
+/// there, #421): each download with no track row takes the one track row in
+/// the download folder that matches it but for case. Returns how many.
+pub(crate) fn repoint_by_case(conn: &Connection) -> rusqlite::Result<usize> {
+    let lost: Vec<String> = conn
+        .prepare_cached("SELECT path FROM downloads WHERE path NOT IN (SELECT path FROM tracks WHERE device = '')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if lost.is_empty() {
+        return Ok(0);
+    }
+    let top = folder(conn);
+    let mut by_case: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut stmt = conn.prepare_cached(
+        "SELECT path FROM tracks WHERE device = '' AND path NOT IN (SELECT path FROM downloads)",
+    )?;
+    for path in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        let path = path?;
+        if Path::new(&path).starts_with(&top) {
+            by_case.entry(path.to_lowercase()).or_default().push(path);
+        }
+    }
+    let mut moved = 0;
+    for path in lost {
+        // Taken out of the map, so no two downloads take the same row.
+        if let Some([found]) = by_case.remove(&path.to_lowercase()).as_deref() {
+            conn.execute(
+                "UPDATE downloads SET path = ?1 WHERE path = ?2",
+                [found, &path],
+            )?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
 /// Once the linked engine's row `source` has its audio `hash`, the copies
 /// downloaded from it before it had one take it too, in place of their own,
 /// so they stand in for it.
@@ -1200,6 +1237,35 @@ mod tests {
         adopt_source_hashes(&library.db()).unwrap();
         assert_eq!(hash(&library), "h1");
         assert_eq!(adopt_source_hashes(&library.db()).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_the_storage_put_in_a_folder_of_another_case_takes_its_sources_hash() {
+        // Android's storage ignores case: saved under "Band", found under "band" (#421).
+        let (mut library, dir) = library("case");
+        quiet(&mut library);
+        remote(&library, 1, "One", "Alpha", "h1");
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
+        let saved = download_unseen(&library);
+        let folder = library.download_folder();
+        let rel = saved[0].strip_prefix(&folder).unwrap().to_str().unwrap();
+        let found = folder.join(rel.to_lowercase());
+        assert_ne!(found, saved[0]);
+        scanned_copy(&library, &found, "own");
+        assert_eq!(repoint_by_case(&library.db()).unwrap(), 1);
+        adopt_source_hashes(&library.db()).unwrap();
+        let hash: String = library
+            .db()
+            .query_row(
+                "SELECT audio_hash FROM tracks WHERE path = ?1",
+                [found.to_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hash, "h1");
+        assert!(fetched(&library).is_empty());
+        assert_eq!(repoint_by_case(&library.db()).unwrap(), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
