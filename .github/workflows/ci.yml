@@ -5,6 +5,11 @@ on:
     branches: [master]
   pull_request:
 
+# A new push to the same branch cancels the run still going for the old one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   # No debug info: CI never debugs, and it makes linking (slow on Windows) and the cache much bigger.
@@ -23,11 +28,32 @@ jobs:
       - run: scripts/check.sh ui
       - run: npm run build
 
+  # Whether a PR touches anything the Rust checks cover; pushes to master always run them.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ] ||
+            git diff --name-only "origin/$BASE...HEAD" |
+            grep -Eq '\.rs$|(^|/)Cargo\.(toml|lock)$|^\.github/workflows/|^scripts/check\.sh$|^apps/ui/src/lib/protocol/'
+          then echo rust=true >> "$GITHUB_OUTPUT"; else echo rust=false >> "$GITHUB_OUTPUT"; fi
+
   rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # PRs wait on Linux only; Windows and macOS (low priority, and the slowest) run after merging.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     # Default is 6 hours; a cold Windows build is the slowest at ~15 minutes.
     timeout-minutes: 30
