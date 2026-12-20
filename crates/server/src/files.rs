@@ -2566,13 +2566,15 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(stored(&store), 3);
+        // A fetch storing its chunk holds the track a moment, so the file may go
+        // just after the last stream does: on that fetch's task.
         // The current track ended: the next one and the one after it stay.
         drop(open.remove(0));
-        assert_eq!(stored(&store), 2);
+        until("the ended track's file deleted", || stored(&store) == 2).await;
         // A download's stays when nothing plays it.
         open[0].remote.kept.store(true, Ordering::Relaxed);
         open.clear();
-        assert_eq!(stored(&store), 1);
+        until("only the kept file left", || stored(&store) == 1).await;
         let _ = std::fs::remove_dir_all(&store.0.dir);
         let _ = std::fs::remove_dir_all(dir);
     }
