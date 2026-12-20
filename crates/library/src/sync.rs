@@ -525,7 +525,7 @@ pub(crate) fn locate_held(conn: &Connection, track: &Track) -> Option<String> {
     locate_in(conn, track, "device != 'stream'")
 }
 
-fn locate_in(conn: &Connection, track: &Track, rows: &str) -> Option<String> {
+pub(crate) fn locate_in(conn: &Connection, track: &Track, rows: &str) -> Option<String> {
     let by = |column: &str, value: &Option<String>| -> Option<String> {
         let value = value.as_ref().filter(|v| !v.is_empty())?;
         conn.query_row(

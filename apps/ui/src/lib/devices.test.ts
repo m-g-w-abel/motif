@@ -51,6 +51,15 @@ describe('tracks on other devices', () => {
     expect(deviceMark(away, null)).toEqual({ title: 'On another device', away: false });
   });
 
+  it('mark a media server’s song and album with the server, never dimmed', () => {
+    const servers = [{ id: 'nd', name: 'Navidrome' }];
+    const served = track('server:nd:s1', ['server:nd']);
+    expect(deviceMark(served, pairing({}), [], servers)).toEqual({ title: 'On Navidrome', away: false });
+    expect(deviceMark(served, null)).toEqual({ title: 'On a media server', away: false });
+    expect(albumMark({ devices: ['server:nd'], here: false }, pairing({}), servers)).toEqual({ title: 'Some songs are on Navidrome', away: false });
+    expect(albumMark({ devices: ['k-laptop', 'server:nd'], here: false }, pairing({}), servers)).toEqual({ title: 'Some songs are on Laptop or Navidrome', away: false });
+  });
+
   it('mark a streamed song with the source it streams from, never dimmed', () => {
     const streamed = track('stream:youtube:abc', []);
     const sources = [{ id: 'youtube', name: 'YouTube Music' }];

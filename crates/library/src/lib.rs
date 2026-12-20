@@ -20,6 +20,7 @@ mod lyrics;
 mod matches;
 mod playlists;
 mod scan;
+mod servers;
 mod streamed;
 pub mod sync;
 mod tags;

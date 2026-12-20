@@ -427,7 +427,8 @@ impl Sources {
 
     /// The URL of picture `key` from a search online, if one showed it.
     pub fn online_art(&self, key: &str) -> Option<String> {
-        self.0.online_art.lock().unwrap().get(key).cloned()
+        let server = self.0.servers.as_ref().and_then(|s| s.cover_url(key));
+        server.or_else(|| self.0.online_art.lock().unwrap().get(key).cloned())
     }
 
     /// Fetches picture `key` from a search online: `None` if no search

@@ -18,6 +18,8 @@ protocol.workspace = true
 blake3 = "=1.8.7"
 # Verifies the managed yt-dlp's checksums are signed by yt-dlp's key (#382).
 pgp = { version = "=0.21.1", default-features = false }
+# Subsonic's sign-in token is md5(password + salt) (#381).
+md-5 = "=0.10.6"
 # The managed yt-dlp's and QuickJS's SHA-256s.
 sha2 = "=0.10.9"
 # Unpacks the Android add-on app's Python (#382), keeping its symlinks.

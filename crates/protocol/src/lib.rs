@@ -683,6 +683,49 @@ pub struct SourcesState {
     /// The yt-dlp add-on (#382) the YouTube and other sites' sources run.
     #[serde(default)]
     pub add_on: AddOnState,
+    /// The media servers added (#381), whose songs are in the library.
+    #[serde(default)]
+    pub servers: Vec<MediaServer>,
+}
+
+/// The API a media server speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ServerKind {
+    /// Navidrome, Funkwhale, Gonic, Airsonic and the like.
+    Subsonic,
+    Jellyfin,
+}
+
+/// A media server as Settings → Sources shows it. Its songs' rows are
+/// `server:<id>:<song>` ([`LibraryTrack::devices`] names it `server:<id>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MediaServer {
+    /// Stable: the same address and user give the same id.
+    pub id: String,
+    pub kind: ServerKind,
+    pub url: String,
+    pub user: String,
+    /// What the server calls itself.
+    pub name: String,
+    /// How many songs its last refresh found; `None` before one finished.
+    pub songs: Option<u32>,
+    /// Why its last refresh failed.
+    pub error: Option<String>,
+}
+
+/// Adds a media server ([`SourceChange::add_server`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ServerSignIn {
+    /// Its address; `https://` is tried first where it has no scheme.
+    pub url: String,
+    pub user: String,
+    /// Checked with the server and never kept: what it gives back to sign
+    /// in with (a token) goes to the OS keyring.
+    pub password: String,
 }
 
 /// The yt-dlp add-on as Settings → Sources shows it.
@@ -949,6 +992,15 @@ pub struct SourceChange {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub update_add_on: Option<bool>,
+    /// Adds a media server, or signs it in again (the same address and
+    /// user); refused if it can't be signed in to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub add_server: Option<ServerSignIn>,
+    /// Removes media server [`MediaServer::id`] and its songs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remove_server: Option<String>,
 }
 
 /// Sets [`SourceSwitch::on`] of switch `id`.
@@ -2723,6 +2775,8 @@ mod tests {
                     sign_in: None,
                     switch: None,
                     update_add_on: None,
+                    add_server: None,
+                    remove_server: None,
                 },
             }
         );

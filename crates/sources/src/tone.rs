@@ -186,7 +186,7 @@ fn tones() -> Album {
     }
 }
 
-fn wav(hertz: f32) -> Vec<u8> {
+pub(crate) fn wav(hertz: f32) -> Vec<u8> {
     let samples = RATE * SECONDS;
     let mut out = Vec::with_capacity(44 + 2 * samples as usize);
     for part in [

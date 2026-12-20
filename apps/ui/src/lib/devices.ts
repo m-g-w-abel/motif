@@ -1,6 +1,7 @@
 import type { SavedEngine } from './engines';
 import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { LinkedEngine } from './protocol/LinkedEngine';
+import type { MediaServer } from './protocol/MediaServer';
 import type { LinkState } from './protocol/LinkState';
 import type { PairedDevice } from './protocol/PairedDevice';
 import type { Reach } from './protocol/Reach';
@@ -36,6 +37,11 @@ function heldOn(keys: string[], linked: LinkedEngine[] | null): string {
 
 const holders = (keys: string[], linked: LinkedEngine[] | null) => keys.map((key) => linked?.find((d) => d.key === key));
 
+/** A media server's songs are held by `server:<id>` (#381); taken as reachable, as their source says when they don't play. */
+const SERVER = 'server:';
+type Servers = Pick<MediaServer, 'id' | 'name'>[];
+const serverName = (key: string, servers?: Servers) => servers?.find((s) => SERVER + s.id === key)?.name ?? 'a media server';
+
 /**
  * A row's device mark: what its tooltip says, and whether the row dims; null for a song here. A streamed song
  * (#376) is marked with its source, named as `sources` (the host's) name it.
@@ -44,9 +50,11 @@ export function deviceMark(
   track: LibraryTrack | undefined,
   linked: LinkedEngine[] | null,
   sources?: Pick<SourceInfo, 'id' | 'name'>[],
+  servers?: Servers,
 ): { title: string; away: boolean } | null {
   const from = track && streamedFrom(track.track);
   if (from) return { title: `Streamed from ${sources?.find((s) => s.id === from)?.name ?? from}`, away: false };
+  if (track?.track.id.startsWith(SERVER)) return { title: `On ${serverName(track.track.id.split(':', 2).join(':'), servers)}`, away: false };
   if (!track || !elsewhere(track)) return null;
   const away = cantReach(track, linked);
   return away ? { title: `On ${away}, which can’t be reached now`, away: true } : { title: `On ${heldOn(track.devices, linked)}`, away: false };
@@ -56,8 +64,14 @@ export function deviceMark(
  * An album tile's mark when some of its songs are on the linked engines `devices`; it dims while none of those
  * can be reached and none of its songs are `here`, so nothing on it can play.
  */
-export function albumMark({ devices, here }: { devices?: string[]; here?: boolean }, linked: LinkedEngine[] | null): { title: string; away: boolean } | null {
+export function albumMark({ devices, here }: { devices?: string[]; here?: boolean }, linked: LinkedEngine[] | null, servers?: Servers): { title: string; away: boolean } | null {
   if (!devices?.length) return null;
+  const served = devices.filter((d) => d.startsWith(SERVER));
+  if (served.length) {
+    const engines = devices.filter((d) => !d.startsWith(SERVER));
+    const names = [...(engines.length ? [heldOn(engines, linked)] : []), ...served.map((s) => serverName(s, servers))];
+    return { title: `Some songs are on ${names.join(' or ')}`, away: false };
+  }
   const away = awayOn(devices, linked);
   return away
     ? { title: `Some songs are on ${away}, which can’t be reached now`, away: !here }
