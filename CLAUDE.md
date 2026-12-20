@@ -84,8 +84,8 @@ Android builds, the phone, logcat and its WebView DevTools: the `android`
 skill (`.claude/skills/android/`). Checking a change in the running app (muted
 test engine via `scripts/test-engine.mjs`, dev server, browser checks,
 `landing.mjs`, `soak.mjs` and the other scripts): the `verify` skill. Run
-`scripts/check.sh` and the verify steps before saying work is done; GitHub CI
-is disabled for now, so these local runs are the only check.
+`scripts/check.sh` and the verify steps before saying work is done. GitHub CI
+runs the same script on every PR, but the verify steps only happen locally.
 In a new git worktree, run `scripts/seed-build.sh` before the first build: it
 copies the main checkout's compiled dependencies (never share one build folder
 between checkouts; cargo would mix their workspace crates). Add `--android` only in
