@@ -220,6 +220,9 @@ struct Saved {
     ranking: Ranking,
     /// Switches set away from their default, by source.
     switches: BTreeMap<String, BTreeMap<String, bool>>,
+    /// Radio stations found to send "Title - Artist" (true) or "Artist -
+    /// Title", by station id: kept so it is known before MusicBrainz answers.
+    station_orders: BTreeMap<String, bool>,
     #[serde(skip)]
     errors: BTreeMap<String, String>,
 }
@@ -424,6 +427,18 @@ impl Sources {
     /// Where source `id` goes in the order, if it is one of these.
     pub fn kind(&self, id: &str) -> Option<SourceKind> {
         self.find(id).map(|s| s.kind())
+    }
+
+    /// Whether radio station `id` was found to send "Title - Artist".
+    pub(crate) fn station_order(&self, id: &str) -> Option<bool> {
+        self.lock().station_orders.get(id).copied()
+    }
+
+    pub(crate) fn learn_station_order(&self, id: &str, swapped: bool) {
+        let mut saved = self.lock();
+        if saved.station_orders.insert(id.to_owned(), swapped) != Some(swapped) {
+            self.save(&saved);
+        }
     }
 
     fn save(&self, saved: &Saved) {
