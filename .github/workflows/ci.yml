@@ -67,7 +67,12 @@ jobs:
           APT_OPTS: -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
         run: |
           sudo apt-get $APT_OPTS update
-          sudo apt-get $APT_OPTS install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev ffmpeg
+          sudo apt-get $APT_OPTS install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev ffmpeg pulseaudio libasound2-plugins
+      # Runners have no sound card; engine tests play real files, so give ALSA's
+      # default device a PulseAudio null sink to play into.
+      - name: Start a silent sound device (Linux)
+        if: runner.os == 'Linux'
+        run: pulseaudio --start --exit-idle-time=-1 && pactl info | grep -i 'default sink'
       # Tests in engine, library, server and sources generate audio with ffmpeg.
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
