@@ -25,6 +25,8 @@ describe('song rows', () => {
   it('number album rows by track number, other lists by position', () => {
     expect(songNumber(0, details({ track_no: 6 }), true)).toBe(6);
     expect(songNumber(0, details({}), true)).toBe(1);
+    expect(songNumber(0, undefined, true, 7)).toBe(7);
+    expect(songNumber(2, undefined, false, 7)).toBe(3);
     expect(songNumber(4, details({ track_no: 6 }), false)).toBe(5);
   });
 

@@ -12,4 +12,8 @@ devices: Array<string>,
 /**
  * Some of its songs are here.
  */
-here: boolean, };
+here: boolean, 
+/**
+ * Some of its songs are streamed from a source, not files (#376).
+ */
+streamed: boolean, };

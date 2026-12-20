@@ -21,6 +21,8 @@ export type View =
   | { kind: 'album'; key: string; title: string; art?: string | null; artist?: string }
   | { kind: 'playlist'; id: string; name: string }
   | { kind: 'artist'; name: string }
+  /** An album online (#378): `musicbrainz` its release group, if known. */
+  | { kind: 'release'; title: string; artist: string; musicbrainz?: string | null; art?: string | null }
   | { kind: 'search' };
 
 export type Category = Extract<View['kind'], 'songs' | 'albums' | 'playlists' | 'played' | 'added' | 'favourites' | 'downloaded' | 'radio'>;
@@ -52,13 +54,18 @@ export function viewTitle(view: View): string {
   if (view.kind === 'album') return view.title || 'Unknown album';
   if (view.kind === 'playlist') return view.name;
   if (view.kind === 'artist') return view.name || 'Unknown artist';
+  if (view.kind === 'release') return view.title || 'Unknown album';
   return CATEGORIES.find((c) => c.kind === view.kind)!.label;
 }
+
+/** An album online's key in its shared elements' names (`cover:release:<key>`): its release group, else artist and title. */
+export const releaseKey = (r: { musicbrainz?: string | null; artist: string; title: string }) => r.musicbrainz || `${r.artist}\u001f${r.title}`;
 
 function same(a: View, b: View): boolean {
   if (a.kind === 'album') return b.kind === 'album' && a.key === b.key;
   if (a.kind === 'playlist') return b.kind === 'playlist' && a.id === b.id;
   if (a.kind === 'artist') return b.kind === 'artist' && a.name === b.name;
+  if (a.kind === 'release') return b.kind === 'release' && releaseKey(a) === releaseKey(b);
   return a.kind === b.kind;
 }
 
@@ -160,8 +167,15 @@ function stackOf(view: View): View[] {
   return [HOME, view];
 }
 
-/** The stack `?dev-view=` opens: a category (`albums`), `search`, `album:<key>`, `playlist:<id>` or `artist:<name>`. */
+/**
+ * The stack `?dev-view=` opens: a category (`albums`), `search`, `album:<key>`, `playlist:<id>`, `artist:<name>` or
+ * `release:<artist>|<title>` (an album online).
+ */
 export function devViews(param: string): View[] | null {
+  if (param.startsWith('release:')) {
+    const [artist, title] = param.slice('release:'.length).split('|');
+    return artist && title ? stackOf({ kind: 'release', artist, title }) : null;
+  }
   if (param.startsWith('artist:')) {
     const name = param.slice('artist:'.length);
     return name ? stackOf({ kind: 'artist', name }) : null;
@@ -183,7 +197,9 @@ export function viewLink(view: View): string {
   const params: Record<string, string> =
     view.kind === 'album'
       ? { key: view.key, title: view.title }
-      : view.kind === 'playlist' || view.kind === 'artist'
+      : view.kind === 'release'
+        ? { artist: view.artist, title: view.title, ...(view.musicbrainz && { musicbrainz: view.musicbrainz }) }
+        : view.kind === 'playlist' || view.kind === 'artist'
         ? { ...(view.kind === 'playlist' && { id: view.id }), name: view.name }
         : {};
   const query = new URLSearchParams(params).toString();
@@ -201,6 +217,10 @@ export function parseViewLink(text: string): View | null {
   if (kind === 'album') return key ? { kind, key, title: get('title') ?? '' } : null;
   if (kind === 'playlist') return id ? { kind, id, name: get('name') ?? '' } : null;
   if (kind === 'artist') return get('name') ? { kind, name: get('name')! } : null;
+  if (kind === 'release') {
+    const [artist, title, musicbrainz] = [get('artist'), get('title'), get('musicbrainz')];
+    return artist && title ? { kind, artist, title, ...(musicbrainz && { musicbrainz }) } : null;
+  }
   if (kind === 'home') return HOME;
   return devViews(kind)?.at(-1) ?? null;
 }

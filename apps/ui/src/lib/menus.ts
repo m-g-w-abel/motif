@@ -15,7 +15,7 @@ import type { Playlists } from './playlists.svelte';
 import type { RatingStyle } from './ratings';
 import type { SongListData } from './sources.svelte';
 import { sourcesItem } from './songSources';
-import { addStreamed, streamedFrom } from './streamed';
+import { addStreamed, removeItems, streamedFrom } from './streamed';
 import { toasts } from './toast.svelte';
 
 async function copy(text: string) {
@@ -142,6 +142,7 @@ export function trackMenu(
       ...playlists.addItems(tracks),
       ...downloads.songItems(tracks),
       ...markItems(engine, library, style, tracks),
+      ...removeItems(engine, tracks),
     ];
   }
   // A song its album lacks, which a source streams (#376): not the library's till added.
@@ -150,6 +151,8 @@ export function trackMenu(
     const add = engine.can('library') ? [{ label: 'Add to library', run: () => addStreamed(engine, [online]) }] : [];
     return [...playItem(engine, () => data.play(i)), ...queueItems(engine, [track]), ...add, ...copyItems(track)];
   }
+  // A song nothing plays (an album page online's): only its name to copy.
+  if (data.error?.(i) && !data.details?.(i)) return copyItems(track);
   const streamed = streamedFrom(track) !== null;
   const items: MenuItem[] = [
     ...playItem(engine, () => data.play(i)),
@@ -159,9 +162,7 @@ export function trackMenu(
     ...(streamed ? [] : downloads.songItems([track])),
     ...markItems(engine, library, style, [track], data.details?.(i)),
   ];
-  if (streamed && engine.can('library')) {
-    items.push({ label: 'Remove from library', run: () => engine.query({ type: 'remove_streamed', paths: [track.id] }).catch((e: Error) => (engine.error = e.message)) });
-  }
+  items.push(...removeItems(engine, [track]));
   if (track.album) {
     const artist = data.details?.(i)?.album_artist ?? track.artist ?? '';
     const key = albumKey({ ...track, artist });

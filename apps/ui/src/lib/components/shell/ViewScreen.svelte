@@ -16,12 +16,16 @@
   import type { Downloadable } from '../../protocol/Downloadable';
   import type { TrackFilter } from '../../protocol/TrackFilter';
   import { albumLine, matches } from '../../songs';
-  import { withMissing, type AlbumRow } from '../../streamed';
+  import { addStreamed, removeItems, removeStreamed, withMissing, type AlbumRow } from '../../streamed';
+  import { addedNote, editionLabel, releaseRemovable, releaseRows } from '../../albumPage';
+  import { plain } from '../../artistPage';
+  import type { AlbumPage } from '../../protocol/AlbumPage';
+  import type { LibraryTrack } from '../../protocol/LibraryTrack';
   import type { StreamedSong } from '../../protocol/StreamedSong';
   import { DEFAULT_RULES, sortRules, viewSort } from '../../sort.svelte';
   import { fixedData, playedData, trackListData } from '../../sources.svelte';
   import { viewOptions, type OptionsKey } from '../../viewOptions';
-  import { CATEGORIES, categoriesFor, viewTitle, type View } from '../../views.svelte';
+  import { CATEGORIES, categoriesFor, releaseKey, viewTitle, type View } from '../../views.svelte';
   import { swap } from '../../motion/swap';
   import { canDecorate } from '../../windowChrome';
   import Icon from '../Icon.svelte';
@@ -75,12 +79,13 @@
   const recents = view.kind === 'played' || view.kind === 'added';
   const collection = $derived(view.kind === 'albums' || view.kind === 'playlists' || (recents && show === 'albums'));
   /** An album's or playlist's page: it always opens at the top (no scroll memory), so what flies to it lands where it rests. */
-  const page = view.kind === 'album' || view.kind === 'playlist';
+  const page = view.kind === 'album' || view.kind === 'playlist' || view.kind === 'release';
   const songView = $derived(!collection && (view.kind === 'songs' || view.kind === 'favourites' || page || recents));
   const optionsKey = $derived.by((): OptionsKey | null => {
     if (view.kind === 'albums' || view.kind === 'playlists') return view.kind;
     if (recents) return show === 'albums' ? view.kind : `${view.kind}:songs`;
     if (view.kind === 'playlist') return `playlist:${view.id}`;
+    if (view.kind === 'release') return 'album';
     return view.kind === 'songs' || view.kind === 'favourites' || view.kind === 'album' ? view.kind : null;
   });
   const options = $derived(optionsKey && viewOptions(settings.current.viewOptions, optionsKey));
@@ -143,6 +148,47 @@
         .catch(() => {});
     }
   });
+  // An album online (#378): an edition's MusicBrainz track list, each song the library's, else a source's, else
+  // nowhere to play; the edition switch asks for another.
+  let release = $state.raw<AlbumPage | null>(null);
+  let edition = $state<string | null>(null);
+  let releaseFailed = $state<string | null>(null);
+  /** The library's songs of that album, by its artist. */
+  let releaseOwned = $state.raw<LibraryTrack[]>([]);
+  const lookingUp = view.kind === 'release' && engine.integrations?.online_search !== false && engine.can('playback');
+  $effect(() => {
+    if (view.kind !== 'release') return;
+    // Nothing to ask: the page says why at once.
+    if (!lookingUp) return void (arrived = true);
+    if (engine.status !== 'open') return;
+    let current = true;
+    const asked = edition;
+    engine
+      .query({ type: 'album_page', artist: view.artist, title: view.title, musicbrainz: view.musicbrainz ?? undefined, edition: asked ?? undefined })
+      .then((r) => current && r.type === 'album_page' && (release = r.page))
+      .catch((e: Error) => current && (releaseFailed = e.message))
+      .finally(() => current && (arrived = true));
+    return () => (current = false);
+  });
+  $effect(() => {
+    void engine.library?.revision;
+    if (view.kind !== 'release' || engine.status !== 'open') return;
+    let current = true;
+    const [artist, album] = [release?.artist ?? view.artist, release?.title ?? view.title];
+    void (async () => {
+      const found = await engine.query({ type: 'albums', search: null, artist, sort: [], filter: library.scope(), offset: 0, limit: 500 });
+      const mine = found.type === 'albums' ? found.albums.filter((a) => plain(a.title) === plain(album)) : [];
+      const tracks = mine.length ? await engine.query({ type: 'album_tracks', albums: mine.map((a) => a.key), sort: [], filter: library.scope() }) : null;
+      if (current) releaseOwned = tracks?.type === 'tracks' ? tracks.tracks : [];
+    })().catch(() => {});
+    return () => (current = false);
+  });
+  $effect(() => {
+    if (view.kind === 'release') rows = releaseRows(release?.tracks ?? [], releaseOwned, release?.title ?? view.title);
+  });
+  /** Add to library: the songs a source streams that the library lacks. */
+  const releaseMissing = $derived(view.kind === 'release' ? rows.flatMap((r) => (r.streamed ? [r.streamed] : [])) : []);
+
   // With Missing songs on, an album's page also shows the songs it lacks, as a source streams them (#376).
   let online = $state.raw<StreamedSong[]>([]);
   $effect(() => {
@@ -173,8 +219,12 @@
     if (whole && view.kind === 'album' && !isDemo) {
       return engine.query({ type: 'play_album', album: view.key, sort: [], start, filter: library.scope() }).catch((e: Error) => (engine.error = e.message));
     }
-    const kind = view.kind === 'album' ? 'album' : 'list';
-    engine.run({ type: 'set_context', tracks: shown.map((r) => r.track), start, kind, label: title });
+    const kind = view.kind === 'album' || view.kind === 'release' ? 'album' : 'list';
+    // Songs nothing plays (an album online's) are left out: from one, the next that plays.
+    const playing = shown.filter((r) => !r.error);
+    const from = shown.slice(start).find((r) => !r.error);
+    if (!from) return;
+    engine.run({ type: 'set_context', tracks: playing.map((r) => r.track), start: playing.indexOf(from), kind, label: title });
   }
 
   // Pressed from the tap until the engine has started playing (#224).
@@ -193,7 +243,7 @@
   const FAVOURITES: TrackFilter = { ...NO_FILTER, favourite: true };
   const shownList: Shown<LibraryTracks> = {};
   const songs = $derived.by(() => {
-    if (page) return fixedData(engine, title, shown, playRows, area.browse.search ? 'No songs match.' : 'No songs here yet.', isDemo || arrived);
+    if (page) return fixedData(engine, title, shown, playRows, area.browse.search ? 'No songs match.' : pageEmpty, isDemo || arrived);
     if (view.kind === 'played') return playedData(engine, library.recentPlays);
     const rules = view.kind === 'added' ? ADDED : viewSort(area);
     return trackListData(engine, library, 'library', area.browse.search || null, rules, shownList, view.kind === 'favourites' ? FAVOURITES : NO_FILTER);
@@ -211,8 +261,33 @@
   const first = $derived(rows[0]);
   const pageCloud = $derived(page ? pageMark(rows.map((r) => r.details), engine.linked) : null);
   /** The page's album or playlist as a member of the Downloaded group, and, with songs elsewhere or in the group, its Download or Remove download. */
-  const member: Downloadable | null = view.kind === 'album' ? { kind: 'album', album: view.key } : view.kind === 'playlist' ? { kind: 'playlist', id: view.id } : null;
-  const download = $derived(member && (pageCloud || downloads.has(member)) ? downloads.items([member])[0] : undefined);
+  // An album online's is the library album its songs join once added (album artist and title, as the library keys it).
+  const member: Downloadable | null = $derived(
+    view.kind === 'album'
+      ? { kind: 'album', album: view.key }
+      : view.kind === 'playlist'
+        ? { kind: 'playlist', id: view.id }
+        : view.kind === 'release' && release
+          ? { kind: 'album', album: `${release.artist}\u001f${release.title}` }
+          : null,
+  );
+  /** Whether the page offers Download: an album online's would add the album first, then download it. */
+  // shortcut: an album online offers no Download, since downloads skip streamed songs; offer it once #384 saves them.
+  const downloadable = $derived(!!member && view.kind !== 'release' && (!!pageCloud || downloads.has(member)));
+  const download = $derived(member && downloadable ? downloads.items([member])[0] : undefined);
+  /** Add to library on an album online: the songs a source streams, saying which no source has. */
+  async function addRelease() {
+    const nowhere = rows.filter((r) => r.error).length;
+    return addStreamed(engine, releaseMissing, addedNote(releaseMissing.length, nowhere));
+  }
+  /** Remove from library on an album online: the streamed songs Add put there (a repeat finds none left). */
+  const releaseAdded = $derived(view.kind === 'release' ? releaseRemovable(rows) : []);
+  const removeRelease = () => removeStreamed(engine, rows.flatMap((r) => (releaseAdded.includes(r.track.id) ? [r.track] : [])));
+  /** Download: an album online's songs join the library first, so the album is there to download. */
+  async function runDownload() {
+    if (view.kind === 'release' && releaseMissing.length && !(await addRelease())) return;
+    download?.run();
+  }
   // An album's or playlist's ⋮ sheet also holds the page's own actions.
   const pageItems = $derived<MenuItem[]>([
     ...(playlist
@@ -222,10 +297,17 @@
         ]
       : []),
     // Download quality (Download itself is the page's button).
-    ...(member && (pageCloud || downloads.has(member)) ? downloads.items([member]).slice(1) : []),
+    ...(member && downloadable ? downloads.items([member]).slice(1) : []),
+    // An album's songs in the library (not the missing ones a source shows), the streamed of them to remove.
+    ...(view.kind === 'album' ? removeItems(engine, rows.flatMap((r) => (r.details ? [r.track] : []))) : []),
   ]);
-  /** The page's cover and title fly from and to its card (`AlbumGrid`). */
-  const card = view.kind === 'album' ? `album:${view.key}` : view.kind === 'playlist' ? `playlist:${view.id}` : '';
+  /** The page's cover and title fly from and to its card (`AlbumGrid`; an album online's, the artist page's or search's). */
+  const card = view.kind === 'album' ? `album:${view.key}` : view.kind === 'playlist' ? `playlist:${view.id}` : view.kind === 'release' ? `release:${releaseKey(view)}` : '';
+  const pageEmpty = $derived.by(() => {
+    if (view.kind !== 'release') return 'No songs here yet.';
+    if (!lookingUp) return 'Turn on Search online in Settings to see this album.';
+    return releaseFailed ? `Couldn’t look it up: ${releaseFailed}` : 'No track list found for this album.';
+  });
 </script>
 
 {#snippet toolbar()}
@@ -247,6 +329,16 @@
       {#if songView}
         <button class="tool text" class:active={views.selecting} aria-pressed={views.selecting} onclick={() => (views.selecting = !views.selecting)}>Select</button>
       {/if}
+      {#if releaseMissing.length && engine.can('library')}
+        <button class="tool" aria-label="Add to library" title="Add the songs a source streams to your library" onclick={addRelease}>
+          <Icon name="plus" size={18} />
+        </button>
+      {/if}
+      {#if releaseAdded.length && engine.can('library')}
+        <button class="tool active" aria-label="Remove from library" title="Remove the songs you added from your library" onclick={removeRelease}>
+          <Icon name="check" size={18} />
+        </button>
+      {/if}
     {/if}
     <span class="grow"></span>
     {#if collection && optionsKey && sort && sortDefaults}
@@ -256,7 +348,7 @@
     {/if}
     {#if download && member}
       {@const on = downloads.has(member)}
-      <button class="tool" class:active={on} aria-pressed={on} aria-label="Download" title={download.label} onclick={download.run}>
+      <button class="tool" class:active={on} aria-pressed={on} aria-label="Download" title={download.label} onclick={runDownload}>
         <DownloadMark {member} />
       </button>
     {:else if pageCloud}
@@ -278,7 +370,7 @@
         <ViewOptionsSheet
           {title}
           {view}
-          cover={cover(view.kind === 'album' ? view.art : playlist?.art)}
+          cover={cover(view.kind === 'album' ? view.art : view.kind === 'release' ? (release?.art ?? view.art) : playlist?.art)}
           items={pageItems}
           key={optionsKey}
           {shownColumns}
@@ -343,7 +435,15 @@
       <!-- The card's artwork until the songs arrive, so the cover it flew from never blinks out. -->
       <Artwork
         track={first?.track}
-        art={playlist ? playlist.art : first?.details ? first.details.art : view.kind === 'album' && view.art ? view.art : undefined}
+        art={playlist
+          ? playlist.art
+          : view.kind === 'release'
+            ? (release?.art ?? view.art ?? undefined)
+            : first?.details
+              ? first.details.art
+              : view.kind === 'album' && view.art
+                ? view.art
+                : undefined}
         {title}
       />
     </div>
@@ -353,9 +453,21 @@
         {@const line = first ? albumLine(first.track, first.details) : { artist: view.artist ?? '', year: undefined }}
         <!-- The tile's artist until the songs arrive, so it has somewhere to fly to. -->
         <button class="artist-link" title="Go to artist" disabled={!line.artist} onclick={() => views.open({ kind: 'artist', name: line.artist })} data-move={`artist:${card}`}>{line.artist}</button>{line.year ? ` · ${line.year}` : ''}
+      {:else if view.kind === 'release'}
+        <!-- Only the artist, as the card it flew from names them: MusicBrainz answers slowly, and anything it added to
+             this centred line mid-flight would move it. The edition below has the date. -->
+        <button class="artist-link" title="Go to artist" onclick={() => views.open({ kind: 'artist', name: view.artist })} data-move={`artist:${card}`}>{view.artist}</button>
       {:else}{rows.length}
         {rows.length === 1 ? 'song' : 'songs'}{/if}
     </p>
+    {#if release?.editions.length === 1}
+      <p class="line">{editionLabel(release.editions[0])}</p>
+    {:else if release && release.editions.length > 1}
+      <select class="edition" aria-label="Edition" value={release.edition} onchange={(e) => (edition = e.currentTarget.value)}>
+        {#each release.editions as ed (ed.id)}<option value={ed.id}>{ed.title !== release.title ? `${ed.title} · ` : ''}{editionLabel(ed)}</option>{/each}
+      </select>
+    {/if}
+    {#if release?.failed}<p class="line">MusicBrainz didn’t answer ({release.failed}), so this is what the sources have.</p>{/if}
     {@render toolbar()}
   </div>
 {/snippet}
@@ -443,9 +555,9 @@
         columns={options.columns ?? undefined}
         titles={options.titles}
         artists={options.artists}
-        inAlbum={view.kind === 'album'}
+        inAlbum={view.kind === 'album' || view.kind === 'release'}
         header={page ? hero : category ? head : undefined}
-        openAlbum={view.kind === 'album' ? undefined : openAlbum}
+        openAlbum={view.kind === 'album' || view.kind === 'release' ? undefined : openAlbum}
         onremove={removeEntries}
         memory={page ? undefined : `view:${JSON.stringify(view)}`}
       />
@@ -690,6 +802,19 @@
   .line {
     margin: var(--space-1) 0 0;
     color: var(--text-muted);
+  }
+
+  /* An album online's edition switch (#378). */
+  .edition {
+    max-width: min(100%, 26em);
+    height: 28px;
+    margin-top: var(--space-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.92em;
   }
 
   /* The album's artist opens their page (#377), looking just as it did. */

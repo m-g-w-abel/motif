@@ -252,7 +252,7 @@ impl Library {
                 )?;
                 let mut stmt = conn.prepare(&format!(
                     "SELECT {key} AS k, coalesce(album, ''), coalesce(album_artist, artist, ''), min(coalesce(original_year, year)),
-                            count(*), sum(coalesce(duration_ms, 0)), {art}, {ALBUM_DEVICES}, max(device = '')
+                            count(*), sum(coalesce(duration_ms, 0)), {art}, {ALBUM_DEVICES}, max(device = ''), max(device = 'stream')
                      FROM tracks WHERE {filter} GROUP BY k {order} LIMIT ?2 OFFSET ?3",
                     key = db::ALBUM_KEY,
                     art = db::ALBUM_ART,
@@ -499,7 +499,9 @@ impl Library {
                 self.remove_streamed(&paths)?;
                 QueryResult::Done
             }
-            LibraryQuery::AlbumOnline { .. } | LibraryQuery::ArtistOnline { .. } => {
+            LibraryQuery::AlbumOnline { .. }
+            | LibraryQuery::AlbumPage { .. }
+            | LibraryQuery::ArtistOnline { .. } => {
                 return Err(Error::Other(
                     "the sources look albums and artists up".into(),
                 ));
@@ -1328,6 +1330,7 @@ fn library_album(r: &Row<'_>) -> rusqlite::Result<LibraryAlbum> {
             devices
         },
         here: r.get(8)?,
+        streamed: r.get(9)?,
     })
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EngineClient } from './engine.svelte';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
-import { addStreamed, missingTracks, streamedFrom, withMissing } from './streamed';
+import { addStreamed, missingTracks, removeItems, streamedFrom, withMissing } from './streamed';
 import { toasts } from './toast.svelte';
 
 const online = (id: string, title: string, track_no: number): StreamedSong => ({
@@ -57,5 +57,24 @@ describe('streamed songs', () => {
     // Several songs (an album's) offer nothing more.
     await addStreamed(engine, [online('1', 'One', 1), online('2', 'Two', 2)]);
     expect(show.mock.lastCall![2]).toBeUndefined();
+  });
+
+  it('removed are only the streamed ones, saying how many files stayed', async () => {
+    const show = vi.spyOn(toasts, 'show');
+    const query = vi.fn(async () => ({ type: 'done' }));
+    const engine = { query, can: () => true } as unknown as EngineClient;
+    const song = (id: string) => ({ id }) as TrackRef;
+    // Nothing streamed: nothing to offer.
+    expect(removeItems(engine, [song('/m/a.flac')])).toEqual([]);
+    const [item] = removeItems(engine, [song('stream:youtube:1'), song('/m/a.flac'), song('stream:youtube:2'), song('/m/b.flac')]);
+    expect(item.label).toBe('Remove from library');
+    await item.run();
+    expect(query).toHaveBeenCalledWith({ type: 'remove_streamed', paths: ['stream:youtube:1', 'stream:youtube:2'] });
+    expect(show.mock.lastCall![0]).toBe('Removed 2 streamed songs; 2 files stay in your library.');
+    const [one] = removeItems(engine, [song('stream:youtube:1')]);
+    await one.run();
+    expect(show.mock.lastCall![0]).toBe('Removed from your library: 1 song');
+    // Only where this device may change the library.
+    expect(removeItems({ query, can: () => false } as unknown as EngineClient, [song('stream:youtube:1')])).toEqual([]);
   });
 });

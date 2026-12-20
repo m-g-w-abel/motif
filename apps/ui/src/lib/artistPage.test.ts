@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { markOf, popularMark, sectionsOf } from './artistPage';
+import { markOf, popularMark, recordView, sectionsOf } from './artistPage';
 import type { LibraryAlbum } from './protocol/LibraryAlbum';
 import type { OnlineRelease } from './protocol/OnlineRelease';
 
@@ -24,6 +24,7 @@ const album = (title: string, tracks: number): LibraryAlbum => ({
   art: null,
   devices: [],
   here: true,
+  streamed: false,
 });
 const on = [{ source: 'yt', name: 'YouTube Music', id: 'x' }];
 
@@ -61,5 +62,21 @@ describe('an artist page', () => {
   it('marks a popular song owned when the library has a song of that title', () => {
     expect(popularMark({ title: 'Lithium' }, [{ title: 'lithium' }])).toBe('owned');
     expect(popularMark({ title: 'Lithium' }, [{ title: 'Polly' }])).toBe('streamable');
+  });
+});
+
+describe('recordView', () => {
+  const owned = album('Bleach', 13);
+  it('opens an album you have all of in the library', () => {
+    expect(recordView(release('Bleach'), { kind: 'owned', album: owned }, 'Nirvana')).toEqual({ kind: 'album', key: owned.key, title: 'Bleach', art: null, artist: 'Nirvana' });
+  });
+  it('opens an album you have part of online, so its whole track list shows', () => {
+    const r = release('Bleach', { musicbrainz: 'mb1', art: 'online' });
+    expect(recordView(r, { kind: 'partly', album: { ...owned, art: 'mine' }, have: 3, of: 13 }, 'Nirvana')).toEqual({ kind: 'release', title: 'Bleach', artist: 'Nirvana', musicbrainz: 'mb1', art: 'mine' });
+  });
+  it('opens a streamable album online, and one nothing knows not at all', () => {
+    expect(recordView(release('In Utero', { art: 'a' }), { kind: 'streamable' }, 'Nirvana')).toMatchObject({ kind: 'release', title: 'In Utero', art: 'a' });
+    expect(recordView(release('Demo'), { kind: 'nowhere' }, 'Nirvana')).toBeNull();
+    expect(recordView(release('Demo', { musicbrainz: 'mb2' }), { kind: 'nowhere' }, 'Nirvana')).toMatchObject({ kind: 'release', musicbrainz: 'mb2' });
   });
 });

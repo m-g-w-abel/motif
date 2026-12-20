@@ -1,6 +1,7 @@
 import type { LibraryAlbum } from './protocol/LibraryAlbum';
 import type { OnlineRelease } from './protocol/OnlineRelease';
 import type { ReleaseSection } from './protocol/ReleaseSection';
+import type { View } from './views.svelte';
 
 /** How much of a release the library has, else whether a source plays it (#377). */
 export type Mark =
@@ -8,6 +9,17 @@ export type Mark =
   | { kind: 'partly'; album: LibraryAlbum; have: number; of: number }
   | { kind: 'streamable' }
   | { kind: 'nowhere' };
+
+/**
+ * The page a discography record opens: the library's album when you have all of it, else the album online (#378),
+ * whose track list fills in the songs you lack; null when nothing knows it.
+ */
+export function recordView(release: OnlineRelease, mark: Mark, artist: string): View | null {
+  if (mark.kind === 'owned') return { kind: 'album', key: mark.album.key, title: mark.album.title, art: mark.album.art, artist: mark.album.artist };
+  if (mark.kind === 'nowhere' && !release.musicbrainz) return null;
+  const art = mark.kind === 'partly' ? (mark.album.art ?? release.art) : release.art;
+  return { kind: 'release', title: release.title, artist, musicbrainz: release.musicbrainz, art };
+}
 
 /** The discography's sections, in order. */
 export const SECTIONS: { section: ReleaseSection; label: string }[] = [
@@ -19,7 +31,7 @@ export const SECTIONS: { section: ReleaseSection; label: string }[] = [
 ];
 
 /** A title as releases and albums are matched by: letters and digits, brackets ("(Remastered)") dropped. */
-const plain = (title: string) =>
+export const plain = (title: string) =>
   title
     .replace(/[([【「（].*?[)\]】」）]/gu, '')
     .toLowerCase()

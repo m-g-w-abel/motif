@@ -1,3 +1,4 @@
+import type { MenuItem } from './contextMenu.svelte';
 import type { EngineClient } from './engine.svelte';
 import { trackTitle } from './format';
 import type { LibraryTrack } from './protocol/LibraryTrack';
@@ -9,6 +10,25 @@ import { toasts } from './toast.svelte';
 export function streamedFrom(track: Pick<TrackRef, 'id'>): string | null {
   return track.id.startsWith('stream:') ? track.id.split(':')[1] : null;
 }
+
+/** Remove from library: the streamed songs of `tracks` go, here and on linked engines (#376); files stay, and it says how many. */
+export async function removeStreamed(engine: EngineClient, tracks: TrackRef[] | Promise<TrackRef[]>) {
+  try {
+    const list = await tracks;
+    const paths = list.filter((t) => streamedFrom(t) !== null).map((t) => t.id);
+    if (!paths.length) return;
+    await engine.query({ type: 'remove_streamed', paths });
+    const kept = list.length - paths.length;
+    const songs = paths.length === 1 ? 'song' : 'songs';
+    toasts.show(kept ? `Removed ${paths.length} streamed ${songs}; ${kept} ${kept === 1 ? 'file stays' : 'files stay'} in your library.` : `Removed from your library: ${paths.length} ${songs}`);
+  } catch (e) {
+    engine.error = (e as Error).message;
+  }
+}
+
+/** Remove from library, offered when some of `tracks` are streamed (`some` says so of songs still to fetch). */
+export const removeItems = (engine: EngineClient, tracks: TrackRef[] | (() => Promise<TrackRef[]>), some = Array.isArray(tracks) && tracks.some((t) => streamedFrom(t) !== null)): MenuItem[] =>
+  some && engine.can('library') ? [{ label: 'Remove from library', run: () => removeStreamed(engine, typeof tracks === 'function' ? tracks() : tracks) }] : [];
 
 /** A song a source streams, as the library adds it. */
 export const streamedSong = (track: TrackRef): StreamedSong => ({ track, album_artist: null, track_no: null });
@@ -28,6 +48,10 @@ export interface AlbumRow {
   details?: LibraryTrack;
   item?: string;
   streamed?: StreamedSong;
+  /** Its track number, where `details` has none (an album page online's). */
+  no?: number;
+  /** Why it can't play (nothing has the song). */
+  error?: string;
 }
 
 /**
@@ -45,25 +69,30 @@ export function withMissing(rows: AlbumRow[], online: StreamedSong[]): AlbumRow[
 
 /**
  * Adds `songs` to the library and says they are in it (the engine leaves out songs it has, so "added" could be
- * wrong); a single song offers its album as well.
+ * wrong), or `said` instead; a single song offers its album as well. False if there was nothing to add or adding failed.
  */
-export async function addStreamed(engine: EngineClient, songs: StreamedSong[]) {
-  if (!songs.length) return;
+export async function addStreamed(engine: EngineClient, songs: StreamedSong[], said: string | null = null): Promise<boolean> {
+  if (!songs.length) return false;
   try {
     await engine.query({ type: 'add_streamed', songs });
   } catch (e) {
     toasts.show(`Couldn’t add: ${(e as Error).message}`, 'error');
-    return;
+    return false;
+  }
+  if (said) {
+    toasts.show(said);
+    return true;
   }
   const one = songs.length === 1 ? songs[0].track : null;
   const artist = one && (songs[0].album_artist ?? one.artist);
   const what = one ? trackTitle(one) : `${songs.length} songs`;
   if (!one?.album || !artist) {
     toasts.show(`In your library: ${what}`);
-    return;
+    return true;
   }
   const album = one.album;
   toasts.show(`In your library: ${what}`, 'info', { label: 'Add album', run: () => addAlbum(engine, artist, album) });
+  return true;
 }
 
 /** Adds album `title` by `artist` as a source streams it; the engine leaves out songs the library has. */

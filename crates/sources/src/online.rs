@@ -453,9 +453,9 @@ impl Sources {
 /// result is by them: names, sort names and, fetched only when needed,
 /// aliases (上海アリス幻樂団 is Team Shanghai Alice).
 #[derive(Default)]
-struct Credit {
-    shown: String,
-    names: Vec<String>,
+pub(crate) struct Credit {
+    pub(crate) shown: String,
+    pub(crate) names: Vec<String>,
     ids: Vec<String>,
     aliased: bool,
     /// The first release it is on, for searching by album.
@@ -513,6 +513,7 @@ impl Search<'_> {
                                 title: a.title,
                                 artist: a.artist,
                                 musicbrainz: None,
+                                art: a.art.map(|url| self.host.art_key(url)),
                                 on: vec![at(&a.id)],
                             }),
                             Item::Artist(a) => artists.push(OnlineArtist {
@@ -809,10 +810,12 @@ impl Search<'_> {
     /// source has isn't shown.
     fn find_album(&mut self, found: &Value) {
         let mut credit = credit(found);
+        let id = text(found, "id");
         let mut want = OnlineAlbum {
             title: text(found, "title"),
             artist: credit.shown.clone(),
-            musicbrainz: Some(text(found, "id")),
+            art: Some((self.host).art_key(format!("{COVER_ART}release-group/{id}/front-500"))),
+            musicbrainz: Some(id),
             on: Vec::new(),
         };
         let mut mine = None;
@@ -935,7 +938,7 @@ pub(crate) fn aliases(found: &Value) -> Vec<String> {
         .collect()
 }
 
-fn credit(found: &Value) -> Credit {
+pub(crate) fn credit(found: &Value) -> Credit {
     let mut credit = Credit {
         release: found["releases"][0]["title"].as_str().map(Into::into),
         release_id: found["releases"][0]["id"].as_str().map(Into::into),
@@ -1009,6 +1012,34 @@ pub(crate) fn core(s: &str) -> String {
     if core.is_empty() { norm(s) } else { core }
 }
 
+/// A title as songs and albums are told apart by across sites: [`core`],
+/// without a leading "the" or "and", parts spelt alike ("Pts. Two & Three"
+/// and "Pts. 2 & 3" are "pt 2 3").
+pub(crate) fn title_key(s: &str) -> String {
+    const NUMBERS: [&str; 12] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve",
+    ];
+    let core = core(s);
+    let mut words: Vec<String> = Vec::new();
+    let mut after_part = false;
+    for word in core.split(' ') {
+        let part = matches!(word, "pt" | "pts" | "part" | "parts");
+        let word = match NUMBERS.iter().position(|n| *n == word) {
+            // "Two-Headed Boy" keeps its two: only a part's number is one.
+            Some(at) if after_part => (at + 1).to_string(),
+            _ if part => "pt".to_owned(),
+            _ => word.to_owned(),
+        };
+        after_part = part || (after_part && (word == "and" || word.parse::<u32>().is_ok()));
+        if word == "and" || (words.is_empty() && word == "the") {
+            continue;
+        }
+        words.push(word);
+    }
+    words.join(" ")
+}
+
 fn title_ok(want: &str, got: &str) -> bool {
     let (w, g) = (core(want), core(got));
     !w.is_empty()
@@ -1018,7 +1049,7 @@ fn title_ok(want: &str, got: &str) -> bool {
             || w.replace(' ', "") == g.replace(' ', ""))
 }
 
-fn overlaps(names: &[String], artist: &str) -> bool {
+pub(crate) fn overlaps(names: &[String], artist: &str) -> bool {
     let got = norm(artist);
     !got.is_empty()
         && names

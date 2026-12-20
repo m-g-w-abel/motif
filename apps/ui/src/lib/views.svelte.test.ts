@@ -122,12 +122,14 @@ describe('dev-view', () => {
     expect(devViews('album:a1')).toEqual([{ kind: 'home' }, { kind: 'albums' }, { kind: 'album', key: 'a1', title: 'a1' }]);
     expect(devViews('search')).toEqual([{ kind: 'home' }, { kind: 'search' }]);
     expect(devViews('playlist:p1')).toEqual([{ kind: 'home' }, { kind: 'playlists' }, { kind: 'playlist', id: 'p1', name: 'p1' }]);
+    expect(devViews('release:Band|Hits')).toEqual([{ kind: 'home' }, { kind: 'release', artist: 'Band', title: 'Hits' }]);
   });
 
   it('ignores names it does not know', () => {
     expect(devViews('nope')).toBeNull();
     expect(devViews('album:')).toBeNull();
     expect(devViews('playlist:')).toBeNull();
+    expect(devViews('release:Band')).toBeNull();
   });
 });
 
@@ -135,7 +137,8 @@ describe('launcher links', () => {
   it('reopen the view', () => {
     const album = { kind: 'album', key: 'Radiohead\u0000Amnesiac & more?', title: 'Amnesiac & more?' } as const;
     const playlist = { kind: 'playlist', id: 'p/1', name: 'Gym #2' } as const;
-    for (const view of [album, playlist, { kind: 'played' }, { kind: 'search' }, { kind: 'home' }] as const) {
+    const release = { kind: 'release', artist: 'Band & co', title: 'Hits?', musicbrainz: 'rg-1' } as const;
+    for (const view of [album, playlist, release, { kind: 'release', artist: 'A', title: 'B' } as const, { kind: 'played' }, { kind: 'search' }, { kind: 'home' }] as const) {
       expect(parseViewLink(viewLink(view))).toEqual(view);
     }
   });

@@ -201,13 +201,25 @@ control isn't an add-on: it's the normal code path.
   artists share is asked once, and the pick syncs to linked engines. Artists
   MusicBrainz lacks get the sources' pages. A page seen before shows at once,
   and is looked up anew once it is three days old.
+- Album pages for albums you don't own: a record from an artist's
+  discography or from search online opens its MusicBrainz track list, each
+  song marked as in your library, streamed by a source, or nowhere to play,
+  with Play, Add to library (which says how many songs no source has) and
+  Remove from library; an album you own part of opens there from its
+  artist's page, the missing songs from a source. The edition shown is the one your files are
+  tagged with, else the one most of its releases share (earliest first); a
+  switch picks another (date, country, format, song count). Albums
+  MusicBrainz lacks show a source's track list. Search online's albums show
+  their cover.
 - Streamed songs join the library: a song added from search online is a
   library song without a file, marked with its source, and an ordinary
   synced change (an op in the log, with the source as its match), so it goes
   in playlists, favourites and ratings, scrobbles, and shows and plays on
   every linked engine. Adding a song offers its whole album, and a setting
-  fills albums you own part of with their other songs, dimmed and streamed,
-  until you add them. A file of the song found later (scanned here, or on a
+  fills albums you own part of with their other songs, streamed and marked
+  with their source, until you add them (only songs nothing plays are dimmed).
+  Remove from library (a song's, a selection's or an album's menu) takes
+  streamed songs out again and leaves files alone. A file of the song found later (scanned here, or on a
   linked engine) takes its place, with its favourite, rating, playlist
   entries and plays.
 - A **Downloaded** group per device: playlists (following their edits),

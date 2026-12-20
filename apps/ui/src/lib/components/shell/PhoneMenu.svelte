@@ -7,6 +7,7 @@
   import { HELP_URL, openUrl } from '../../openUrl';
   import { runItem, type MenuItem } from '../../contextMenu.svelte';
   import { pickActions, runPick, type PickAction, type Picking } from '../../picking';
+  import { removeItems } from '../../streamed';
   import type { TrackRef } from '../../protocol/TrackRef';
   import { markActions, type MarkAction } from '../../ratings';
   import Icon from '../Icon.svelte';
@@ -54,12 +55,12 @@
     const local = picked.filter((t) => t.source === 'local');
     return markActions(prefs.current.ratings, local.map((t) => library.details(t)));
   });
-  // Download or Remove download: the picked albums or playlists themselves, else the songs.
+  // Download or Remove download: the picked albums or playlists themselves, else the songs; then Remove from library.
   const downloadItems = $derived.by(() => {
     if (!more || !shown) return [];
     const on = shown.picking;
     const done = (item: MenuItem): MenuItem => ({ ...item, items: item.items?.map(done), run: () => (item.run(), on.done()) });
-    return (on.members ? downloads.items(on.members()) : downloads.songItems(picked)).map(done);
+    return [...(on.members ? downloads.items(on.members()) : downloads.songItems(picked)), ...removeItems(engine, picked)].map(done);
   });
   const MARK_LABELS: Record<MarkAction, string> = { love: 'Love', unlove: 'Unlove', clear: 'Clear rating' };
 

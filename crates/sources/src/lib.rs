@@ -4,6 +4,7 @@
 //! engine knows none of this: the server's resolver asks [`Sources::stream`].
 
 mod addon;
+mod album;
 mod artist;
 mod links;
 mod online;

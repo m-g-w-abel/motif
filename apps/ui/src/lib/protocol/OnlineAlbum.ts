@@ -7,6 +7,11 @@ export type OnlineAlbum = { title: string, artist: string,
  */
 musicbrainz: string | null, 
 /**
+ * Its cover, an art key: the release group's front cover, else a
+ * source's.
+ */
+art: string | null, 
+/**
  * The sources that have it.
  */
 on: Array<OnlineAt>, };

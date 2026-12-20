@@ -401,6 +401,39 @@ mod tests {
     }
 
     #[test]
+    fn an_album_says_whether_it_holds_streamed_songs() {
+        let a = engine("a");
+        a.library.add_streamed(&[song("v1", "First", 1)]).unwrap();
+        let QueryResult::Albums { albums, .. } = a
+            .library
+            .query(LibraryQuery::Albums {
+                search: None,
+                artist: None,
+                sort: vec![],
+                filter: TrackFilter::default(),
+                offset: 0,
+                limit: 100,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let streamed: Vec<(&str, bool, bool)> = albums
+            .iter()
+            .map(|a| (a.title.as_str(), a.streamed, a.here))
+            .collect();
+        assert!(streamed.contains(&("Online", true, false)));
+        // The files' albums hold no streamed songs.
+        assert!(
+            streamed
+                .iter()
+                .filter(|a| a.0 != "Online")
+                .all(|a| !a.1 && a.2)
+        );
+        assert!(streamed.len() > 1);
+    }
+
+    #[test]
     fn adding_again_or_a_song_already_held_adds_nothing() {
         let a = engine("a");
         a.library.add_streamed(&[song("v1", "First", 1)]).unwrap();
