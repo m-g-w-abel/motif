@@ -132,6 +132,18 @@ impl LibraryResolver {
                 way: Way::Linked(away),
             });
         }
+        // A media server's copy (#381): its own row, or the same song.
+        let served = self.library.as_ref().and_then(|l| l.server_copy(track));
+        if let Some((server, id)) = served
+            && let Some(kind) = self.sources.kind(sources::SERVER)
+        {
+            let song = TrackRef {
+                source: sources::SERVER.into(),
+                id: format!("{server}:{id}"),
+                ..track.clone()
+            };
+            add(kind, None, 1.0, false, Way::Stream(Box::new(song)));
+        }
         let matches = self.library.as_ref().map(|l| l.song_sources(track));
         let matches = matches.and_then(Result::ok).unwrap_or_default();
         let own = (track.source.as_str(), track.id.as_str());
@@ -373,6 +385,7 @@ mod tests {
             candidate(LinkedInternet, 1.0, Some(256)),
             candidate(SoundCloud, 0.8, Some(128)),
             candidate(LinkedLan, 1.0, None),
+            candidate(MediaServer, 1.0, None),
             candidate(Here, 1.0, None),
         ];
         let default = Ranking::default();
@@ -381,6 +394,7 @@ mod tests {
             [
                 (Here, 1.0),
                 (LinkedLan, 1.0),
+                (MediaServer, 1.0),
                 (LinkedInternet, 1.0),
                 (SoundCloud, 0.8),
                 (YouTube, 0.9),
@@ -496,6 +510,8 @@ mod tests {
             sign_in: None,
             switch: None,
             update_add_on: None,
+            add_server: None,
+            remove_server: None,
         }
     }
 
@@ -587,6 +603,26 @@ mod tests {
             (870..=890).contains(&crossings),
             "two seconds at 440 Hz: {crossings}"
         );
+    }
+
+    #[test]
+    fn a_song_on_a_media_server_plays_from_it_before_the_web() {
+        let (resolver, library) = resolver("served");
+        let served = library::catalog::CatalogTrack {
+            title: Some("A".into()),
+            artist: Some("Band".into()),
+            musicbrainz_recording: Some("mb-a".into()),
+            ..Default::default()
+        };
+        library
+            .set_server_songs("nd", &[("7".into(), served)])
+            .unwrap();
+        assert_eq!(plays_from(&resolver), "server:nd:7");
+        resolver.sources.set_ranking(Ranking {
+            order: vec![SoundCloud],
+            mobile_data: MobileData::Stream,
+        });
+        assert_eq!(plays_from(&resolver), "sc:220", "reordered");
     }
 
     #[test]

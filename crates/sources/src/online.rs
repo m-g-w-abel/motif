@@ -222,7 +222,8 @@ const MAX_ART: u64 = 8 << 20;
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let response = client()?.get(url).send().map_err(|e| e.to_string())?;
+    // Without the URL: a media server's cover URL holds its token.
+    let response = (client()?.get(url).send()).map_err(|e| e.without_url().to_string())?;
     if !response.status().is_success() {
         return Err(format!("answered {}", response.status()));
     }
@@ -427,7 +428,8 @@ impl Sources {
 
     /// The URL of picture `key` from a search online, if one showed it.
     pub fn online_art(&self, key: &str) -> Option<String> {
-        self.0.online_art.lock().unwrap().get(key).cloned()
+        let server = self.0.servers.as_ref().and_then(|s| s.cover_url(key));
+        server.or_else(|| self.0.online_art.lock().unwrap().get(key).cloned())
     }
 
     /// Fetches picture `key` from a search online: `None` if no search

@@ -9,6 +9,7 @@ mod artist;
 mod links;
 mod online;
 mod radio;
+mod servers;
 mod tone;
 mod youtube;
 mod ytdlp;
@@ -33,6 +34,7 @@ pub use addon::{COMPANION_PAGE, Companion, set_companion};
 pub use artist::ArtistFound;
 pub use links::Links;
 pub use online::{MusicBrainz, is_link};
+pub use servers::ID as SERVER;
 pub use tone::Tone;
 pub use youtube::YouTube;
 
@@ -246,6 +248,8 @@ struct Host {
     /// Whether Search online is on in Settings: nothing is asked of the
     /// network on a song's account (radio's covers) while it is off.
     online: std::sync::atomic::AtomicBool,
+    /// The media servers (#381), where settings are kept: also one of `sources`.
+    servers: Option<Arc<servers::Servers>>,
 }
 
 impl Default for Sources {
@@ -276,10 +280,17 @@ impl Sources {
 
     fn build(
         store: Option<(PathBuf, Secrets)>,
-        sources: Vec<Arc<dyn Source>>,
+        mut sources: Vec<Arc<dyn Source>>,
         musicbrainz: MusicBrainz,
         artists: Option<PathBuf>,
     ) -> Self {
+        let servers = store.as_ref().map(|(file, _)| {
+            let servers = Arc::new(servers::Servers::open(Some(
+                file.with_file_name("servers.json"),
+            )));
+            sources.push(servers.clone());
+            servers
+        });
         let mut saved: Saved = store
             .as_ref()
             .and_then(|(file, _)| std::fs::read(file).ok())
@@ -305,9 +316,11 @@ impl Sources {
                 ranking: Ranking::default(),
                 secrets_unencrypted: unencrypted,
                 add_on: Default::default(),
+                servers: Vec::new(),
             }),
             musicbrainz,
             artists,
+            servers,
         };
         let sources = Self(Arc::new(host));
         for source in &sources.0.sources {
@@ -355,6 +368,12 @@ impl Sources {
             addon::add_on()
                 .ok_or("no yt-dlp add-on here")?
                 .update_soon();
+        }
+        if let Some(add) = &change.add_server {
+            self.servers()?.add(add)?;
+        }
+        if let Some(id) = &change.remove_server {
+            self.servers()?.remove(id)?;
         }
         let signed = change
             .sign_in
@@ -559,6 +578,46 @@ impl Sources {
         self.0.store.as_ref()?.1.get(&secret_name(id))
     }
 
+    /// Keeps `secret` as source `id`'s sign-in, or forgets it.
+    fn keep_secret(&self, id: &str, secret: Option<&str>) -> Result<(), String> {
+        let (_, secrets) = self.0.store.as_ref().ok_or("sign-ins can't be kept here")?;
+        (secrets.set(&secret_name(id), secret)).map_err(|e| format!("can't keep the sign-in: {e}"))
+    }
+
+    fn servers(&self) -> Result<&servers::Servers, String> {
+        self.0
+            .servers
+            .as_deref()
+            .ok_or_else(|| "no media servers here".into())
+    }
+
+    /// The media servers whose songs belong in the library: none while
+    /// they are off in Settings.
+    pub fn server_ids(&self) -> Vec<String> {
+        match self.servers() {
+            Ok(servers) if self.usable(servers).is_ok() => servers.ids(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Media server `id`'s songs for the library, by its ids for them.
+    /// Blocks on the network; the count, or why it failed, is shown with
+    /// the server.
+    pub fn server_songs(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(String, library::catalog::CatalogTrack)>, String> {
+        let found = self.servers()?.songs(id);
+        self.publish();
+        found
+    }
+
+    /// Whether cover `key` is a media server's, which is fetched whether or
+    /// not Search online is on.
+    pub fn server_art(&self, key: &str) -> bool {
+        self.servers().is_ok_and(|s| s.cover_url(key).is_some())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Saved> {
         self.0.saved.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -615,10 +674,14 @@ impl Sources {
             }
         });
         let add_on = add_on.unwrap_or_default();
+        let servers = self.servers().map(|s| s.shown()).unwrap_or_default();
         self.0.state.send_if_modified(|state| {
-            let changed =
-                state.sources != sources || state.ranking != ranking || state.add_on != add_on;
-            (state.sources, state.ranking, state.add_on) = (sources, ranking, add_on);
+            let changed = state.sources != sources
+                || state.ranking != ranking
+                || state.add_on != add_on
+                || state.servers != servers;
+            (state.sources, state.ranking, state.add_on, state.servers) =
+                (sources, ranking, add_on, servers);
             changed
         });
     }
@@ -671,6 +734,8 @@ mod tests {
             sign_in: sign_in.map(Into::into),
             switch: None,
             update_add_on: None,
+            add_server: None,
+            remove_server: None,
         }
     }
 

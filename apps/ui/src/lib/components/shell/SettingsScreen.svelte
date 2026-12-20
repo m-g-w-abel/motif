@@ -285,6 +285,8 @@
   );
   /** Passwords being typed into Settings → Sources, by source. */
   const sourcePasswords = $state<Record<string, string>>({});
+  /** The media server being added in Settings → Sources (#381). */
+  const newServer = $state({ url: '', user: '', password: '' });
   function sourceStatus(status: SourceStatus): string {
     switch (status.kind) {
       case 'working':
@@ -1189,6 +1191,31 @@
                     <button class="button" disabled={!sourcePasswords[source.id]?.trim()}>Sign in</button>
                   </form>
                 {/if}
+              {/if}
+              {#if source.id === 'server'}
+                {#each state.servers as server (server.id)}
+                  <div class="actions">
+                    <p class="status selectable" class:error={!!server.error}>
+                      {server.name} ({server.kind === 'jellyfin' ? 'Jellyfin' : 'Subsonic'}), {server.url} as {server.user}:
+                      {server.error ?? (server.songs === null ? 'fetching its songs…' : `${server.songs} ${server.songs === 1 ? 'song' : 'songs'}`)}
+                    </p>
+                    <button class="button" onclick={() => engine.setSource({ source: source.id, remove_server: server.id })}>Remove</button>
+                  </div>
+                {/each}
+                <form
+                  class="actions token"
+                  onsubmit={(e) => {
+                    e.preventDefault();
+                    engine.setSource({ source: source.id, add_server: { ...newServer, url: newServer.url.trim(), user: newServer.user.trim() } });
+                    newServer.password = '';
+                  }}
+                >
+                  <input class="select" autocomplete="off" placeholder="Address" aria-label="Media server address" bind:value={newServer.url} />
+                  <input class="select" autocomplete="off" placeholder="User" aria-label="Media server user" bind:value={newServer.user} />
+                  <input class="select" type="password" autocomplete="off" placeholder="Password" aria-label="Media server password" bind:value={newServer.password} />
+                  <button class="button" disabled={!newServer.url.trim() || !newServer.user.trim()}>Add server</button>
+                </form>
+                <p class="status">A Subsonic server (Navidrome, Funkwhale, Gonic and the like) or Jellyfin. Its songs join your library, marked with the server, and play from it unless you have them nearer. The password is checked and not kept: the server's sign-in goes to the keyring.</p>
               {/if}
               {#if source.error}<p class="status error selectable">{source.error}</p>{/if}
             </div>

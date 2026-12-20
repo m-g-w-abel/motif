@@ -255,7 +255,7 @@ impl Library {
             let conn = self.db();
             let tx = crate::db::write_tx(&conn)?;
             let dropped = tx.execute(
-                "DELETE FROM tracks WHERE device NOT IN ('', 'stream')
+                "DELETE FROM tracks WHERE device NOT IN ('', 'stream') AND device NOT LIKE 'server:%'
                  AND device NOT IN (SELECT value FROM json_each(?1))",
                 [&devices],
             )?;
@@ -316,7 +316,8 @@ impl Library {
         let conn = self.db();
         let linked = conn
             .query_row(
-                "SELECT device FROM tracks WHERE art = ?1 AND device NOT IN ('', 'stream') LIMIT 1",
+                "SELECT device FROM tracks WHERE art = ?1 AND device NOT IN ('', 'stream')
+                 AND device NOT LIKE 'server:%' LIMIT 1",
                 [key],
                 |r| r.get(0),
             )
@@ -536,7 +537,7 @@ fn epoch(conn: &Connection) -> Result<String> {
 }
 
 /// The [`COLUMNS`] from column `at` on.
-fn track(r: &Row<'_>, at: usize) -> rusqlite::Result<CatalogTrack> {
+pub(crate) fn track(r: &Row<'_>, at: usize) -> rusqlite::Result<CatalogTrack> {
     Ok(CatalogTrack {
         title: r.get(at)?,
         artist: r.get(at + 1)?,

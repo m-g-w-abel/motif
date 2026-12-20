@@ -573,7 +573,7 @@
     >
       {#each visible as i (card(i)?.key ?? `#${i}`)}
         {@const album = card(i)}
-        {@const cloud = album && albumMark(album, engine.linked)}
+        {@const cloud = album && albumMark(album, engine.linked, engine.sources?.servers)}
         <li>
           {#if album}
             <button
