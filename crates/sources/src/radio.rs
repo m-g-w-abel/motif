@@ -31,9 +31,10 @@ const LIMIT: usize = 50;
 /// How often a dropped stream is joined again before it ends.
 const REJOINS: u32 = 3;
 
-/// Names what a station says it plays, off the decoding thread: `None` where
-/// it has nothing to add.
-type Resolve = Arc<dyn Fn(&str) -> Option<Live> + Send + Sync>;
+/// Names what a station says it plays: `None` where it has nothing to add.
+/// Without `ask`, only from what is known (at once, on the decoding thread);
+/// with it, also from the network (off that thread).
+type Resolve = Arc<dyn Fn(&str, bool) -> Option<Live> + Send + Sync>;
 
 #[derive(Default)]
 pub struct Radio {
@@ -45,27 +46,36 @@ impl Radio {
     /// the cover of the song, where MusicBrainz knows it and search online is on.
     fn resolver(&self, id: &str) -> Resolve {
         let (host, id) = (self.host.get().cloned(), id.to_owned());
-        Arc::new(move |heard| {
+        Arc::new(move |heard, ask| {
             let sources = crate::Sources(host.as_ref()?.upgrade()?);
             let on = || sources.online_search();
             let (first, second) = heard.split_once(" - ")?;
             let (first, second) = (first.trim(), second.trim());
-            if first.is_empty() || second.is_empty() || !on() {
+            if first.is_empty() || second.is_empty() {
                 return None;
             }
+            let turned = |swapped| match swapped {
+                true => format!("{second} - {first}"),
+                false => heard.to_owned(),
+            };
             // Learned from the first title MusicBrainz matches; used even when it can't answer.
             let known = sources.station_order(&id);
+            if !ask {
+                return known.map(|swapped| Live {
+                    text: turned(swapped),
+                    art: None,
+                });
+            }
+            if !on() {
+                return None;
+            }
             let found = sources.recording_of(first, second, known, &on);
             if let Some(found) = &found {
                 sources.learn_station_order(&id, found.swapped);
             }
             let swapped = found.as_ref().map(|f| f.swapped).or(known)?;
-            let text = match swapped {
-                true => format!("{second} - {first}"),
-                false => heard.to_owned(),
-            };
             Some(Live {
-                text,
+                text: turned(swapped),
                 art: found.and_then(|f| f.art),
             })
         })
@@ -395,24 +405,30 @@ impl<R: Read> Icy<R> {
             return;
         }
         self.heard = Some(text.clone());
-        let live = Some(Live {
-            text: text.clone(),
-            art: None,
-        })
-        .filter(|l| !l.text.is_empty());
+        let resolve = self.resolve.clone().filter(|_| !text.is_empty());
+        let live = (resolve.as_ref())
+            .and_then(|r| r(&text, false))
+            .or_else(|| {
+                Some(Live {
+                    text: text.clone(),
+                    art: None,
+                })
+            })
+            .filter(|l| !l.text.is_empty());
+        let shown = live.clone();
         match self.title.lock() {
             Ok(mut title) => *title = live,
             Err(_) => return,
         }
-        let Some(resolve) = self.resolve.clone().filter(|_| !text.is_empty()) else {
-            return;
-        };
+        let Some(resolve) = resolve else { return };
         let title = self.title.clone();
         std::thread::spawn(move || {
-            let Some(found) = resolve(&text) else { return };
+            let Some(found) = resolve(&text, true) else {
+                return;
+            };
             // Unless another title has come meanwhile.
             if let Ok(mut now) = title.lock()
-                && now.as_ref().is_some_and(|n| n.text == text)
+                && *now == shown
             {
                 *now = Some(found);
             }
@@ -622,12 +638,19 @@ mod tests {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let resolve: Resolve = {
             let asked = asked.clone();
-            Arc::new(move |heard| {
-                asked.lock().unwrap().push(heard.to_owned());
-                (heard != "Jingle").then(|| Live {
-                    text: format!("named {heard}"),
-                    art: Some("cover".into()),
-                })
+            Arc::new(move |heard, ask| match ask {
+                // What is known without asking: shown at once.
+                false => (heard == "One").then(|| Live {
+                    text: "turned One".into(),
+                    art: None,
+                }),
+                true => {
+                    asked.lock().unwrap().push(heard.to_owned());
+                    (heard != "Jingle").then(|| Live {
+                        text: format!("named {heard}"),
+                        art: Some("cover".into()),
+                    })
+                }
             })
         };
         let wire = muxed(
@@ -645,6 +668,9 @@ mod tests {
         let mut buf = [0; 400];
         let _ = icy.read_exact(&mut buf);
         let _ = icy.read_exact(&mut buf);
+        // A paused player reads no further, so this must be there at once.
+        let now = title.lock().unwrap().clone().unwrap().text;
+        assert!(now == "turned One" || now == "named One", "{now}");
         settled(
             &title,
             Some(Live {
@@ -696,6 +722,7 @@ mod tests {
         let radio = Arc::new(Radio::default());
         let sources = crate::Sources::build(None, vec![radio.clone()], known(asked.clone()), None);
         let (a, b) = (radio.resolver("a"), radio.resolver("b"));
+        let (a, b) = (|t: &str| a(t, true), |t: &str| b(t, true));
         // Off in Settings: nothing is asked.
         assert_eq!(a("Bad Apple!! - Team Shanghai Alice"), None);
         assert!(asked.lock().unwrap().is_empty());
@@ -747,12 +774,16 @@ mod tests {
         };
         let asked = Arc::new(Mutex::new(Vec::new()));
         let (radio, _kept) = start(&asked);
-        radio.resolver("a")("Bad Apple!! - Team Shanghai Alice").unwrap();
+        radio.resolver("a")("Bad Apple!! - Team Shanghai Alice", true).unwrap();
         drop((radio, _kept));
         // Started again: asked the swapped way only, and turned round even unknown.
         let asked = Arc::new(Mutex::new(Vec::new()));
         let (radio, _kept) = start(&asked);
-        let named = radio.resolver("a")("Nothing - Nobody").unwrap();
+        // Known without asking, as soon as it is heard.
+        let now = radio.resolver("a")("Nothing - Nobody", false).unwrap();
+        assert_eq!(now.text, "Nobody - Nothing");
+        assert!(asked.lock().unwrap().is_empty());
+        let named = radio.resolver("a")("Nothing - Nobody", true).unwrap();
         assert_eq!(named.text, "Nobody - Nothing");
         assert_eq!(asked.lock().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
