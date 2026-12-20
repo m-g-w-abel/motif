@@ -4,7 +4,7 @@ A music player for collectors: plays anything, desktop (Linux/Windows/macOS) and
 Android, remote control, no central server. Architecture and roadmap:
 [docs/PLAN.md](docs/PLAN.md). Layout file format: [docs/LAYOUT.md](docs/LAYOUT.md). Theme file format:
 [docs/THEMES.md](docs/THEMES.md). How things move (animations, gestures):
-[docs/ANIMATION.md](docs/ANIMATION.md).
+[docs/ANIMATION.md](docs/ANIMATION.md). What a review looks for: [REVIEW.md](REVIEW.md).
 
 Status: phases 1 (desktop player), 2 (looks great), 3 (cheap wins), 4 (remote control:
 pairing, LAN, MPD), 5 (Android), 6 (P2P + sync) and 7 (jam / listen-along) are done; see the notes and
@@ -51,6 +51,9 @@ installed app's library; `MOTIF_DATA_DIR` overrides both, handy for tests).
   delete it. Refactor only while tests pin the behaviour.
 - Don't silence the compiler or linters (`#[allow]`, `@ts-ignore`,
   `svelte-ignore`); fix the cause, or explain in a comment why it can't be.
+- Comments say why: a constraint, a measured number, a trap, what a quirk of
+  WebKit or a device forces. Never what the code already says. A change that
+  makes a comment wrong fixes or deletes it.
 
 ## Layout
 
@@ -77,40 +80,12 @@ cargo run -p headless      # engine for browser testing; then `npm run dev`, ope
 scripts/check.sh           # every check (svelte-check, vitest, fmt, clippy, cargo test, protocol bindings)
 ```
 
-Android (needs the SDK, NDK and the Rust Android targets; `ANDROID_HOME`,
-`NDK_HOME` and `JAVA_HOME` set; libopus's CMake build also needs
-`ANDROID_NDK_ROOT`). The YouTube source's rquickjs also generates bindings with
-the NDK's libclang, so prefix both `tauri android` commands below with these too
-(`T=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64`):
-`LIBCLANG_PATH=$T/lib BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android26 -I$T/lib/clang/21/include --sysroot=$T/sysroot"`.
-Debug APK for a 64-bit phone, then install it over USB (USB debugging on):
-
-```bash
-ANDROID_NDK_ROOT=$NDK_HOME npm run tauri android build -- --debug --apk --target aarch64
-adb install -r apps/desktop/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
-```
-
-`ANDROID_NDK_ROOT=$NDK_HOME npm run tauri android dev` runs it on the connected phone with hot reload.
-On first start, Settings → Library → Allow All files access opens the system
-toggle; "Add folder" then uses the system folder picker (phone storage or SD
-card). `adb logcat --pid=$(adb shell pidof io.github.mgwabel.motif)` shows the
-app's log (the engine's tracing is tagged `RustStdoutStderr`). In a debug build,
-`adb forward tcp:9333 localabstract:webview_devtools_remote_$(adb shell pidof io.github.mgwabel.motif)`
-opens the WebView to `chrome://inspect` and the DevTools protocol; a locked or
-hidden phone pauses it. Scripts driven over it act only on a separate test page
-(the dev server's, through `adb reverse`), never on the app's own page or its
-storage, which hold the user's engines and tokens.
-
-`node scripts/landing.mjs [dev-server-url]` checks in headless Chromium that
-every shared element of a screen change lands exactly on its real element
-(docs/ANIMATION.md, Checking); run it after animation changes, against a muted
-test engine with a library (not the user's). With `CDP=http://127.0.0.1:9333`
-it runs in the phone's WebView instead (forwarded as below, plus
-`adb reverse tcp:5182 tcp:5182` to the dev server).
-`node scripts/soak.mjs [mode] [seconds]` soak-tests engine memory (see the
-script). Run these and `scripts/check.sh` before saying work is done; GitHub CI is disabled
-for now, so these local runs are the only check. `check.sh` skips the Rust checks
-when no `*.rs` or `Cargo.*` file differs from `origin/master` (`all` forces them).
+Android builds, the phone, logcat and its WebView DevTools: the `android`
+skill (`.claude/skills/android/`). Checking a change in the running app (muted
+test engine via `scripts/test-engine.mjs`, dev server, browser checks,
+`landing.mjs`, `soak.mjs` and the other scripts): the `verify` skill. Run
+`scripts/check.sh` and the verify steps before saying work is done; GitHub CI
+is disabled for now, so these local runs are the only check.
 In a new git worktree, run `scripts/seed-build.sh` before the first build: it
 copies the main checkout's compiled dependencies (never share one build folder
 between checkouts; cargo would mix their workspace crates). Add `--android` only in
@@ -119,26 +94,21 @@ a worktree that builds APKs.
 folders of removed worktrees, cleans our own crates in the rest, and rebuilds the
 main checkout's debug build from scratch so seeds stay lean; never delete
 single build files by age instead (it breaks build-script outputs).
-Never use `pkill -f` or `pgrep -f`: the pattern is in the shell's own command
-line, so it matches that shell, killing it or never ending a wait loop (which
-blocks archiving the session). A hook in `.claude/settings.json` refuses them.
-Kill by PID (from `ss -ltnp` or `/proc/<pid>/cmdline`); to wait on a build,
-run it in the background and wait for its notification.
+Never use `pkill -f` or `pgrep -f` (the pattern matches the shell running it;
+a hook refuses them): kill by PID from `ss -ltnp` or `/proc/<pid>/cmdline`, and
+wait on builds by running them in the background.
 
 ## Testing the UI
 
-- The desktop window is **WebKitGTK**, not Chromium, and they differ. Check
-  visual changes in WebKit too: WebKitGTK's MiniBrowser
-  (`/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser <url>`) plus
-  `import -window <id>` to capture it, where available.
-- Dev builds read URL parameters to set up a state without clicking, e.g.
-  `?dev-layout=builtin:details.kdl&dev-theme=paper&dev-play=5&dev-sheet=1`
-  (`dev-sheet=half|full` opens the phone sheet on that queue step)
-  (also `dev-art=accent|tint|full`, `dev-lyrics` (the sheet's lyrics view), `dev-view=albums|songs|playlists|played|added|search|album:<key>|playlist:<id>|artist:<name>|release:<artist>\|<title>` (opens a view; `release` is an album online), `dev-arrange`, `dev-settings=interface|library|playback|keyboard|gestures|integrations|sources|devices|technical|about` (with `dev-pair`, the Pair a device dialog), `dev-player=floating`, `dev-scale=125` (the Scale setting), `dev-font=DejaVu Sans` (the font setting; empty for the theme's), `dev-scrub=0.3` (holds the next transition at that progress, to inspect a frozen frame), `dev-engine=host:port&dev-token=…` (adds an engine to switch to), `dev-join=<name>` (on a `/jam#t=…` link, joins that jam as a guest at once), `dev-listen` (a browser guest then plays along at once), `dev-mute` (a browser playing along stays silent and logs how in step it is)). See `App.svelte`.
-  `?dev-library` shows the generated demo library instead of the real one
-  (`dev-play` plays it); `?dev-stress&dev-library=50000` runs the webview
-  stress test (results in `docs/PLAN.md`); `dev-stress=scroll` measures plain
-  scrolling.
+- The desktop window is **WebKitGTK**, not Chromium, and they differ, so
+  visual changes need a WebKit look too (the verify skill says how without
+  disturbing the user's desktop).
+- Dev builds read URL parameters to set up a state without clicking
+  (`dev-view=`, `dev-settings=`, `dev-sheet=`, `dev-theme=`, `dev-layout=`,
+  `dev-play=`, `dev-scrub=` and more; `dev-view=release:<artist>|<title>` opens an
+  album online; `grep -rn "'dev-" apps/ui/src` lists them). `?dev-library` shows the
+  generated demo library; `?dev-stress&dev-library=50000` runs the webview
+  stress test (results in `docs/PLAN.md`).
 - Performance rules from that test: nothing may run every frame while idle
   (update on a timer only as often as the change is visible, and move things
   with `transform`); no long-running CSS/Web Animations, which stall
