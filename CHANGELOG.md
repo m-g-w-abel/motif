@@ -14,8 +14,8 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   and appear on your linked devices too. Settings → Sources turns it off.
 - **Album pages for albums you don't have**: a record on an artist's page
   or an album found by Search online opens its track list, each song marked
-  as in your library, streamable or nowhere to play. Play it, or add it to
-  your library. It shows the edition your files are, else the usual one, and
+  as in your library, streamable or nowhere to play. Play it, add it to
+  your library (with its cover), or download it. It shows the edition your files are, else the usual one, and
   a switch picks another (a deluxe edition, a vinyl release…).
 - **Artist pages**: tap an artist's name (in a song's menu, on an album's
   page, in Now Playing or in search) for their page: what you have of
@@ -67,7 +67,7 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   linked device: put it in playlists, love or rate it, and it scrobbles. A
   button then offers to add its whole album. Turn on Missing songs in
   Settings → Library and an album you have part of shows the rest too,
-  dimmed, to play or add.
+  marked with their source, to play or add.
 - **Streamed songs in a jam**: guests search online through the host's
   streaming sources too, each result marked with where it would play from,
   and add what they find. Everyone playing along, in the app or a browser,

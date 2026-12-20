@@ -271,7 +271,7 @@
         {@const details = data.details?.(i)}
         {@const key = data.key(i)}
         {@const error = data.error?.(i)}
-        <!-- A song of the album the library lacks (#376), streamed: dimmed, marked with its source. -->
+        <!-- A song of the album the library lacks (#376), streamed: marked with its source. -->
         {@const online = data.streamed?.(i)}
         {@const mark = online ? onlineMark(online) : deviceMark(details, engine.linked, engine.sources?.sources)}
         {@const song = track ? downloads.song(track) : null}
@@ -283,7 +283,6 @@
               class:picked={picked.has(key)}
               class:unplayable={!!error}
               class:away={mark?.away}
-              class:online={!!online}
               data-index={i}
               tabindex={i === tabStop ? 0 : -1}
               aria-pressed={selecting ? picked.has(key) : undefined}
@@ -475,9 +474,9 @@
     color: var(--text-muted);
   }
 
-  /* A song the album lacks, streamed: there to play, a little behind the songs you have. */
-  .song.online > :not(.lead) {
-    opacity: 0.7;
+  /* Dimmed only when nothing can play it (a file gone, a song no source has); a streamed one plays like the rest. */
+  .song.unplayable > :not(.lead) {
+    opacity: 0.45;
   }
 
   /* On linked devices, none reachable now. */

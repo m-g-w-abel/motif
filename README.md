@@ -204,7 +204,8 @@ control isn't an add-on: it's the normal code path.
 - Album pages for albums you don't own: a record from an artist's
   discography or from search online opens its MusicBrainz track list, each
   song marked as in your library, streamed by a source, or nowhere to play,
-  with Play and Add to library. The edition shown is the one your files are
+  with Play, Add to library (which says how many songs no source has) and
+  Download. The edition shown is the one your files are
   tagged with, else the one most of its releases share (earliest first); a
   switch picks another (date, country, format, song count). Albums
   MusicBrainz lacks show a source's track list. Search online's albums show
@@ -214,8 +215,8 @@ control isn't an add-on: it's the normal code path.
   synced change (an op in the log, with the source as its match), so it goes
   in playlists, favourites and ratings, scrobbles, and shows and plays on
   every linked engine. Adding a song offers its whole album, and a setting
-  fills albums you own part of with their other songs, dimmed and streamed,
-  until you add them. A file of the song found later (scanned here, or on a
+  fills albums you own part of with their other songs, streamed and marked
+  with their source, until you add them (only songs nothing plays are dimmed). A file of the song found later (scanned here, or on a
   linked engine) takes its place, with its favourite, rating, playlist
   entries and plays.
 - A **Downloaded** group per device: playlists (following their edits),

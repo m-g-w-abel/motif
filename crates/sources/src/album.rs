@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::{
     Sources,
-    online::{COVER_ART, core, credit, list, norm, overlaps, text},
+    online::{COVER_ART, core, credit, list, overlaps, text, title_key},
 };
 
 impl Sources {
@@ -203,19 +203,37 @@ fn pick(editions: &[Edition], asked: Option<&str>, owned: &[String]) -> Option<S
         .map(|e| e.id.clone())
 }
 
-/// Gives each of `page`'s tracks the song of `streamed` of its title, each
-/// song once, named and numbered as the page has it.
+/// Gives each of `page`'s tracks the song of `streamed` of its title (as
+/// [`title_key`] has it), else the one in its place of about its length;
+/// each song once, named, numbered and pictured as the page has it.
 fn plays(page: &mut AlbumPage, mut streamed: Vec<StreamedSong>) {
-    for track in &mut page.tracks {
+    let mut found: Vec<Option<StreamedSong>> = vec![None; page.tracks.len()];
+    for (track, found) in page.tracks.iter().zip(&mut found) {
+        let key = title_key(&track.title);
+        let at = streamed
+            .iter()
+            .position(|s| title_key(s.track.title.as_deref().unwrap_or_default()) == key);
+        *found = at.map(|at| streamed.remove(at));
+    }
+    for (track, found) in page.tracks.iter().zip(&mut found) {
+        if found.is_some() {
+            continue;
+        }
         let at = streamed.iter().position(|s| {
-            let got = s.track.title.as_deref().unwrap_or_default();
-            norm(got) == norm(&track.title) || core(got) == core(&track.title)
+            s.track_no == Some(track.no)
+                && matches!((s.track.duration_ms, track.duration_ms), (Some(a), Some(b)) if a.abs_diff(b) <= 3000)
         });
-        let Some(at) = at else { continue };
-        let mut song = streamed.remove(at);
+        *found = at.map(|at| streamed.remove(at));
+    }
+    for (track, found) in page.tracks.iter_mut().zip(found) {
+        let Some(mut song) = found else { continue };
         song.track.title = Some(track.title.clone());
         song.track.album = Some(page.title.clone());
         song.track.keys.musicbrainz_recording = track.musicbrainz.clone();
+        // An album's songs on a source may have no picture of their own: the album's cover shows (and is kept, added).
+        if song.track.art.is_none() {
+            song.track.art = page.art.clone();
+        }
         song.album_artist = Some(page.artist.clone());
         song.track_no = Some(track.no);
         track.plays = Some(song);
@@ -398,6 +416,116 @@ mod tests {
         // An edition it doesn't have is the default.
         let page = sources.album_page("Band", "Hits", Some("rg-hits"), Some("rel-gone"), &[]);
         assert_eq!(page.edition.as_deref(), Some("rel-uk"));
+    }
+
+    /// In the Aeroplane Over the Sea as MusicBrainz (title, length) and YouTube Music (title, length) have it.
+    const AEROPLANE: [(&str, u64, &str, u64); 6] = [
+        (
+            "The King of Carrot Flowers, Pt. One",
+            120_426,
+            "King of Carrot Flowers Pt. 1",
+            121_000,
+        ),
+        (
+            "The King of Carrot Flowers, Pts. Two & Three",
+            186_280,
+            "King of Carrot Flowers Pts. 2 & 3",
+            187_000,
+        ),
+        ("Two\u{2010}Headed Boy", 266_106, "Two-Headed Boy", 267_000),
+        ("[untitled]", 136_026, "[untitled]", 137_000),
+        // Named alike nowhere: the same place and length.
+        ("Ghost (Remix)", 248_573, "A Spirit", 249_000),
+        (
+            "Two\u{2010}Headed Boy, Pt. Two",
+            313_973,
+            "Two-Headed Boy Pt. 2",
+            314_000,
+        ),
+    ];
+
+    #[test]
+    fn a_song_is_matched_however_the_source_spells_its_part_and_else_by_place_and_length() {
+        let mut page = AlbumPage {
+            title: "In the Aeroplane Over the Sea".into(),
+            artist: "Neutral Milk Hotel".into(),
+            ..Default::default()
+        };
+        page.tracks = (AEROPLANE.iter().enumerate())
+            .map(|(i, (title, ms, _, _))| AlbumPageTrack {
+                title: (*title).into(),
+                duration_ms: Some(*ms),
+                disc: 1,
+                no: i as u32 + 1,
+                ..Default::default()
+            })
+            .collect();
+        let streamed = (AEROPLANE.iter().enumerate())
+            .map(|(i, (_, _, title, ms))| StreamedSong {
+                track: protocol::TrackRef {
+                    source: "yt".into(),
+                    id: format!("y{}", i + 1),
+                    title: Some((*title).into()),
+                    duration_ms: Some(*ms),
+                    ..Default::default()
+                },
+                album_artist: None,
+                track_no: Some(i as u32 + 1),
+            })
+            // The source lists them in another order.
+            .rev()
+            .collect();
+        plays(&mut page, streamed);
+        let got: Vec<_> = (page.tracks.iter())
+            .map(|t| t.plays.as_ref().map(|p| p.track.id.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                Some("y1"),
+                Some("y2"),
+                Some("y3"),
+                Some("y4"),
+                Some("y5"),
+                Some("y6")
+            ]
+        );
+    }
+
+    #[test]
+    fn songs_of_another_length_in_that_place_are_not_taken_for_each_other() {
+        let mut page = AlbumPage {
+            tracks: vec![AlbumPageTrack {
+                title: "Intro".into(),
+                duration_ms: Some(60_000),
+                no: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let other = StreamedSong {
+            track: protocol::TrackRef {
+                id: "y1".into(),
+                title: Some("Outro".into()),
+                duration_ms: Some(200_000),
+                ..Default::default()
+            },
+            album_artist: None,
+            track_no: Some(1),
+        };
+        plays(&mut page, vec![other]);
+        assert!(page.tracks[0].plays.is_none());
+    }
+
+    #[test]
+    fn a_streamed_song_without_a_picture_has_the_albums_cover() {
+        let (musicbrainz, _) = musicbrainz(&hits(), 0, 1);
+        let sources = host(&[source()], musicbrainz);
+        let page = sources.album_page("Band", "Hits", None, None, &[]);
+        let art: Vec<_> = (page.tracks.iter())
+            .map(|t| t.plays.as_ref().unwrap().track.art.clone())
+            .collect();
+        assert_eq!(art, [page.art.clone(), page.art.clone()]);
     }
 
     #[test]

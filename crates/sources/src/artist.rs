@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::{
     Item, Sources, Track,
-    online::{COVER_ART, aliases, core, list, norm, text},
+    online::{COVER_ART, aliases, core, list, norm, text, title_key},
 };
 
 /// Pages of 100 releases read; enough for all but the most reissued.
@@ -77,7 +77,15 @@ impl Sources {
         releases: &[String],
     ) -> ArtistFound {
         let file = self.kept_file(name, chosen);
-        match file.as_ref().and_then(|f| self.kept(f)) {
+        // One kept while no source found them (one broken then) mustn't hide what a source ready now has.
+        let ready = self
+            .0
+            .sources
+            .iter()
+            .any(|s| self.ready(s.as_ref()).is_ok());
+        let kept = (file.as_ref().and_then(|f| self.kept(f)))
+            .filter(|(page, _)| !page.on.is_empty() || !ready);
+        match kept {
             Some((page, false)) => return ArtistFound::Page(page),
             // Old: shown at once, and looked up anew for next time.
             Some((page, true)) => {
@@ -392,7 +400,8 @@ impl Sources {
                 // title first, then their own records before remixes and others' records.
                 let best = (page.releases.iter_mut())
                     .filter(|r| {
-                        core(&r.title) == core(&album.title) && !r.on.iter().any(|o| o.source == id)
+                        title_key(&r.title) == title_key(&album.title)
+                            && !r.on.iter().any(|o| o.source == id)
                     })
                     .min_by_key(|r| {
                         (
@@ -906,6 +915,38 @@ mod tests {
         }
         assert!(at() > 0, "kept anew in the background");
         assert!(!log.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_kept_while_no_source_found_them_is_looked_up_anew_once_one_can() {
+        let dir =
+            std::env::temp_dir().join(format!("motif-artist-nosource-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let kept = || Some(dir.clone());
+        // The video site broken (no source ready): the page has MusicBrainz's releases, none streamable.
+        let (first, _) = musicbrainz(&nirvana(), 0, 1);
+        let alone = page(Sources::build(None, vec![], first, kept()).artist_online(
+            "Nirvana",
+            Some("mb-nirvana"),
+            &[],
+        ));
+        assert!(alone.on.is_empty() && alone.releases.iter().all(|r| r.on.is_empty()));
+
+        let (second, log) = musicbrainz(&nirvana(), 0, 1);
+        let fixed = Sources::build(
+            None,
+            vec![youtube() as Arc<dyn crate::Source>],
+            second,
+            kept(),
+        );
+        let fresh = page(fixed.artist_online("Nirvana", Some("mb-nirvana"), &[]));
+        assert!(
+            !log.lock().unwrap().is_empty(),
+            "asked anew, not the kept page"
+        );
+        assert_eq!(fresh.on.len(), 1);
+        assert!(fresh.releases.iter().any(|r| !r.on.is_empty()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

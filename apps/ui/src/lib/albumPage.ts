@@ -25,3 +25,7 @@ export function releaseRows(tracks: AlbumPageTrack[], owned: LibraryTrack[], alb
 /** An edition as the switch lists it: "1999-05-01 · GB · CD · 12 songs · remaster". */
 export const editionLabel = (e: Edition) =>
   [e.date, e.country, e.format, `${e.tracks} ${e.tracks === 1 ? 'song' : 'songs'}`, e.about].filter(Boolean).join(' · ');
+
+/** What Add says when it left songs out that no source has (they wait for a Want list); null when none. */
+export const addedNote = (added: number, nowhere: number) =>
+  nowhere ? `Added ${added} of ${added + nowhere}; ${nowhere} ${nowhere === 1 ? 'isn’t' : 'aren’t'} on any source.` : null;

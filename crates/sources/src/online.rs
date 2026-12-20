@@ -1012,6 +1012,34 @@ pub(crate) fn core(s: &str) -> String {
     if core.is_empty() { norm(s) } else { core }
 }
 
+/// A title as songs and albums are told apart by across sites: [`core`],
+/// without a leading "the" or "and", parts spelt alike ("Pts. Two & Three"
+/// and "Pts. 2 & 3" are "pt 2 3").
+pub(crate) fn title_key(s: &str) -> String {
+    const NUMBERS: [&str; 12] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve",
+    ];
+    let core = core(s);
+    let mut words: Vec<String> = Vec::new();
+    let mut after_part = false;
+    for word in core.split(' ') {
+        let part = matches!(word, "pt" | "pts" | "part" | "parts");
+        let word = match NUMBERS.iter().position(|n| *n == word) {
+            // "Two-Headed Boy" keeps its two: only a part's number is one.
+            Some(at) if after_part => (at + 1).to_string(),
+            _ if part => "pt".to_owned(),
+            _ => word.to_owned(),
+        };
+        after_part = part || (after_part && (word == "and" || word.parse::<u32>().is_ok()));
+        if word == "and" || (words.is_empty() && word == "the") {
+            continue;
+        }
+        words.push(word);
+    }
+    words.join(" ")
+}
+
 fn title_ok(want: &str, got: &str) -> bool {
     let (w, g) = (core(want), core(got));
     !w.is_empty()

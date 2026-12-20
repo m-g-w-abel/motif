@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editionLabel, releaseRows } from './albumPage';
+import { addedNote, editionLabel, releaseRows } from './albumPage';
 import type { AlbumPageTrack } from './protocol/AlbumPageTrack';
 import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { TrackRef } from './protocol/TrackRef';
@@ -42,5 +42,11 @@ describe('an album page online', () => {
       '1999-05-01 · GB · 2×CD · 3 songs · deluxe',
     );
     expect(editionLabel({ id: 'r', title: 'Hits', date: '', country: null, format: 'Digital Media', tracks: 1, about: null })).toBe('Digital Media · 1 song');
+  });
+
+  it('says what Add left out because no source has it', () => {
+    expect(addedNote(10, 3)).toBe('Added 10 of 13; 3 aren’t on any source.');
+    expect(addedNote(1, 1)).toBe('Added 1 of 2; 1 isn’t on any source.');
+    expect(addedNote(13, 0)).toBeNull();
   });
 });

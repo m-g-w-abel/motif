@@ -49,25 +49,30 @@ export function withMissing(rows: AlbumRow[], online: StreamedSong[]): AlbumRow[
 
 /**
  * Adds `songs` to the library and says they are in it (the engine leaves out songs it has, so "added" could be
- * wrong); a single song offers its album as well.
+ * wrong), or `said` instead; a single song offers its album as well. False if there was nothing to add or adding failed.
  */
-export async function addStreamed(engine: EngineClient, songs: StreamedSong[]) {
-  if (!songs.length) return;
+export async function addStreamed(engine: EngineClient, songs: StreamedSong[], said: string | null = null): Promise<boolean> {
+  if (!songs.length) return false;
   try {
     await engine.query({ type: 'add_streamed', songs });
   } catch (e) {
     toasts.show(`Couldn’t add: ${(e as Error).message}`, 'error');
-    return;
+    return false;
+  }
+  if (said) {
+    toasts.show(said);
+    return true;
   }
   const one = songs.length === 1 ? songs[0].track : null;
   const artist = one && (songs[0].album_artist ?? one.artist);
   const what = one ? trackTitle(one) : `${songs.length} songs`;
   if (!one?.album || !artist) {
     toasts.show(`In your library: ${what}`);
-    return;
+    return true;
   }
   const album = one.album;
   toasts.show(`In your library: ${what}`, 'info', { label: 'Add album', run: () => addAlbum(engine, artist, album) });
+  return true;
 }
 
 /** Adds album `title` by `artist` as a source streams it; the engine leaves out songs the library has. */

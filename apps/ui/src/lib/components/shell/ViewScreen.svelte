@@ -17,7 +17,7 @@
   import type { TrackFilter } from '../../protocol/TrackFilter';
   import { albumLine, matches } from '../../songs';
   import { addStreamed, withMissing, type AlbumRow } from '../../streamed';
-  import { editionLabel, releaseRows } from '../../albumPage';
+  import { addedNote, editionLabel, releaseRows } from '../../albumPage';
   import { plain } from '../../artistPage';
   import type { AlbumPage } from '../../protocol/AlbumPage';
   import type { LibraryTrack } from '../../protocol/LibraryTrack';
@@ -261,8 +261,29 @@
   const first = $derived(rows[0]);
   const pageCloud = $derived(page ? pageMark(rows.map((r) => r.details), engine.linked) : null);
   /** The page's album or playlist as a member of the Downloaded group, and, with songs elsewhere or in the group, its Download or Remove download. */
-  const member: Downloadable | null = view.kind === 'album' ? { kind: 'album', album: view.key } : view.kind === 'playlist' ? { kind: 'playlist', id: view.id } : null;
-  const download = $derived(member && (pageCloud || downloads.has(member)) ? downloads.items([member])[0] : undefined);
+  // An album online's is the library album its songs join once added (album artist and title, as the library keys it).
+  const member: Downloadable | null = $derived(
+    view.kind === 'album'
+      ? { kind: 'album', album: view.key }
+      : view.kind === 'playlist'
+        ? { kind: 'playlist', id: view.id }
+        : view.kind === 'release' && release
+          ? { kind: 'album', album: `${release.artist}\u001f${release.title}` }
+          : null,
+  );
+  /** Whether the page offers Download: an album online always does (it adds the album first). */
+  const downloadable = $derived(!!member && (view.kind === 'release' || !!pageCloud || downloads.has(member)));
+  const download = $derived(member && downloadable ? downloads.items([member])[0] : undefined);
+  /** Add to library on an album online: the songs a source streams, saying which no source has. */
+  async function addRelease() {
+    const nowhere = rows.filter((r) => r.error).length;
+    return addStreamed(engine, releaseMissing, addedNote(releaseMissing.length, nowhere));
+  }
+  /** Download: an album online's songs join the library first, so the album is there to download. */
+  async function runDownload() {
+    if (view.kind === 'release' && releaseMissing.length && !(await addRelease())) return;
+    download?.run();
+  }
   // An album's or playlist's ⋮ sheet also holds the page's own actions.
   const pageItems = $derived<MenuItem[]>([
     ...(playlist
@@ -272,7 +293,7 @@
         ]
       : []),
     // Download quality (Download itself is the page's button).
-    ...(member && (pageCloud || downloads.has(member)) ? downloads.items([member]).slice(1) : []),
+    ...(member && downloadable ? downloads.items([member]).slice(1) : []),
   ]);
   /** The page's cover and title fly from and to its card (`AlbumGrid`; an album online's, the artist page's or search's). */
   const card = view.kind === 'album' ? `album:${view.key}` : view.kind === 'playlist' ? `playlist:${view.id}` : view.kind === 'release' ? `release:${releaseKey(view)}` : '';
@@ -303,7 +324,7 @@
         <button class="tool text" class:active={views.selecting} aria-pressed={views.selecting} onclick={() => (views.selecting = !views.selecting)}>Select</button>
       {/if}
       {#if releaseMissing.length && engine.can('library')}
-        <button class="tool" aria-label="Add to library" title="Add the songs a source streams to your library" onclick={() => addStreamed(engine, releaseMissing)}>
+        <button class="tool" aria-label="Add to library" title="Add the songs a source streams to your library" onclick={addRelease}>
           <Icon name="plus" size={18} />
         </button>
       {/if}
@@ -316,7 +337,7 @@
     {/if}
     {#if download && member}
       {@const on = downloads.has(member)}
-      <button class="tool" class:active={on} aria-pressed={on} aria-label="Download" title={download.label} onclick={download.run}>
+      <button class="tool" class:active={on} aria-pressed={on} aria-label="Download" title={download.label} onclick={runDownload}>
         <DownloadMark {member} />
       </button>
     {:else if pageCloud}

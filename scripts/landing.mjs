@@ -1052,6 +1052,9 @@ try {
       ]) {
         await open(`dev-view=artist:${encodeURIComponent(online)}`, w, h);
         await until(`!!document.querySelector("${release} img")?.complete`, 60000);
+        // Popular songs come first when you own none of theirs, which can push the discography off screen.
+        await run(`document.querySelector("${release}").scrollIntoView({ block: 'center' })`);
+        await sleep(300);
         await check(`${label}: open an album online from its artist`, tap(`document.querySelector("${release}").closest('button')`), 2);
         if (label === "desktop") await check(`${label}: back from an album online by the button`, tap("document.querySelector('main > .screen:not([inert]) .back')"), 2);
         else await check(`${label}: swipe back from an album online`, () => swipe(20, w * 0.8, h / 2), 2, true);
