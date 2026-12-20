@@ -527,6 +527,33 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         let songs = songs.await.map_err(|e| e.to_string())?;
         return Ok(QueryResult::AlbumOnline { songs });
     }
+    if let LibraryQuery::AlbumPage {
+        artist,
+        title,
+        musicbrainz,
+        edition,
+    } = query
+    {
+        if !state.integrations.borrow().online_search {
+            return Err("Search online is off in Settings".into());
+        }
+        let (sources, library) = (state.sources.clone(), state.library.clone());
+        let page = tokio::task::spawn_blocking(move || {
+            // The edition the library's files are, if they say.
+            let owned = (library.as_ref())
+                .and_then(|l| l.album_releases(&artist, &title).ok())
+                .unwrap_or_default();
+            sources.album_page(
+                &artist,
+                &title,
+                musicbrainz.as_deref(),
+                edition.as_deref(),
+                &owned,
+            )
+        });
+        let page = page.await.map_err(|e| e.to_string())?;
+        return Ok(QueryResult::AlbumPage { page });
+    }
     if let LibraryQuery::Stations { search } = query {
         let needle = search.trim().to_lowercase();
         let favourites = (state.library.as_ref())
@@ -693,6 +720,7 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::Heard => None,
             // The host looks it up on the web, as it would play the songs.
             LibraryQuery::AlbumOnline { .. }
+            | LibraryQuery::AlbumPage { .. }
             | LibraryQuery::Stations { .. }
             | LibraryQuery::ArtistOnline { .. } => Some(Scope::Playback),
             LibraryQuery::Play { .. }
@@ -771,6 +799,7 @@ fn guest_may(message: &ClientMessage, options: &JamOptions) -> bool {
                 | LibraryQuery::Lyrics { .. }
                 | LibraryQuery::StreamedLyrics { .. }
                 | LibraryQuery::AlbumOnline { .. }
+                | LibraryQuery::AlbumPage { .. }
                 | LibraryQuery::ArtistOnline { .. }
         ),
         // The host's sources (#383): what it finds, it plays and relays.
@@ -1663,6 +1692,23 @@ mod tests {
                 ("880", Some(3), Some("Test tones"))
             ]
         );
+
+        // Its page: MusicBrainz is out of reach here, so the source's track list.
+        let page = r#"{"id":4,"query":{"type":"album_page","artist":"Motif test tones","title":"Test tones"}}"#;
+        ws.send(send(page)).await.unwrap();
+        let page = loop {
+            if let ServerMessage::QueryResult { id: 4, result, .. } = next_message(&mut ws).await {
+                let Some(QueryResult::AlbumPage { page }) = result else {
+                    panic!("{result:?}")
+                };
+                break page;
+            }
+        };
+        let plays: Vec<_> = (page.tracks.iter())
+            .filter_map(|t| Some(t.plays.as_ref()?.track.id.as_str()))
+            .collect();
+        assert_eq!(plays, ["220", "440", "880"]);
+        assert!(page.failed.is_some());
 
         integrations.send_modify(|s| s.online_search = false);
         ws.send(send(r#"{"id":2,"search_online":"tone"}"#))

@@ -499,7 +499,9 @@ impl Library {
                 self.remove_streamed(&paths)?;
                 QueryResult::Done
             }
-            LibraryQuery::AlbumOnline { .. } | LibraryQuery::ArtistOnline { .. } => {
+            LibraryQuery::AlbumOnline { .. }
+            | LibraryQuery::AlbumPage { .. }
+            | LibraryQuery::ArtistOnline { .. } => {
                 return Err(Error::Other(
                     "the sources look albums and artists up".into(),
                 ));

@@ -19,7 +19,7 @@ export const SECTIONS: { section: ReleaseSection; label: string }[] = [
 ];
 
 /** A title as releases and albums are matched by: letters and digits, brackets ("(Remastered)") dropped. */
-const plain = (title: string) =>
+export const plain = (title: string) =>
   title
     .replace(/[([【「（].*?[)\]】」）]/gu, '')
     .toLowerCase()

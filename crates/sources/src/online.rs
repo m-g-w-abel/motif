@@ -452,9 +452,9 @@ impl Sources {
 /// result is by them: names, sort names and, fetched only when needed,
 /// aliases (上海アリス幻樂団 is Team Shanghai Alice).
 #[derive(Default)]
-struct Credit {
-    shown: String,
-    names: Vec<String>,
+pub(crate) struct Credit {
+    pub(crate) shown: String,
+    pub(crate) names: Vec<String>,
     ids: Vec<String>,
     aliased: bool,
     /// The first release it is on, for searching by album.
@@ -512,6 +512,7 @@ impl Search<'_> {
                                 title: a.title,
                                 artist: a.artist,
                                 musicbrainz: None,
+                                art: a.art.map(|url| self.host.art_key(url)),
                                 on: vec![at(&a.id)],
                             }),
                             Item::Artist(a) => artists.push(OnlineArtist {
@@ -808,10 +809,12 @@ impl Search<'_> {
     /// source has isn't shown.
     fn find_album(&mut self, found: &Value) {
         let mut credit = credit(found);
+        let id = text(found, "id");
         let mut want = OnlineAlbum {
             title: text(found, "title"),
             artist: credit.shown.clone(),
-            musicbrainz: Some(text(found, "id")),
+            art: Some((self.host).art_key(format!("{COVER_ART}release-group/{id}/front-500"))),
+            musicbrainz: Some(id),
             on: Vec::new(),
         };
         let mut mine = None;
@@ -934,7 +937,7 @@ pub(crate) fn aliases(found: &Value) -> Vec<String> {
         .collect()
 }
 
-fn credit(found: &Value) -> Credit {
+pub(crate) fn credit(found: &Value) -> Credit {
     let mut credit = Credit {
         release: found["releases"][0]["title"].as_str().map(Into::into),
         release_id: found["releases"][0]["id"].as_str().map(Into::into),
@@ -1017,7 +1020,7 @@ fn title_ok(want: &str, got: &str) -> bool {
             || w.replace(' ', "") == g.replace(' ', ""))
 }
 
-fn overlaps(names: &[String], artist: &str) -> bool {
+pub(crate) fn overlaps(names: &[String], artist: &str) -> bool {
     let got = norm(artist);
     !got.is_empty()
         && names

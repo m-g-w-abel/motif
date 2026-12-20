@@ -133,14 +133,17 @@
       engine.error = (e as Error).message;
     }
   }
+  /** A release the library lacks opens its page online (#378), where its track list shows what plays each song. */
+  const canOpen = (release: OnlineRelease, mark: Mark) => mark.kind !== 'nowhere' || !!release.musicbrainz;
   function openRelease(release: OnlineRelease, mark: Mark) {
     if (mark.kind === 'owned' || mark.kind === 'partly') openAlbum(mark.album);
-    else if (mark.kind === 'streamable') void playRelease(release);
+    else if (canOpen(release, mark)) views.open({ kind: 'release', title: release.title, artist: artistName, musicbrainz: release.musicbrainz, art: release.art });
   }
   function releaseMenu(release: OnlineRelease, mark: Mark): MenuItem[] {
-    if (mark.kind === 'nowhere') return [];
-    if (mark.kind !== 'streamable') return [{ label: 'Go to album', run: () => openAlbum(mark.album) }];
-    const items: MenuItem[] = [{ label: 'Play', run: () => void playRelease(release) }];
+    if (mark.kind === 'owned' || mark.kind === 'partly') return [{ label: 'Go to album', run: () => openAlbum(mark.album) }];
+    const open: MenuItem[] = canOpen(release, mark) ? [{ label: 'Go to album', run: () => openRelease(release, mark) }] : [];
+    if (mark.kind === 'nowhere') return open;
+    const items: MenuItem[] = [{ label: 'Play', run: () => void playRelease(release) }, ...open];
     if (engine.can('library')) items.push({ label: 'Add to library', run: () => void addAlbum(engine, artistName, release.title) });
     return items;
   }
@@ -242,7 +245,7 @@
           {#each section.releases as release, i (release.musicbrainz ?? `${release.title}:${i}`)}
             {@const mark = markOf(release, albums)}
             <li>
-              <button class="card {mark.kind}" disabled={mark.kind === 'nowhere'} title={markLabel(mark)} onclick={() => openRelease(release, mark)} use:menu={() => releaseMenu(release, mark)}>
+              <button class="card {mark.kind}" disabled={!canOpen(release, mark)} title={markLabel(mark)} onclick={() => openRelease(release, mark)} use:menu={() => releaseMenu(release, mark)}>
                 <span class="cover">
                   <Artwork track={undefined} art={mark.kind === 'owned' || mark.kind === 'partly' ? (mark.album.art ?? release.art) : release.art} title={release.title} />
                   <span class="badge" aria-label={markLabel(mark)}>

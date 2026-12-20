@@ -436,8 +436,67 @@ pub struct OnlineAlbum {
     pub artist: String,
     /// The MusicBrainz release group, if it is one.
     pub musicbrainz: Option<String>,
+    /// Its cover, an art key: the release group's front cover, else a
+    /// source's.
+    pub art: Option<String>,
     /// The sources that have it.
     pub on: Vec<OnlineAt>,
+}
+
+/// An album's page online (#378), from [`LibraryQuery::AlbumPage`]: one
+/// edition's track list, each song with what plays it. What the library
+/// holds of it the client asks the library for.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AlbumPage {
+    pub title: String,
+    pub artist: String,
+    /// The MusicBrainz release group; `None` where MusicBrainz lacks it,
+    /// and the tracks are a source's.
+    pub musicbrainz: Option<String>,
+    pub year: Option<u16>,
+    pub art: Option<String>,
+    /// Its MusicBrainz releases, earliest first.
+    pub editions: Vec<Edition>,
+    /// The edition shown: the one asked for, else the one the library's
+    /// songs are tagged with, else the most common.
+    pub edition: Option<String>,
+    pub tracks: Vec<AlbumPageTrack>,
+    /// Why MusicBrainz couldn't be asked, if it couldn't.
+    pub failed: Option<String>,
+}
+
+/// A MusicBrainz release of an album: one edition of it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Edition {
+    /// The MusicBrainz release.
+    pub id: String,
+    pub title: String,
+    /// "1991-09-24", as precise as MusicBrainz knows it; empty if unknown.
+    pub date: String,
+    pub country: Option<String>,
+    /// "CD", "2×Vinyl", "Digital Media".
+    pub format: String,
+    pub tracks: u32,
+    /// What tells it apart ("deluxe edition").
+    pub about: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AlbumPageTrack {
+    pub title: String,
+    pub artist: String,
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
+    pub disc: u32,
+    pub no: u32,
+    /// The MusicBrainz recording.
+    pub musicbrainz: Option<String>,
+    /// The song as a source streams it, named and numbered as here; `None`
+    /// if no source has it.
+    pub plays: Option<StreamedSong>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
@@ -1349,6 +1408,20 @@ pub enum LibraryQuery {
         artist: String,
         title: String,
     },
+    /// Album `title` by `artist`'s page online (#378): MusicBrainz release
+    /// group `musicbrainz` if given, else the one of that title and artist;
+    /// its release `edition` if given ([`AlbumPage::edition`] otherwise).
+    /// Refused while [`IntegrationSettings::online_search`] is off.
+    AlbumPage {
+        artist: String,
+        title: String,
+        #[serde(default)]
+        #[ts(optional)]
+        musicbrainz: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        edition: Option<String>,
+    },
     /// Internet radio stations whose name has `search` (the popular ones if
     /// empty), and the favourite stations (streamed library songs of source
     /// `radio`, [`LibraryQuery::AddStreamed`]) whose name has it. Refused
@@ -1586,6 +1659,9 @@ pub enum QueryResult {
     },
     AlbumOnline {
         songs: Vec<StreamedSong>,
+    },
+    AlbumPage {
+        page: AlbumPage,
     },
     Stations {
         favourites: Vec<Station>,

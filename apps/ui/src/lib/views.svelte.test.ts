@@ -122,12 +122,14 @@ describe('dev-view', () => {
     expect(devViews('album:a1')).toEqual([{ kind: 'home' }, { kind: 'albums' }, { kind: 'album', key: 'a1', title: 'a1' }]);
     expect(devViews('search')).toEqual([{ kind: 'home' }, { kind: 'search' }]);
     expect(devViews('playlist:p1')).toEqual([{ kind: 'home' }, { kind: 'playlists' }, { kind: 'playlist', id: 'p1', name: 'p1' }]);
+    expect(devViews('release:Band|Hits')).toEqual([{ kind: 'home' }, { kind: 'release', artist: 'Band', title: 'Hits' }]);
   });
 
   it('ignores names it does not know', () => {
     expect(devViews('nope')).toBeNull();
     expect(devViews('album:')).toBeNull();
     expect(devViews('playlist:')).toBeNull();
+    expect(devViews('release:Band')).toBeNull();
   });
 });
 

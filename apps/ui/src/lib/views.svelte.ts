@@ -21,6 +21,8 @@ export type View =
   | { kind: 'album'; key: string; title: string; art?: string | null; artist?: string }
   | { kind: 'playlist'; id: string; name: string }
   | { kind: 'artist'; name: string }
+  /** An album online (#378): `musicbrainz` its release group, if known. */
+  | { kind: 'release'; title: string; artist: string; musicbrainz?: string | null; art?: string | null }
   | { kind: 'search' };
 
 export type Category = Extract<View['kind'], 'songs' | 'albums' | 'playlists' | 'played' | 'added' | 'favourites' | 'downloaded' | 'radio'>;
@@ -52,6 +54,7 @@ export function viewTitle(view: View): string {
   if (view.kind === 'album') return view.title || 'Unknown album';
   if (view.kind === 'playlist') return view.name;
   if (view.kind === 'artist') return view.name || 'Unknown artist';
+  if (view.kind === 'release') return view.title || 'Unknown album';
   return CATEGORIES.find((c) => c.kind === view.kind)!.label;
 }
 
@@ -59,6 +62,7 @@ function same(a: View, b: View): boolean {
   if (a.kind === 'album') return b.kind === 'album' && a.key === b.key;
   if (a.kind === 'playlist') return b.kind === 'playlist' && a.id === b.id;
   if (a.kind === 'artist') return b.kind === 'artist' && a.name === b.name;
+  if (a.kind === 'release') return b.kind === 'release' && a.musicbrainz === b.musicbrainz && a.artist === b.artist && a.title === b.title;
   return a.kind === b.kind;
 }
 
@@ -160,8 +164,15 @@ function stackOf(view: View): View[] {
   return [HOME, view];
 }
 
-/** The stack `?dev-view=` opens: a category (`albums`), `search`, `album:<key>`, `playlist:<id>` or `artist:<name>`. */
+/**
+ * The stack `?dev-view=` opens: a category (`albums`), `search`, `album:<key>`, `playlist:<id>`, `artist:<name>` or
+ * `release:<artist>|<title>` (an album online).
+ */
 export function devViews(param: string): View[] | null {
+  if (param.startsWith('release:')) {
+    const [artist, title] = param.slice('release:'.length).split('|');
+    return artist && title ? stackOf({ kind: 'release', artist, title }) : null;
+  }
   if (param.startsWith('artist:')) {
     const name = param.slice('artist:'.length);
     return name ? stackOf({ kind: 'artist', name }) : null;

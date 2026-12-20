@@ -99,6 +99,25 @@ impl Library {
             .collect::<rusqlite::Result<_>>()?;
         Ok(found)
     }
+
+    /// The MusicBrainz releases the library's songs of album `title` by
+    /// `artist` are tagged with: which edition of it the files are.
+    pub fn album_releases(&self, artist: &str, title: &str) -> Result<Vec<String>> {
+        let conn = self.db();
+        let mut found = conn.prepare(&format!(
+            "SELECT DISTINCT musicbrainz_album FROM tracks
+             WHERE missing = 0 AND musicbrainz_album IS NOT NULL AND musicbrainz_album != ''
+               AND ({} = ?1 OR {} = ?1) AND {} = ?2
+             LIMIT 3",
+            sql_key("artist"),
+            sql_key("album_artist"),
+            sql_key("album")
+        ))?;
+        let found = found
+            .query_map([key(artist), key(title)], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(found)
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +179,25 @@ mod tests {
         assert_eq!(phone.library.artist_releases("band").unwrap(), ["rel-1"]);
         assert_eq!(phone.library.artist_releases("Guest").unwrap(), ["rel-1"]);
         assert!(phone.library.artist_releases("Other").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_albums_releases_come_from_its_songs_tags() {
+        let phone = engine("phone");
+        phone
+            .library
+            .db()
+            .execute_batch(
+                "INSERT INTO tracks (path, size, mtime, title, artist, album_artist, album, musicbrainz_album)
+                 VALUES ('/x.flac', 1, 1, 'X', 'Guest', 'Band', 'Hits', 'rel-1');
+                 INSERT INTO tracks (path, size, mtime, title, artist, album, musicbrainz_album)
+                 VALUES ('/y.flac', 1, 1, 'Y', 'Band', 'Other', 'rel-2');",
+            )
+            .unwrap();
+        let releases = |artist, album| phone.library.album_releases(artist, album).unwrap();
+        assert_eq!(releases("band", " HITS"), ["rel-1"]);
+        assert!(releases("Band", "Misses").is_empty());
+        assert!(releases("Someone", "Hits").is_empty());
     }
 
     #[test]

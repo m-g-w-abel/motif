@@ -35,6 +35,7 @@
   import NavButton from './NavButton.svelte';
   import SearchView from './SearchView.svelte';
   import ArtistView from './ArtistView.svelte';
+  import AlbumOnlineView from './AlbumOnlineView.svelte';
   import SortMenu from './SortMenu.svelte';
   import ViewOptionsSheet from './ViewOptionsSheet.svelte';
   import WindowButtons from './WindowButtons.svelte';
@@ -425,6 +426,8 @@
       <SearchView />
     {:else if view.kind === 'artist'}
       <ArtistView name={view.name} />
+    {:else if view.kind === 'release'}
+      <AlbumOnlineView title={view.title} artist={view.artist} musicbrainz={view.musicbrainz} art={view.art} />
     {:else if view.kind === 'downloaded'}
       {@render head()}
       <DownloadedView />
