@@ -1,0 +1,5 @@
+<!-- Debug builds install next to the release app (#431): a name of their own tells them apart. -->
+<resources>
+    <string name="app_name">"Motif dev"</string>
+    <string name="main_activity_title">"Motif dev"</string>
+</resources>
