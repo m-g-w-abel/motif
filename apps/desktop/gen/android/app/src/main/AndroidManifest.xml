@@ -21,6 +21,7 @@
     <!-- The yt-dlp add-on app (#382), found to run its Python (YtDlpAddOn.kt). -->
     <queries>
         <package android:name="io.github.mgwabel.motif.ytdlp" />
+        <package android:name="io.github.mgwabel.motif.ytdlp.dev" />
     </queries>
 
     <!-- AndroidTV support -->

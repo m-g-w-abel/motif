@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "android-jni"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "jni 0.21.1",
  "ndk-context",
@@ -1697,7 +1697,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "android-jni",
  "engine",
@@ -2068,7 +2068,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "cpal",
  "lofty",
@@ -2867,7 +2867,7 @@ dependencies = [
 
 [[package]]
 name = "headless"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "engine",
  "integrations",
@@ -3332,7 +3332,7 @@ dependencies = [
 
 [[package]]
 name = "integrations"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "axum",
  "discord-rich-presence",
@@ -3911,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "library"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "blake3",
  "dirs",
@@ -4343,7 +4343,7 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "iroh",
  "iroh-base",
@@ -5829,7 +5829,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6979,7 +6979,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "axum",
  "blake3",
@@ -7287,7 +7287,7 @@ dependencies = [
 
 [[package]]
 name = "sources"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "blake3",
  "dirs",
@@ -9043,7 +9043,7 @@ dependencies = [
 
 [[package]]
 name = "weblink"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "iroh",
  "js-sys",

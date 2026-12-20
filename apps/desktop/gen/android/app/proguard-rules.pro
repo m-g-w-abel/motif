@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# Rust loads Motif's own classes by name over JNI (crates/android-jni) and Tauri reads plugin
+# arguments by reflection, so R8 keeps the app's own code as written and shrinks only libraries.
+-keep class io.github.mgwabel.motif.** { *; }

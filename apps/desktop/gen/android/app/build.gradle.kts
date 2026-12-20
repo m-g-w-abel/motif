@@ -25,8 +25,21 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    // The release key (#431) comes from the environment (CI's secrets); without it release builds stay unsigned.
+    val keystore = System.getenv("MOTIF_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) create("release") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("MOTIF_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("MOTIF_KEY_ALIAS")
+            keyPassword = System.getenv("MOTIF_KEY_PASSWORD")
+        }
+    }
     buildTypes {
         getByName("debug") {
+            // Tauri writes this from tauri.conf.json's debugApplicationIdSuffix: debug builds are
+            // debug-signed, so they can't update the release app; their own id lets both be installed.
+            applicationIdSuffix = ".dev"
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
@@ -39,6 +52,7 @@ android {
             }
         }
         getByName("release") {
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
             optimization {
                enable = true
             }

@@ -5,6 +5,8 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Android releases**: signed APKs of Motif and its yt-dlp add-on on GitHub
+  releases, installable next to a development build.
 - **Media servers**: add your own self-hosted music server in Settings →
   Sources, and its songs join your library, marked with the server, with
   their covers. They play from the server unless you have the song nearer

@@ -42,6 +42,8 @@ val unpackPython by tasks.registering {
 fun sha256(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+val motifVersion = (groovy.json.JsonSlurper().parse(file("../../desktop/tauri.conf.json")) as Map<*, *>)["version"] as String
+
 android {
     namespace = "io.github.mgwabel.motif.ytdlp"
     compileSdk = 37
@@ -50,9 +52,26 @@ android {
         applicationId = "io.github.mgwabel.motif.ytdlp"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1 (youtubedl-android $youtubedlAndroid)"
+        // Motif's version, coded as Tauri codes Motif's (major * 1000000 + minor * 1000 + patch), so each
+        // release's add-on is newer than the last.
+        versionCode = motifVersion.split(".").map(String::toInt).let { (a, b, c) -> a * 1_000_000 + b * 1000 + c }
+        versionName = "$motifVersion (youtubedl-android $youtubedlAndroid)"
         ndk { abiFilters += abis }
+    }
+    // Signed like Motif (#431): the same environment as its build.gradle.kts.
+    val keystore = System.getenv("MOTIF_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) create("release") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("MOTIF_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("MOTIF_KEY_ALIAS")
+            keyPassword = System.getenv("MOTIF_KEY_PASSWORD")
+        }
+    }
+    buildTypes {
+        // Debug Motif (io.github.mgwabel.motif.dev) looks for this id (YtDlpAddOn.PACKAGE).
+        getByName("debug") { applicationIdSuffix = ".dev" }
+        getByName("release") { if (keystore != null) signingConfig = signingConfigs.getByName("release") }
     }
     sourceSets["main"].jniLibs.directories += jniDir.get().asFile.path
     packaging {

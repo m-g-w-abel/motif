@@ -18,7 +18,7 @@ change works in the app. Do both before calling work done.
   no `wmctrl`: they froze the user's screen once. Look with the built-in browser
   pane, a headless browser, or `xvfb-run`; or ask the user to look in WebKit.
 - **The phone is the user's daily player.** Never `adb shell monkey` (turns on
-  auto-rotate); launch with `adb shell am start -n io.github.mgwabel.motif/.MainActivity`.
+  auto-rotate); launch with `adb shell am start -n io.github.mgwabel.motif.dev/io.github.mgwabel.motif.MainActivity`.
   Don't change its volume or settings; if a check must, read the value first and
   put it back. Scripts over its DevTools act only on a separate test page (the
   dev server's, through `adb reverse`), never on the app's own page or storage,
