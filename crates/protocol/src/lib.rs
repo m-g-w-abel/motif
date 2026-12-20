@@ -1881,6 +1881,9 @@ pub struct LibraryAlbum {
     pub devices: Vec<String>,
     /// Some of its songs are here.
     pub here: bool,
+    /// Some of its songs are streamed from a source, not files (#376).
+    #[serde(default)]
+    pub streamed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

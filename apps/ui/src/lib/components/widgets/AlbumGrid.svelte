@@ -19,6 +19,7 @@
   import type { SortRule } from '../../protocol/SortRule';
   import type { ViewMode } from '../../viewOptions';
   import { inSelection, ordered, span, toggle, type ItemAt } from '../../selection';
+  import { removeItems } from '../../streamed';
   import { sortLabel, viewSort } from '../../sort.svelte';
   import Icon from '../Icon.svelte';
   import DownloadMark from '../DownloadMark.svelte';
@@ -85,6 +86,8 @@
     year?: number | null;
     devices?: string[];
     here?: boolean;
+    /** Some of its songs are streamed (#376). */
+    streamed?: boolean;
     art?: string | null;
     /** For the placeholder artwork when there is no real artwork. */
     track?: TrackRef;
@@ -273,13 +276,15 @@
     else select(i);
   }
 
+  /** Whether the albums a menu acts on (the picked ones holding `album`, else it) hold streamed songs. */
+  const streamedIn = (album: Card) => (inSelection(picked, album.key) ? [...picked.values()].some((p) => card(p.index)?.streamed) : !!album.streamed);
   function menuFor(album: Card): MenuItem[] {
     const keys = keysFor(album);
     const download = downloads.items(keys.map(memberOf));
     if (items !== 'playlists') {
       const menu = albumMenu(engine, album, () => playAll(album), () => albumTracks(keys), keys.length, goToArtist);
       const at = menu.findIndex((item) => item.label.startsWith('Copy'));
-      menu.splice(at < 0 ? menu.length : at, 0, ...download);
+      menu.splice(at < 0 ? menu.length : at, 0, ...download, ...removeItems(engine, () => albumTracks(keys), streamedIn(album)));
       return menu;
     }
     const label = keys.length > 1 ? `${keys.length} playlists` : album.title;

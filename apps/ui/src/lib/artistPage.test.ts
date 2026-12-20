@@ -24,6 +24,7 @@ const album = (title: string, tracks: number): LibraryAlbum => ({
   art: null,
   devices: [],
   here: true,
+  streamed: false,
 });
 const on = [{ source: 'yt', name: 'YouTube Music', id: 'x' }];
 

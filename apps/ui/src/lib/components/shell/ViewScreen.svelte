@@ -16,9 +16,8 @@
   import type { Downloadable } from '../../protocol/Downloadable';
   import type { TrackFilter } from '../../protocol/TrackFilter';
   import { albumLine, matches } from '../../songs';
-  import { addStreamed, withMissing, type AlbumRow } from '../../streamed';
+  import { addStreamed, removeItems, removeStreamed, withMissing, type AlbumRow } from '../../streamed';
   import { addedNote, editionLabel, releaseRemovable, releaseRows } from '../../albumPage';
-  import { toasts } from '../../toast.svelte';
   import { plain } from '../../artistPage';
   import type { AlbumPage } from '../../protocol/AlbumPage';
   import type { LibraryTrack } from '../../protocol/LibraryTrack';
@@ -283,15 +282,7 @@
   }
   /** Remove from library on an album online: the streamed songs Add put there (a repeat finds none left). */
   const releaseAdded = $derived(view.kind === 'release' ? releaseRemovable(rows) : []);
-  async function removeRelease() {
-    const paths = releaseAdded;
-    try {
-      await engine.query({ type: 'remove_streamed', paths });
-      toasts.show(`Removed from your library: ${paths.length} ${paths.length === 1 ? 'song' : 'songs'}`);
-    } catch (e) {
-      engine.error = (e as Error).message;
-    }
-  }
+  const removeRelease = () => removeStreamed(engine, rows.flatMap((r) => (releaseAdded.includes(r.track.id) ? [r.track] : [])));
   /** Download: an album online's songs join the library first, so the album is there to download. */
   async function runDownload() {
     if (view.kind === 'release' && releaseMissing.length && !(await addRelease())) return;
@@ -307,6 +298,8 @@
       : []),
     // Download quality (Download itself is the page's button).
     ...(member && downloadable ? downloads.items([member]).slice(1) : []),
+    // An album's songs in the library (not the missing ones a source shows), the streamed of them to remove.
+    ...(view.kind === 'album' ? removeItems(engine, rows.flatMap((r) => (r.details ? [r.track] : []))) : []),
   ]);
   /** The page's cover and title fly from and to its card (`AlbumGrid`; an album online's, the artist page's or search's). */
   const card = view.kind === 'album' ? `album:${view.key}` : view.kind === 'playlist' ? `playlist:${view.id}` : view.kind === 'release' ? `release:${releaseKey(view)}` : '';

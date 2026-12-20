@@ -217,7 +217,9 @@ control isn't an add-on: it's the normal code path.
   in playlists, favourites and ratings, scrobbles, and shows and plays on
   every linked engine. Adding a song offers its whole album, and a setting
   fills albums you own part of with their other songs, streamed and marked
-  with their source, until you add them (only songs nothing plays are dimmed). A file of the song found later (scanned here, or on a
+  with their source, until you add them (only songs nothing plays are dimmed).
+  Remove from library (a song's, a selection's or an album's menu) takes
+  streamed songs out again and leaves files alone. A file of the song found later (scanned here, or on a
   linked engine) takes its place, with its favourite, rating, playlist
   entries and plays.
 - A **Downloaded** group per device: playlists (following their edits),
