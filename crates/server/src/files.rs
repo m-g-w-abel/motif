@@ -3177,6 +3177,13 @@ pub(crate) mod tests {
             "{frames}"
         );
         drop(playing);
+        // B's sending to the guests above lets go of the original a moment after
+        // they stop reading (longer on a busy machine); till then B still has it.
+        let copies = library_b.copies(&track);
+        until("B let go of the original", || {
+            b.store().live(&copies).is_none()
+        })
+        .await;
 
         // B now has it as Opus, as off the LAN: passed on as it is.
         let (a_net, at_a) = (a.net().unwrap(), loopback(&a.net().unwrap()));

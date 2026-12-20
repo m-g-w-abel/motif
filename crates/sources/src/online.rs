@@ -51,7 +51,12 @@ pub struct MusicBrainz {
 
 #[derive(Default)]
 struct Slot {
+    /// When the last answer came: from then, not from asking, as a search that
+    /// stalls between taking its turn and sending would otherwise send just after
+    /// the next one.
     last: Option<Instant>,
+    /// A request is out; the next waits for its answer.
+    asking: bool,
     /// Asked to wait (503) until then.
     until: Option<Instant>,
     /// The next wait when none is given; doubles while it stays busy.
@@ -118,16 +123,20 @@ impl MusicBrainz {
             let now = Instant::now();
             let wait = {
                 let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-                let next = [slot.last.map(|l| l + self.spacing), slot.until]
-                    .into_iter()
-                    .flatten()
-                    .max()
-                    .unwrap_or(now);
-                if next <= now {
-                    slot.last = Some(now);
-                    None
+                if slot.asking {
+                    Some(self.spacing)
                 } else {
-                    Some(next - now)
+                    let next = [slot.last.map(|l| l + self.spacing), slot.until]
+                        .into_iter()
+                        .flatten()
+                        .max()
+                        .unwrap_or(now);
+                    if next <= now {
+                        slot.asking = true;
+                        None
+                    } else {
+                        Some(next - now)
+                    }
                 }
             };
             match wait {
@@ -138,6 +147,7 @@ impl MusicBrainz {
         }
         let answer = (self.fetch)(&url);
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        (slot.asking, slot.last) = (false, Some(Instant::now()));
         match answer {
             Ok(body) => {
                 slot.backoff = Duration::ZERO;

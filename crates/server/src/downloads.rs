@@ -80,7 +80,7 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
         let mut next: VecDeque<_> = (plan.fetch.into_iter())
             .filter(|w| !busy.contains(&w.source))
             .collect();
-        let (mut done, mut error, mut more) = (0, None, true);
+        let (mut error, mut more) = (None, true);
         loop {
             while more && flying.len() < AT_ONCE {
                 let Some(wanted) = next.pop_front() else {
@@ -89,12 +89,13 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
                 busy.insert(wanted.source.clone());
                 flying.push(fetch(&library, &pairing, &remote, &covers, wanted));
             }
-            library.set_download_status(total.saturating_sub(done) as u32, error.clone());
+            // Not the plan's total less those done: one from the plan before may finish
+            // now, and counting it would show 0 while another is still coming.
+            library.set_download_status((next.len() + flying.len()) as u32, error.clone());
             let Some((wanted, downloaded)) = flying.next().await else {
                 break;
             };
             busy.remove(&wanted.source);
-            done += 1;
             match downloaded {
                 Ok(path) => tracing::info!(path = %path.display(), "downloaded"),
                 Err(err) => {
