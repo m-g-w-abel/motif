@@ -58,11 +58,14 @@ export function viewTitle(view: View): string {
   return CATEGORIES.find((c) => c.kind === view.kind)!.label;
 }
 
+/** An album online's key in its shared elements' names (`cover:release:<key>`): its release group, else artist and title. */
+export const releaseKey = (r: { musicbrainz?: string | null; artist: string; title: string }) => r.musicbrainz || `${r.artist}\u001f${r.title}`;
+
 function same(a: View, b: View): boolean {
   if (a.kind === 'album') return b.kind === 'album' && a.key === b.key;
   if (a.kind === 'playlist') return b.kind === 'playlist' && a.id === b.id;
   if (a.kind === 'artist') return b.kind === 'artist' && a.name === b.name;
-  if (a.kind === 'release') return b.kind === 'release' && a.musicbrainz === b.musicbrainz && a.artist === b.artist && a.title === b.title;
+  if (a.kind === 'release') return b.kind === 'release' && releaseKey(a) === releaseKey(b);
   return a.kind === b.kind;
 }
 
@@ -194,7 +197,9 @@ export function viewLink(view: View): string {
   const params: Record<string, string> =
     view.kind === 'album'
       ? { key: view.key, title: view.title }
-      : view.kind === 'playlist' || view.kind === 'artist'
+      : view.kind === 'release'
+        ? { artist: view.artist, title: view.title, ...(view.musicbrainz && { musicbrainz: view.musicbrainz }) }
+        : view.kind === 'playlist' || view.kind === 'artist'
         ? { ...(view.kind === 'playlist' && { id: view.id }), name: view.name }
         : {};
   const query = new URLSearchParams(params).toString();
@@ -212,6 +217,10 @@ export function parseViewLink(text: string): View | null {
   if (kind === 'album') return key ? { kind, key, title: get('title') ?? '' } : null;
   if (kind === 'playlist') return id ? { kind, id, name: get('name') ?? '' } : null;
   if (kind === 'artist') return get('name') ? { kind, name: get('name')! } : null;
+  if (kind === 'release') {
+    const [artist, title, musicbrainz] = [get('artist'), get('title'), get('musicbrainz')];
+    return artist && title ? { kind, artist, title, ...(musicbrainz && { musicbrainz }) } : null;
+  }
   if (kind === 'home') return HOME;
   return devViews(kind)?.at(-1) ?? null;
 }

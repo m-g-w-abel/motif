@@ -137,7 +137,8 @@ describe('launcher links', () => {
   it('reopen the view', () => {
     const album = { kind: 'album', key: 'Radiohead\u0000Amnesiac & more?', title: 'Amnesiac & more?' } as const;
     const playlist = { kind: 'playlist', id: 'p/1', name: 'Gym #2' } as const;
-    for (const view of [album, playlist, { kind: 'played' }, { kind: 'search' }, { kind: 'home' }] as const) {
+    const release = { kind: 'release', artist: 'Band & co', title: 'Hits?', musicbrainz: 'rg-1' } as const;
+    for (const view of [album, playlist, release, { kind: 'release', artist: 'A', title: 'B' } as const, { kind: 'played' }, { kind: 'search' }, { kind: 'home' }] as const) {
       expect(parseViewLink(viewLink(view))).toEqual(view);
     }
   });

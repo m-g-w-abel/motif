@@ -384,7 +384,12 @@ of a `{#key}` block with Svelte transitions:
 - *Forward* (open an album): the new screen is added on top and slides in
   from the right, opaque; the old one moves 8 % left beneath it (no dimming:
   it would let the player bar under Settings show through). Shared elements
-  travel between them.
+  travel between them. An album online (#378) is the same page: an artist
+  page's discography cover or Search online's album row is
+  `cover:release:<key>` / `title:release:<key>` (`artist:` too from search),
+  `<key>` its MusicBrainz release group, else artist and title
+  (`releaseKey`). Its line names only the artist the card did: what
+  MusicBrainz adds (the year, its own credit) comes seconds later, mid-flight.
 - *Back* is the exact reverse. A tap back plays it; a swipe back (touch or
   Android's predictive back) drives it. The screen beneath is the real one,
   mounted at the start of the swipe; when the swipe commits it simply

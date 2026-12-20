@@ -150,6 +150,8 @@ export function trackMenu(
     const add = engine.can('library') ? [{ label: 'Add to library', run: () => addStreamed(engine, [online]) }] : [];
     return [...playItem(engine, () => data.play(i)), ...queueItems(engine, [track]), ...add, ...copyItems(track)];
   }
+  // A song nothing plays (an album page online's): only its name to copy.
+  if (data.error?.(i) && !data.details?.(i)) return copyItems(track);
   const streamed = streamedFrom(track) !== null;
   const items: MenuItem[] = [
     ...playItem(engine, () => data.play(i)),

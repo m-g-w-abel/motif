@@ -28,6 +28,10 @@ export interface AlbumRow {
   details?: LibraryTrack;
   item?: string;
   streamed?: StreamedSong;
+  /** Its track number, where `details` has none (an album page online's). */
+  no?: number;
+  /** Why it can't play (nothing has the song). */
+  error?: string;
 }
 
 /**

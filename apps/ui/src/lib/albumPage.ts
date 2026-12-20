@@ -1,26 +1,24 @@
 import { plain } from './artistPage';
 import type { AlbumPageTrack } from './protocol/AlbumPageTrack';
 import type { Edition } from './protocol/Edition';
-import type { StreamedSong } from './protocol/StreamedSong';
-import type { TrackRef } from './protocol/TrackRef';
+import type { LibraryTrack } from './protocol/LibraryTrack';
+import type { AlbumRow } from './streamed';
 
-/** A song on an album page online (#378): what plays it (the library's song, else a source's), and what Add would add. */
-export interface PageRow {
-  track: AlbumPageTrack;
-  /** `owned`, the source's id, or `nowhere`. */
-  mark: string;
-  play: TrackRef | null;
-  add: StreamedSong | null;
-}
-
-/** The page's `tracks`, each played by the library's `owned` song of its title (each used once), else its source. */
-export function pageRows(tracks: AlbumPageTrack[], owned: TrackRef[]): PageRow[] {
+/**
+ * An album page online's `tracks` (#378) as an album page's rows: each played by the library's `owned` song of its
+ * title (each used once), else as its source streams it, else marked as playing nowhere.
+ */
+export function releaseRows(tracks: AlbumPageTrack[], owned: LibraryTrack[], album: string): AlbumRow[] {
   const left = [...owned];
-  return tracks.map((track) => {
-    const at = left.findIndex((t) => plain(t.title ?? '') === plain(track.title));
-    if (at >= 0) return { track, mark: 'owned', play: left.splice(at, 1)[0], add: null };
-    const add = track.plays;
-    return { track, mark: add?.track.source ?? 'nowhere', play: add?.track ?? null, add };
+  return tracks.map((t, i) => {
+    const at = left.findIndex((d) => plain(d.track.title ?? '') === plain(t.title));
+    if (at >= 0) {
+      const details = left.splice(at, 1)[0];
+      return { track: details.track, details, no: t.no };
+    }
+    if (t.plays) return { track: t.plays.track, streamed: t.plays, no: t.no };
+    const track = { source: 'none', id: `nowhere:${i + 1}`, keys: { musicbrainz_recording: t.musicbrainz, isrc: null, audio_hash: null }, title: t.title, artist: t.artist, album, duration_ms: t.duration_ms };
+    return { track, error: 'Nowhere to play', no: t.no };
   });
 }
 

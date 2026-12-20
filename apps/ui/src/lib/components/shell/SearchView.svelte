@@ -7,6 +7,7 @@
   import { type LibraryTracks, type Shown } from '../../library.svelte';
   import { playTracks, queueTracks } from '../../menus';
   import type { OnlineSong } from '../../protocol/OnlineSong';
+  import { releaseKey } from '../../views.svelte';
   import { streamedSong } from '../../streamed';
   import type { LibraryAlbum } from '../../protocol/LibraryAlbum';
   import type { LibraryArtist } from '../../protocol/LibraryArtist';
@@ -251,12 +252,13 @@
     <h2 class="sub">Albums</h2>
     <ul class="albums">
       {#each found.albums as album, i (i)}
+        {@const card = `release:${releaseKey(album)}`}
         <li>
           <button class="album" onclick={() => views.open({ kind: 'release', title: album.title, artist: album.artist, musicbrainz: album.musicbrainz, art: album.art })}>
-            <span class="cover"><Artwork track={undefined} art={album.art} title={album.title} /></span>
+            <span class="cover" data-move={`cover:${card}`}><Artwork track={undefined} art={album.art} title={album.title} /></span>
             <span class="lines">
-              <span class="title">{album.title}</span>
-              <span class="artist">{album.artist}</span>
+              <span class="title" data-move={`title:${card}`}>{album.title}</span>
+              <span class="artist" data-move={`artist:${card}`}>{album.artist}</span>
               <span class="meta">{album.on.map((a) => a.name).join(', ') || 'MusicBrainz'}</span>
             </span>
           </button>

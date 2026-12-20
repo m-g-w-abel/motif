@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { editionLabel, pageRows } from './albumPage';
+import { editionLabel, releaseRows } from './albumPage';
 import type { AlbumPageTrack } from './protocol/AlbumPageTrack';
+import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { TrackRef } from './protocol/TrackRef';
 
 const ref = (id: string, title: string, source = 'yt'): TrackRef => ({ source, id, keys: { musicbrainz_recording: null, isrc: null, audio_hash: null }, title, artist: 'Band', album: 'Hits', duration_ms: null });
+const mine = (path: string, title: string) => ({ id: 1, track: ref(path, title, 'local'), track_no: 9 }) as LibraryTrack;
 const track = (no: number, title: string, plays: string | null): AlbumPageTrack => ({
   title,
   artist: 'Band',
-  duration_ms: null,
+  duration_ms: 1000,
   disc: 1,
   no,
   musicbrainz: null,
@@ -15,22 +17,24 @@ const track = (no: number, title: string, plays: string | null): AlbumPageTrack 
 });
 
 describe('an album page online', () => {
-  it('plays each song from the library, else its source, else nothing, and adds only what the library lacks', () => {
+  it('plays each song from the library, else its source, else says nothing plays it', () => {
     const tracks = [track(1, 'One', 'y1'), track(2, 'Two (Live)', 'y2'), track(3, 'Three', null), track(4, 'Four', null)];
-    const mine = ref('/music/two.flac', 'Two', 'local');
-    const rows = pageRows(tracks, [mine, ref('/music/four.flac', 'four!', 'local')]);
-    expect(rows.map((r) => [r.mark, r.play?.id ?? null])).toEqual([
-      ['yt', 'y1'],
-      ['owned', '/music/two.flac'],
-      ['nowhere', null],
-      ['owned', '/music/four.flac'],
+    const rows = releaseRows(tracks, [mine('/music/two.flac', 'Two'), mine('/music/four.flac', 'four!')], 'Hits');
+    expect(rows.map((r) => [r.track.id, r.details?.track.id ?? null, r.streamed?.track.id ?? null, r.error ?? null, r.no])).toEqual([
+      ['y1', null, 'y1', null, 1],
+      ['/music/two.flac', '/music/two.flac', null, null, 2],
+      ['nowhere:3', null, null, 'Nowhere to play', 3],
+      ['/music/four.flac', '/music/four.flac', null, null, 4],
     ]);
-    expect(rows.filter((r) => r.add).map((r) => r.add?.track.id)).toEqual(['y1']);
+    // A row nothing plays still shows its song as MusicBrainz names it.
+    expect(rows[2].track).toMatchObject({ title: 'Three', artist: 'Band', album: 'Hits', duration_ms: 1000 });
+    // Keys stay apart, whatever plays them.
+    expect(new Set(rows.map((r) => r.track.id)).size).toBe(4);
   });
 
   it('uses each library song once', () => {
-    const rows = pageRows([track(1, 'Intro', 'y1'), track(2, 'Intro', 'y2')], [ref('/a.flac', 'Intro', 'local')]);
-    expect(rows.map((r) => r.play?.id)).toEqual(['/a.flac', 'y2']);
+    const rows = releaseRows([track(1, 'Intro', 'y1'), track(2, 'Intro', 'y2')], [mine('/a.flac', 'Intro')], 'Hits');
+    expect(rows.map((r) => r.track.id)).toEqual(['/a.flac', 'y2']);
   });
 
   it('labels an edition by when, where, what and how many songs', () => {

@@ -298,7 +298,7 @@
                 {#if mode !== 'list'}
                   <Artwork {track} art={details ? details.art : undefined} title={track.album ?? ''} size={grid ? undefined : 40} />
                 {:else}
-                  <span class="number" class:hidden={selecting}>{songNumber(i, details, inAlbum)}</span>
+                  <span class="number" class:hidden={selecting}>{songNumber(i, details, inAlbum, data.number?.(i))}</span>
                 {/if}
                 <!-- Over the number or cover, so the row's text stays put when Select mode starts. -->
                 {#if selecting}

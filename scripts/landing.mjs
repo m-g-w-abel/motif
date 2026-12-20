@@ -10,6 +10,9 @@
 // whose engine has a library with albums and a track loaded, paused (the
 // now-playing sheet's checks need one). Use a muted test engine of your own
 // (CLAUDE.md), not one playing. Needs Chromium (CHROME overrides it).
+// ONLINE_ARTIST=<name> also checks albums online (#378) from that artist's
+// page and from Search online (the engine needs Search online on and an
+// artist page for them; a name several share must have been picked once).
 //
 // On the phone: CDP=http://127.0.0.1:9333 drives the app's own WebView (a
 // debug build, its DevTools forwarded as in CLAUDE.md, the app in front)
@@ -222,8 +225,8 @@ const moving = "document.getAnimations().some((a) => a.effect?.getTiming().fill 
 const pressable = `(() => {
   const sheet = document.querySelector('.sheet.open');
   const area = sheet ?? document.querySelector('main > .screen:not([inert])');
-  // Not a handle: its press steps the sheet as well as clicking.
-  for (const b of area?.querySelectorAll('button:not(.step)') ?? []) {
+  // Not a handle: its press steps the sheet as well as clicking. Not a disabled one: it takes no click.
+  for (const b of area?.querySelectorAll('button:not(.step):not(:disabled)') ?? []) {
     const r = b.getBoundingClientRect();
     const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
     if (r.width < 16 || r.height < 16 || y < 40 || y > innerHeight - 100 || x < 0 || x > innerWidth) continue;
@@ -1038,6 +1041,26 @@ try {
       await open("dev-view=albums", 384, 820);
       await menuMorph(`phone: ⋮ grows into its modal, closed by ${how}`, "main > .screen:not([inert]) [aria-label='Albums options']", ".sheet[role=dialog]", close);
       await menuMorph(`phone: Sort grows into its modal, closed by ${how}`, "main > .screen:not([inert]) [aria-label='Sort order']", ".popover[role=dialog]", close);
+    }
+    const online = process.env.ONLINE_ARTIST;
+    if (online) {
+      // An album online (#378): its cover, title (and from search, artist) fly to its page and back, as a library album's.
+      const release = "main > .screen:not([inert]) [data-move^='cover:release:']";
+      for (const [label, w, h] of [
+        ["phone", 384, 820],
+        ["desktop", 1200, 800],
+      ]) {
+        await open(`dev-view=artist:${encodeURIComponent(online)}`, w, h);
+        await until(`!!document.querySelector("${release} img")?.complete`, 60000);
+        await check(`${label}: open an album online from its artist`, tap(`document.querySelector("${release}").closest('button')`), 2);
+        if (label === "desktop") await check(`${label}: back from an album online by the button`, tap("document.querySelector('main > .screen:not([inert]) .back')"), 2);
+        else await check(`${label}: swipe back from an album online`, () => swipe(20, w * 0.8, h / 2), 2, true);
+      }
+      await open("dev-view=search", 1200, 800);
+      await run(`(() => { const i = document.querySelector('main > .screen:not([inert]) input[type=search]'); i.value = ${JSON.stringify(online)}; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('main > .screen:not([inert]) .tool.online').click(); })()`);
+      await until(`!!document.querySelector("${release} img")?.complete`, 90000);
+      await check("desktop: open an album online from Search", tap(`document.querySelector("${release}").closest('button')`), 3);
+      await check("desktop: back to Search online", tap("document.querySelector('main > .screen:not([inert]) .back')"), 2);
     }
     await open("dev-settings=interface", 384, 820);
     await check("phone: Settings section back to the list", () => swipe(20, 300, 400), 0);

@@ -20,6 +20,7 @@
   import type { OnlineSong } from '../../protocol/OnlineSong';
   import { addAlbum, addStreamed, streamedSong } from '../../streamed';
   import { viewOptions } from '../../viewOptions';
+  import { releaseKey } from '../../views.svelte';
   import Icon from '../Icon.svelte';
   import Artwork from '../player/Artwork.svelte';
 
@@ -135,6 +136,13 @@
   }
   /** A release the library lacks opens its page online (#378), where its track list shows what plays each song. */
   const canOpen = (release: OnlineRelease, mark: Mark) => mark.kind !== 'nowhere' || !!release.musicbrainz;
+  /** A cover's shared-element name: it flies to the page it opens (the library's album, else the album online). */
+  const moveName = (part: string, release: OnlineRelease, mark: Mark) =>
+    mark.kind === 'owned' || mark.kind === 'partly'
+      ? `${part}:album:${mark.album.key}`
+      : canOpen(release, mark)
+        ? `${part}:release:${releaseKey({ musicbrainz: release.musicbrainz, artist: artistName, title: release.title })}`
+        : undefined;
   function openRelease(release: OnlineRelease, mark: Mark) {
     if (mark.kind === 'owned' || mark.kind === 'partly') openAlbum(mark.album);
     else if (canOpen(release, mark)) views.open({ kind: 'release', title: release.title, artist: artistName, musicbrainz: release.musicbrainz, art: release.art });
@@ -246,13 +254,13 @@
             {@const mark = markOf(release, albums)}
             <li>
               <button class="card {mark.kind}" disabled={!canOpen(release, mark)} title={markLabel(mark)} onclick={() => openRelease(release, mark)} use:menu={() => releaseMenu(release, mark)}>
-                <span class="cover">
+                <span class="cover" data-move={moveName('cover', release, mark)}>
                   <Artwork track={undefined} art={mark.kind === 'owned' || mark.kind === 'partly' ? (mark.album.art ?? release.art) : release.art} title={release.title} />
                   <span class="badge" aria-label={markLabel(mark)}>
                     {#if mark.kind === 'owned'}<Icon name="check" size={14} />{:else if mark.kind === 'partly'}{mark.have}/{mark.of}{:else if mark.kind === 'streamable'}<Icon name="play" size={12} />{:else}—{/if}
                   </span>
                 </span>
-                <span class="title">{release.title}</span>
+                <span class="title" data-move={moveName('title', release, mark)}>{release.title}</span>
                 <span class="meta">{release.year ?? ''}{release.year && mark.kind !== 'nowhere' ? ' · ' : ''}{mark.kind === 'nowhere' ? '' : markLabel(mark)}</span>
               </button>
             </li>

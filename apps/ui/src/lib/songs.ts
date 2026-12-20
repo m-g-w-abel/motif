@@ -9,9 +9,9 @@ export function songInfo(track: TrackRef, details: LibraryTrack | undefined, inA
   return [details?.disc_no, length, trackFormat(track)].filter((part) => part != null && part !== '').join(' · ');
 }
 
-/** A song row's number: its track number on an album page, else its place in the list. */
-export const songNumber = (index: number, details: LibraryTrack | undefined, inAlbum: boolean) =>
-  (inAlbum && details?.track_no) || index + 1;
+/** A song row's number: its track number on an album page (its details', else `no`), else its place in the list. */
+export const songNumber = (index: number, details: LibraryTrack | undefined, inAlbum: boolean, no?: number) =>
+  (inAlbum && (details?.track_no ?? no)) || index + 1;
 
 /** Whether a song matches an in-page search (an album's or a playlist's). */
 export function matches(track: TrackRef, query: string): boolean {
