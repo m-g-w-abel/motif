@@ -16,6 +16,19 @@ control isn't an add-on: it's the normal code path.
    desktop window (Tauri)    web UI (served by engine)    Android / MPD clients
 ```
 
+## Install (Android)
+
+1. Open the [latest release](https://github.com/m-g-w-abel/motif/releases/latest)
+   on the phone and download `motif-…-arm64.apk`. Optional: also
+   `motif-ytdlp-addon-….apk`, which lets the phone play YouTube songs without a
+   desktop.
+2. Open each file; Android asks once to allow installs from your browser.
+3. Updates: install a newer release the same way (your library and settings
+   stay), or let [Obtainium](https://github.com/ImranR98/Obtainium) watch
+   `https://github.com/m-g-w-abel/motif` and offer each new release.
+
+Desktop builds aren't released yet; build them from source (below).
+
 ## What works today
 
 **Playback**
@@ -425,12 +438,24 @@ npm test
 
 `cargo test -p protocol` also regenerates the TypeScript protocol bindings.
 
+### Releasing Android
+
+Pushing a tag `vX.Y.Z` (the version in both `Cargo.toml` and
+`apps/desktop/tauri.conf.json`) runs
+`.github/workflows/release.yml`: it builds the signed arm64 APKs of Motif and
+the add-on into a draft GitHub release, which you then publish. It signs with
+the repository secrets `MOTIF_KEYSTORE_BASE64` (`base64 -w0` of the keystore),
+`MOTIF_KEYSTORE_PASSWORD`, `MOTIF_KEY_ALIAS` and `MOTIF_KEY_PASSWORD`. A local
+release build signs only if `MOTIF_KEYSTORE` and those three are set. Debug
+builds install as `io.github.mgwabel.motif.dev`, next to the release app.
+
 ### The Android yt-dlp add-on
 
 `apps/ytdlp-addon` is a second, code-free Android app: youtubedl-android's
 prebuilt Python and QuickJS (fetched from Maven Central by the build, its
 SHA-256 pinned), unpacked on install where Motif can run them. Motif uses it
-only if both are signed with the same key, so sign a release with Motif's.
+only if both are signed with the same key: release builds of both sign with
+the key `MOTIF_KEYSTORE` names (debug builds use the `.dev` ids, debug-signed).
 Because those binaries are prebuilt, F-Droid can't build this add-on as it
 stands (Motif itself doesn't need it).
 

@@ -21,10 +21,14 @@ The phone is the user's daily player: the verify skill's rules apply (no
 
 ## Build and install (64-bit phone, USB debugging on)
 
+Debug builds are `io.github.mgwabel.motif.dev` (add-on `….ytdlp.dev`), so they
+sit next to the release app (`io.github.mgwabel.motif`, #431) and never touch
+its data. Release builds and tags: README "Releasing Android".
+
 ```bash
 ANDROID_NDK_ROOT=$NDK_HOME npm run tauri android build -- --debug --apk --target aarch64
 adb install -r apps/desktop/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
-adb shell am start -n io.github.mgwabel.motif/.MainActivity
+adb shell am start -n io.github.mgwabel.motif.dev/io.github.mgwabel.motif.MainActivity
 ```
 
 `ANDROID_NDK_ROOT=$NDK_HOME npm run tauri android dev` runs it with hot reload.
@@ -34,13 +38,13 @@ system toggle; "Add folder" then uses the system folder picker.
 
 ## Logs
 
-`adb logcat --pid=$(adb shell pidof io.github.mgwabel.motif)`; the engine's
+`adb logcat --pid=$(adb shell pidof io.github.mgwabel.motif.dev)`; the engine's
 tracing is tagged `RustStdoutStderr`.
 
 ## WebView DevTools (debug builds)
 
 ```bash
-adb forward tcp:9333 localabstract:webview_devtools_remote_$(adb shell pidof io.github.mgwabel.motif)
+adb forward tcp:9333 localabstract:webview_devtools_remote_$(adb shell pidof io.github.mgwabel.motif.dev)
 adb reverse tcp:5182 tcp:5182      # the phone reaches your dev server
 ```
 

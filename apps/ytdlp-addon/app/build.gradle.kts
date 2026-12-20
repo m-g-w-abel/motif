@@ -54,6 +54,21 @@ android {
         versionName = "1 (youtubedl-android $youtubedlAndroid)"
         ndk { abiFilters += abis }
     }
+    // Signed like Motif (#431): the same environment as its build.gradle.kts.
+    val keystore = System.getenv("MOTIF_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) create("release") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("MOTIF_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("MOTIF_KEY_ALIAS")
+            keyPassword = System.getenv("MOTIF_KEY_PASSWORD")
+        }
+    }
+    buildTypes {
+        // Debug Motif (io.github.mgwabel.motif.dev) looks for this id (YtDlpAddOn.PACKAGE).
+        getByName("debug") { applicationIdSuffix = ".dev" }
+        getByName("release") { if (keystore != null) signingConfig = signingConfigs.getByName("release") }
+    }
     sourceSets["main"].jniLibs.directories += jniDir.get().asFile.path
     packaging {
         // Unpacked on install into the app's native library folder, where Motif runs them.

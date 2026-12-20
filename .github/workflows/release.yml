@@ -1,0 +1,79 @@
+name: Release
+
+# Pushing a tag vX.Y.Z builds the signed Android APKs (Motif and the yt-dlp add-on) into a draft
+# release; publishing it is left to a person (#431).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # The NDK the android skill builds with; the runner's preinstalled one may differ.
+  NDK_VERSION: 30.0.16248370
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the version
+        run: |
+          # Android's version comes from tauri.conf.json (without it Tauri writes 1.0), the engine's from Cargo.toml.
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          app=$(jq -r .version apps/desktop/tauri.conf.json)
+          [ "$GITHUB_REF_NAME" = "v$version" ] && [ "$app" = "$version" ] ||
+            { echo "tag $GITHUB_REF_NAME, Cargo.toml $version, tauri.conf.json $app: bump both to match"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install the NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+          ndk=$ANDROID_HOME/ndk/$NDK_VERSION
+          t=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+          # rquickjs generates bindings with the NDK's libclang (see the android skill).
+          {
+            echo "NDK_HOME=$ndk"
+            echo "ANDROID_NDK_ROOT=$ndk"
+            echo "LIBCLANG_PATH=$t/lib"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--target=aarch64-linux-android26 -I$(ls -d "$t"/lib/clang/*/include) --sysroot=$t/sysroot"
+          } >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Unpack the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MOTIF_KEYSTORE_BASE64 }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "secret MOTIF_KEYSTORE_BASE64 isn't set"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "MOTIF_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          MOTIF_KEYSTORE_PASSWORD: ${{ secrets.MOTIF_KEYSTORE_PASSWORD }}
+          MOTIF_KEY_ALIAS: ${{ secrets.MOTIF_KEY_ALIAS }}
+          MOTIF_KEY_PASSWORD: ${{ secrets.MOTIF_KEY_PASSWORD }}
+        run: |
+          npm run tauri android build -- --apk --target aarch64
+          (cd apps/ytdlp-addon && ./gradlew --no-daemon assembleRelease)
+          mkdir out
+          cp apps/desktop/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "out/motif-$VERSION-arm64.apk"
+          cp apps/ytdlp-addon/app/build/outputs/apk/release/app-release.apk "out/motif-ytdlp-addon-$VERSION.apk"
+          # Unsigned APKs are named *-unsigned.apk, so the copies above fail if signing didn't happen.
+          cd out && sha256sum *.apk > SHA256SUMS && cat SHA256SUMS
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "Motif $VERSION" out/*

@@ -11,7 +11,8 @@ import android.util.Log
  * Motif's own). Called over JNI from `crates/android-jni`, from any thread.
  */
 object YtDlpAddOn {
-  const val PACKAGE = "io.github.mgwabel.motif.ytdlp"
+  // A debug add-on is debug-signed like a debug Motif, and has the same ".dev" id suffix.
+  val PACKAGE = if (BuildConfig.DEBUG) "io.github.mgwabel.motif.ytdlp.dev" else "io.github.mgwabel.motif.ytdlp"
 
   /**
    * Where the installed add-on is, as "native library folder\nversion\nMotif's files folder\ncache

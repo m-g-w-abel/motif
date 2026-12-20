@@ -5,6 +5,8 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Android releases**: signed APKs of Motif and its yt-dlp add-on on GitHub
+  releases, installable next to a development build.
 - **Internet radio**: a Radio entry in the Library finds stations from an
   open directory and plays them live. The song title the station sends shows
   as the song, with the station as its album, and changes as it does.
