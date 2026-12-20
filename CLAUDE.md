@@ -16,8 +16,8 @@ installed app's library; `MOTIF_DATA_DIR` overrides both, handy for tests).
 
 ## Rules
 
-- **Commit whenever a coherent, checked piece of work is done** (all the
-  commands below pass), with a clear message. Don't push without being asked.
+- **Commit whenever a coherent, checked piece of work is done** (`scripts/check.sh`
+  passes), with a clear message. Don't push without being asked.
 - **The main branch is `master`**, not `main`.
 - **Keep `README.md` current.** It's a showcase for people we're showing the
   project to (what works, notable engineering, how to build). When a change
@@ -74,11 +74,7 @@ npm install
 npm run tauri dev          # desktop app with hot reload
 scripts/release.sh         # release .deb of this checkout, installed with apt (--no-install: build only)
 cargo run -p headless      # engine for browser testing; then `npm run dev`, open :5173
-npm run check              # svelte-check, fails on warnings
-npm test                   # UI tests (vitest)
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+scripts/check.sh           # every check (svelte-check, vitest, fmt, clippy, cargo test, protocol bindings)
 ```
 
 Android (needs the SDK, NDK and the Rust Android targets; `ANDROID_HOME`,
@@ -112,9 +108,9 @@ test engine with a library (not the user's). With `CDP=http://127.0.0.1:9333`
 it runs in the phone's WebView instead (forwarded as below, plus
 `adb reverse tcp:5182 tcp:5182` to the dev server).
 `node scripts/soak.mjs [mode] [seconds]` soak-tests engine memory (see the
-script). Run all of these before saying work is done; GitHub CI is disabled
-for now, so these local runs are the only check. If no Rust changed (no
-`*.rs` or `Cargo.*` files), `cargo clippy` and `cargo test` can be skipped.
+script). Run these and `scripts/check.sh` before saying work is done; GitHub CI is disabled
+for now, so these local runs are the only check. `check.sh` skips the Rust checks
+when no `*.rs` or `Cargo.*` file differs from `origin/master` (`all` forces them).
 In a new git worktree, run `scripts/seed-build.sh` before the first build: it
 copies the main checkout's compiled dependencies (never share one build folder
 between checkouts; cargo would mix their workspace crates). Add `--android` only in
