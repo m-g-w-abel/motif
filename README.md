@@ -205,7 +205,8 @@ control isn't an add-on: it's the normal code path.
   discography or from search online opens its MusicBrainz track list, each
   song marked as in your library, streamed by a source, or nowhere to play,
   with Play, Add to library (which says how many songs no source has) and
-  Download. The edition shown is the one your files are
+  Remove from library; an album you own part of opens there from its
+  artist's page, the missing songs from a source. The edition shown is the one your files are
   tagged with, else the one most of its releases share (earliest first); a
   switch picks another (date, country, format, song count). Albums
   MusicBrainz lacks show a source's track list. Search online's albums show

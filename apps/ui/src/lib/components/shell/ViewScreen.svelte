@@ -17,7 +17,8 @@
   import type { TrackFilter } from '../../protocol/TrackFilter';
   import { albumLine, matches } from '../../songs';
   import { addStreamed, withMissing, type AlbumRow } from '../../streamed';
-  import { addedNote, editionLabel, releaseRows } from '../../albumPage';
+  import { addedNote, editionLabel, releaseRemovable, releaseRows } from '../../albumPage';
+  import { toasts } from '../../toast.svelte';
   import { plain } from '../../artistPage';
   import type { AlbumPage } from '../../protocol/AlbumPage';
   import type { LibraryTrack } from '../../protocol/LibraryTrack';
@@ -271,13 +272,25 @@
           ? { kind: 'album', album: `${release.artist}\u001f${release.title}` }
           : null,
   );
-  /** Whether the page offers Download: an album online always does (it adds the album first). */
-  const downloadable = $derived(!!member && (view.kind === 'release' || !!pageCloud || downloads.has(member)));
+  /** Whether the page offers Download: an album online's would add the album first, then download it. */
+  // shortcut: an album online offers no Download, since downloads skip streamed songs; offer it once #384 saves them.
+  const downloadable = $derived(!!member && view.kind !== 'release' && (!!pageCloud || downloads.has(member)));
   const download = $derived(member && downloadable ? downloads.items([member])[0] : undefined);
   /** Add to library on an album online: the songs a source streams, saying which no source has. */
   async function addRelease() {
     const nowhere = rows.filter((r) => r.error).length;
     return addStreamed(engine, releaseMissing, addedNote(releaseMissing.length, nowhere));
+  }
+  /** Remove from library on an album online: the streamed songs Add put there (a repeat finds none left). */
+  const releaseAdded = $derived(view.kind === 'release' ? releaseRemovable(rows) : []);
+  async function removeRelease() {
+    const paths = releaseAdded;
+    try {
+      await engine.query({ type: 'remove_streamed', paths });
+      toasts.show(`Removed from your library: ${paths.length} ${paths.length === 1 ? 'song' : 'songs'}`);
+    } catch (e) {
+      engine.error = (e as Error).message;
+    }
   }
   /** Download: an album online's songs join the library first, so the album is there to download. */
   async function runDownload() {
@@ -326,6 +339,11 @@
       {#if releaseMissing.length && engine.can('library')}
         <button class="tool" aria-label="Add to library" title="Add the songs a source streams to your library" onclick={addRelease}>
           <Icon name="plus" size={18} />
+        </button>
+      {/if}
+      {#if releaseAdded.length && engine.can('library')}
+        <button class="tool active" aria-label="Remove from library" title="Remove the songs you added from your library" onclick={removeRelease}>
+          <Icon name="check" size={18} />
         </button>
       {/if}
     {/if}

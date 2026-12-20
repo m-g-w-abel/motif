@@ -2,7 +2,7 @@ import { plain } from './artistPage';
 import type { AlbumPageTrack } from './protocol/AlbumPageTrack';
 import type { Edition } from './protocol/Edition';
 import type { LibraryTrack } from './protocol/LibraryTrack';
-import type { AlbumRow } from './streamed';
+import { streamedFrom, type AlbumRow } from './streamed';
 
 /**
  * An album page online's `tracks` (#378) as an album page's rows: each played by the library's `owned` song of its
@@ -21,6 +21,9 @@ export function releaseRows(tracks: AlbumPageTrack[], owned: LibraryTrack[], alb
     return { track, error: 'Nowhere to play', no: t.no };
   });
 }
+
+/** Remove from library on an album online: the library's songs of it that a source streams (files stay). */
+export const releaseRemovable = (rows: AlbumRow[]) => rows.flatMap((r) => (r.details && streamedFrom(r.track) ? [r.track.id] : []));
 
 /** An edition as the switch lists it: "1999-05-01 · GB · CD · 12 songs · remaster". */
 export const editionLabel = (e: Edition) =>

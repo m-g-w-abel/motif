@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addedNote, editionLabel, releaseRows } from './albumPage';
+import { addedNote, editionLabel, releaseRemovable, releaseRows } from './albumPage';
 import type { AlbumPageTrack } from './protocol/AlbumPageTrack';
 import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { TrackRef } from './protocol/TrackRef';
@@ -30,6 +30,13 @@ describe('an album page online', () => {
     expect(rows[2].track).toMatchObject({ title: 'Three', artist: 'Band', album: 'Hits', duration_ms: 1000 });
     // Keys stay apart, whatever plays them.
     expect(new Set(rows.map((r) => r.track.id)).size).toBe(4);
+  });
+
+  it('removes from the library only the songs it streams, not your files', () => {
+    const tracks = [track(1, 'One', 'y1'), track(2, 'Two', 'y2'), track(3, 'Three', null)];
+    const rows = releaseRows(tracks, [mine('stream:yt:y1', 'One'), mine('/music/two.flac', 'Two')], 'Hits');
+    expect(releaseRemovable(rows)).toEqual(['stream:yt:y1']);
+    expect(releaseRemovable(releaseRows(tracks, [], 'Hits'))).toEqual([]);
   });
 
   it('uses each library song once', () => {

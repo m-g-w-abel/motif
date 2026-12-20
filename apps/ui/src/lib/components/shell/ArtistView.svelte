@@ -13,7 +13,7 @@
 <script lang="ts">
   import { getApp } from '../../context';
   import { menu, type MenuItem } from '../../contextMenu.svelte';
-  import { markOf, popularMark, sectionsOf, type Mark } from '../../artistPage';
+  import { markOf, popularMark, recordView, sectionsOf, type Mark } from '../../artistPage';
   import { formatTime } from '../../format';
   import { playTracks } from '../../menus';
   import type { OnlineRelease } from '../../protocol/OnlineRelease';
@@ -134,23 +134,27 @@
       engine.error = (e as Error).message;
     }
   }
-  /** A release the library lacks opens its page online (#378), where its track list shows what plays each song. */
-  const canOpen = (release: OnlineRelease, mark: Mark) => mark.kind !== 'nowhere' || !!release.musicbrainz;
-  /** A cover's shared-element name: it flies to the page it opens (the library's album, else the album online). */
-  const moveName = (part: string, release: OnlineRelease, mark: Mark) =>
-    mark.kind === 'owned' || mark.kind === 'partly'
-      ? `${part}:album:${mark.album.key}`
-      : canOpen(release, mark)
-        ? `${part}:release:${releaseKey({ musicbrainz: release.musicbrainz, artist: artistName, title: release.title })}`
-        : undefined;
+  /** A cover's shared-element name: it flies to the page it opens (`recordView`). */
+  function moveName(part: string, release: OnlineRelease, mark: Mark) {
+    const view = recordView(release, mark, artistName);
+    return view?.kind === 'album' ? `${part}:album:${view.key}` : view?.kind === 'release' ? `${part}:release:${releaseKey(view)}` : undefined;
+  }
   function openRelease(release: OnlineRelease, mark: Mark) {
-    if (mark.kind === 'owned' || mark.kind === 'partly') openAlbum(mark.album);
-    else if (canOpen(release, mark)) views.open({ kind: 'release', title: release.title, artist: artistName, musicbrainz: release.musicbrainz, art: release.art });
+    const view = recordView(release, mark, artistName);
+    if (view) views.open(view);
+  }
+  /** Your music's album you have part of opens online too, as its record in the discography does. */
+  function openMine(album: LibraryAlbum) {
+    const release = page?.releases.find((r) => {
+      const mark = markOf(r, albums);
+      return mark.kind === 'partly' && mark.album.key === album.key;
+    });
+    if (release) openRelease(release, markOf(release, albums));
+    else openAlbum(album);
   }
   function releaseMenu(release: OnlineRelease, mark: Mark): MenuItem[] {
-    if (mark.kind === 'owned' || mark.kind === 'partly') return [{ label: 'Go to album', run: () => openAlbum(mark.album) }];
-    const open: MenuItem[] = canOpen(release, mark) ? [{ label: 'Go to album', run: () => openRelease(release, mark) }] : [];
-    if (mark.kind === 'nowhere') return open;
+    const open: MenuItem[] = recordView(release, mark, artistName) ? [{ label: 'Go to album', run: () => openRelease(release, mark) }] : [];
+    if (mark.kind !== 'streamable') return open;
     const items: MenuItem[] = [{ label: 'Play', run: () => void playRelease(release) }, ...open];
     if (engine.can('library')) items.push({ label: 'Add to library', run: () => void addAlbum(engine, artistName, release.title) });
     return items;
@@ -203,7 +207,7 @@
       <ul class="grid">
         {#each albums as album (album.key)}
           <li>
-            <button class="card" onclick={() => openAlbum(album)}>
+            <button class="card" onclick={() => openMine(album)}>
               <span class="cover"><Artwork track={undefined} art={album.art} title={album.title} /></span>
               <span class="title">{album.title || 'Unknown album'}</span>
               <span class="meta">{album.tracks} {album.tracks === 1 ? 'song' : 'songs'}{album.year ? ` · ${album.year}` : ''}</span>
@@ -253,7 +257,7 @@
           {#each section.releases as release, i (release.musicbrainz ?? `${release.title}:${i}`)}
             {@const mark = markOf(release, albums)}
             <li>
-              <button class="card {mark.kind}" disabled={!canOpen(release, mark)} title={markLabel(mark)} onclick={() => openRelease(release, mark)} use:menu={() => releaseMenu(release, mark)}>
+              <button class="card {mark.kind}" disabled={!recordView(release, mark, artistName)} title={markLabel(mark)} onclick={() => openRelease(release, mark)} use:menu={() => releaseMenu(release, mark)}>
                 <span class="cover" data-move={moveName('cover', release, mark)}>
                   <Artwork track={undefined} art={mark.kind === 'owned' || mark.kind === 'partly' ? (mark.album.art ?? release.art) : release.art} title={release.title} />
                   <span class="badge" aria-label={markLabel(mark)}>
