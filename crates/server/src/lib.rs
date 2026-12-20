@@ -1687,6 +1687,8 @@ mod tests {
 
         // A jam guest is told it's the host's setting, not one of its own (#383).
         pairing.command(protocol::PairingCommand::StartJam).unwrap();
+        // A jam opens the LAN, moving the listener; a connect in that gap is reset (#141).
+        lan_open(&pairing, true).await;
         let body = format!(r#"{{"secret":"{}","name":"Ann"}}"#, jam_secret(&pairing));
         let response = http(addr, "POST", "/jam", &body).await;
         let body = response.split("\r\n\r\n").nth(1).unwrap();
