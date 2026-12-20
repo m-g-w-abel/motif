@@ -23,7 +23,9 @@ The phone is the user's daily player: the verify skill's rules apply (no
 
 Debug builds are `io.github.mgwabel.motif.dev` (add-on `….ytdlp.dev`), so they
 sit next to the release app (`io.github.mgwabel.motif`, #431) and never touch
-its data. Release builds and tags: README "Releasing Android".
+its data. Release builds and tags: README "Releasing Android". Pairing links
+name the release package and both apps take `motif://` links, so to test
+pairing on a dev build, have the release app uninstalled.
 
 ```bash
 ANDROID_NDK_ROOT=$NDK_HOME npm run tauri android build -- --debug --apk --target aarch64
