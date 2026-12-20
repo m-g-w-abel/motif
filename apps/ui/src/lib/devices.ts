@@ -69,8 +69,9 @@ export function albumMark({ devices, here }: { devices?: string[]; here?: boolea
   const served = devices.filter((d) => d.startsWith(SERVER));
   if (served.length) {
     const engines = devices.filter((d) => !d.startsWith(SERVER));
-    const names = [...(engines.length ? [heldOn(engines, linked)] : []), ...served.map((s) => serverName(s, servers))];
-    return { title: `Some songs are on ${names.join(' or ')}`, away: false };
+    const away = engines.length ? awayOn(engines, linked) : null;
+    const held = engines.length ? [away ? `${away}, which can’t be reached now` : heldOn(engines, linked)] : [];
+    return { title: `Some songs are on ${[...served.map((s) => serverName(s, servers)), ...held].join(' or ')}`, away: false };
   }
   const away = awayOn(devices, linked);
   return away

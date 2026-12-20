@@ -222,7 +222,8 @@ const MAX_ART: u64 = 8 << 20;
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let response = client()?.get(url).send().map_err(|e| e.to_string())?;
+    // Without the URL: a media server's cover URL holds its token.
+    let response = (client()?.get(url).send()).map_err(|e| e.without_url().to_string())?;
     if !response.status().is_success() {
         return Err(format!("answered {}", response.status()));
     }

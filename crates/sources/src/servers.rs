@@ -66,6 +66,8 @@ pub struct Servers {
     covers: Mutex<HashMap<String, (String, String)>>,
     /// What each server's last refresh found: its song count, or why not.
     refreshed: Mutex<HashMap<String, Result<u32, String>>>,
+    /// Album walks of servers that list no songs without a search.
+    walks: Mutex<HashMap<String, Walked>>,
 }
 
 impl Servers {
@@ -130,6 +132,7 @@ impl Servers {
         list.retain(|s| s.id != id);
         self.save(&list);
         self.refreshed.lock().unwrap().remove(id);
+        self.walks.lock().unwrap().remove(id);
         Ok(())
     }
 
@@ -144,7 +147,10 @@ impl Servers {
             let server = self.server(id).ok_or("no such server")?;
             let secret = self.secret(id).ok_or("signed out: add the server again")?;
             match server.kind {
-                ServerKind::Subsonic => subsonic_songs(&server, &secret),
+                ServerKind::Subsonic => {
+                    let mut walks = self.walks.lock().unwrap();
+                    subsonic_songs(&server, &secret, walks.entry(id.to_owned()).or_default())
+                }
                 ServerKind::Jellyfin => jellyfin_songs(&server, &secret),
             }
         })();
@@ -265,12 +271,42 @@ fn art_key(server: &str, cover: &str) -> String {
 }
 
 /// The addresses to try for what the user typed: as typed with a scheme,
-/// else https first, then http (servers on a LAN rarely have https).
-fn addresses(typed: &str) -> Vec<String> {
+/// else https, then http only on this network (servers on a LAN rarely
+/// have https), so a sign-in never crosses the internet in clear. `None`
+/// for nothing typed.
+fn addresses(typed: &str) -> Option<Vec<String>> {
     let typed = typed.trim().trim_end_matches('/');
-    match typed.contains("://") {
-        true => vec![typed.to_owned()],
-        false => vec![format!("https://{typed}"), format!("http://{typed}")],
+    if typed.is_empty() {
+        return None;
+    }
+    if typed.contains("://") {
+        return Some(vec![typed.to_owned()]);
+    }
+    let mut tried = vec![format!("https://{typed}")];
+    if local(typed) {
+        tried.push(format!("http://{typed}"));
+    }
+    Some(tried)
+}
+
+/// Whether the host of `typed` (`host[:port][/path]`) is on this network:
+/// loopback, private or link-local, a `.local` or single-label name.
+fn local(typed: &str) -> bool {
+    use std::net::IpAddr;
+    let authority = typed.split('/').next().unwrap_or(typed);
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host),
+    };
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(IpAddr::V6(ip)) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || first & 0xff00 == 0xfd00 || first & 0xffc0 == 0xfe80
+        }
+        Err(_) => host == "localhost" || host.ends_with(".local") || !host.contains('.'),
     }
 }
 
@@ -281,8 +317,16 @@ fn sign_in(add: &ServerSignIn) -> Result<(Server, String), String> {
     if user.is_empty() {
         return Err("a user name is needed".into());
     }
-    let mut why = String::from("no address given");
-    for url in addresses(&add.url) {
+    let tried = addresses(&add.url).ok_or("no address given")?;
+    let hint = match tried.len() {
+        // https only: the user may mean plain http, which must be asked for.
+        1 if !add.url.contains("://") => {
+            "; for a server without https, type http:// before its address"
+        }
+        _ => "",
+    };
+    let mut why = String::new();
+    for url in tried {
         let id = blake3::hash(format!("{url}\n{user}").as_bytes()).to_hex()[..12].to_owned();
         let server = |kind, name: String, salt: String| Server {
             id: id.clone(),
@@ -321,7 +365,7 @@ fn sign_in(add: &ServerSignIn) -> Result<(Server, String), String> {
         }
     }
     Err(format!(
-        "no Subsonic or Jellyfin server answered there: {why}"
+        "no Subsonic or Jellyfin server answered there: {why}{hint}"
     ))
 }
 
@@ -359,16 +403,21 @@ enum Answer {
     Unreachable(String),
 }
 
+/// A request's failure without its URL, which holds Subsonic's token.
+fn said(err: reqwest::Error) -> String {
+    err.without_url().to_string()
+}
+
 fn get_json(url: &str, auth: Option<&str>) -> Result<Value, String> {
     let mut request = client()?.get(url);
     if let Some(auth) = auth {
         request = request.header(AUTHORIZATION, auth);
     }
-    let response = request.send().map_err(|e| e.to_string())?;
+    let response = request.send().map_err(said)?;
     if !response.status().is_success() {
         return Err(format!("the server answered {}", response.status()));
     }
-    response.json().map_err(|e| e.to_string())
+    response.json().map_err(said)
 }
 
 fn subsonic_url(server: &Server, token: &str, call: &str, query: &str) -> String {
@@ -405,7 +454,12 @@ fn subsonic(server: &Server, token: &str, call: &str, query: &str) -> Result<Val
     Ok(said)
 }
 
-fn subsonic_songs(server: &Server, token: &str) -> Result<Vec<Song>, String> {
+/// A server's songs found album by album, and what its album list was then.
+type Walked = Option<(blake3::Hash, Vec<Song>)>;
+
+/// Server `server`'s songs; `walked` keeps an album walk, reused while the
+/// album list is unchanged (one call per album is slow on a big library).
+fn subsonic_songs(server: &Server, token: &str, walked: &mut Walked) -> Result<Vec<Song>, String> {
     let call = |call: &str, query: &str| {
         subsonic(server, token, call, query).map_err(|e| match e {
             Answer::Refused(why) | Answer::Unreachable(why) => why,
@@ -425,29 +479,47 @@ fn subsonic_songs(server: &Server, token: &str) -> Result<Vec<Song>, String> {
             break;
         }
     }
-    if songs.is_empty() {
-        // Others (Funkwhale) search for something only: album by album.
-        let mut offset = 0;
-        loop {
-            let query = format!("type=alphabeticalByName&size={PAGE}&offset={offset}");
-            let list = call("getAlbumList2", &query)?;
-            let albums = list["albumList2"]["album"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            for album in &albums {
-                let Some(id) = album["id"].as_str() else {
-                    continue;
-                };
-                let album = call("getAlbum", &format!("id={}", encode(id)))?;
-                songs.extend(parse_subsonic(&album["album"]["song"]));
-            }
-            if albums.len() < PAGE {
-                break;
-            }
-            offset += albums.len();
+    if !songs.is_empty() {
+        return Ok(songs);
+    }
+    // Others (Funkwhale) search for something only: album by album.
+    let mut albums = Vec::new();
+    loop {
+        let query = format!(
+            "type=alphabeticalByName&size={PAGE}&offset={}",
+            albums.len()
+        );
+        let list = call("getAlbumList2", &query)?;
+        let page = list["albumList2"]["album"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let last = page.len() < PAGE;
+        albums.extend(page);
+        if last {
+            break;
         }
     }
+    let mut fingerprint = blake3::Hasher::new();
+    for album in &albums {
+        for field in ["id", "songCount", "changed", "created"] {
+            fingerprint.update(album[field].to_string().as_bytes());
+        }
+    }
+    let fingerprint = fingerprint.finalize();
+    if let Some((held, songs)) = walked
+        && *held == fingerprint
+    {
+        return Ok(songs.clone());
+    }
+    for album in &albums {
+        let Some(id) = album["id"].as_str() else {
+            continue;
+        };
+        let album = call("getAlbum", &format!("id={}", encode(id)))?;
+        songs.extend(parse_subsonic(&album["album"]["song"]));
+    }
+    *walked = Some((fingerprint, songs.clone()));
     Ok(songs)
 }
 
@@ -518,14 +590,17 @@ fn jellyfin_sign_in(url: &str, device: &str, user: &str, password: &str) -> Resu
         .header(AUTHORIZATION, jellyfin_auth(device, None))
         .json(&json!({ "Username": user, "Pw": password }))
         .send()
-        .map_err(|e| e.to_string())?;
+        .map_err(said)?;
     match response.status().as_u16() {
         200 => {}
         401 => return Err("wrong user name or password".into()),
         status => return Err(format!("the server answered {status}")),
     }
-    let said: Value = response.json().map_err(|e| e.to_string())?;
-    match (said["User"]["Id"].as_str(), said["AccessToken"].as_str()) {
+    let answer: Value = response.json().map_err(said)?;
+    match (
+        answer["User"]["Id"].as_str(),
+        answer["AccessToken"].as_str(),
+    ) {
         (Some(user), Some(token)) => Ok(format!("{user}:{token}")),
         _ => Err("the server's answer had no access token".into()),
     }
@@ -683,14 +758,14 @@ impl Remote {
         if let Some(auth) = &self.auth {
             request = request.header(AUTHORIZATION, auth);
         }
-        let mut response = request.send().map_err(io::Error::other)?;
+        let mut response = request.send().map_err(|e| io::Error::other(said(e)))?;
         let status = response.status();
         // Subsonic says why it won't in JSON, with 200.
-        let said = response
+        let kind = response
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok());
-        if !status.is_success() || said.is_some_and(|t| t.contains("json") || t.contains("xml")) {
+        if !status.is_success() || kind.is_some_and(|t| t.contains("json") || t.contains("xml")) {
             return Err(io::Error::other(format!("the server answered {status}")));
         }
         let total = (response.headers().get(CONTENT_RANGE))
@@ -698,7 +773,9 @@ impl Remote {
         let len = match (status.as_u16(), total) {
             (206, Some(total)) => total,
             _ => {
-                let len = response.content_length().unwrap_or(0);
+                let len = response.content_length().ok_or_else(|| {
+                    io::Error::other("the server sent no length; can't play or seek it")
+                })?;
                 // No ranges: the whole file again, read up to where it was.
                 io::copy(&mut (&mut response).take(self.at), &mut io::sink())?;
                 len
@@ -798,7 +875,8 @@ mod tests {
                     let (status, kind, mut reply) =
                         route(method, target, &auth, &String::from_utf8_lossy(&body));
                     let (mut status, mut extra) = (status, String::new());
-                    if let (Some(from), 200) = (range, status) {
+                    let unsized_ = kind == "audio/unsized";
+                    if let (Some(from), 200, false) = (range, status, unsized_) {
                         let total = reply.len();
                         reply.drain(..from.min(total));
                         status = 206;
@@ -808,9 +886,12 @@ mod tests {
                         );
                     }
                     let mut stream = stream;
+                    let length = match unsized_ {
+                        true => String::new(),
+                        false => format!("Content-Length: {}\r\n", reply.len()),
+                    };
                     let head = format!(
-                        "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
-                        reply.len()
+                        "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\n{length}{extra}Connection: close\r\n\r\n"
                     );
                     let _ = stream.write_all(head.as_bytes());
                     let _ = stream.write_all(&reply);
@@ -932,7 +1013,7 @@ mod tests {
         // The same address and user: the same server.
         assert_eq!(signed_in(&url, "hunter2").unwrap().0.id, server.id);
 
-        let found = subsonic_songs(&server, &token).unwrap();
+        let found = subsonic_songs(&server, &token, &mut None).unwrap();
         assert_eq!(found.len(), PAGE + 3, "every page");
         let first = &found[0];
         assert_eq!(
@@ -976,7 +1057,7 @@ mod tests {
     fn a_subsonic_server_whose_search_finds_nothing_is_walked_album_by_album() {
         let url = subsonic_server(vec![navidrome_song("f1", "Walked")], false);
         let (server, token) = signed_in(&url, "hunter2").unwrap();
-        let found = subsonic_songs(&server, &token).unwrap();
+        let found = subsonic_songs(&server, &token, &mut None).unwrap();
         assert_eq!(
             found.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
             ["f1"]
@@ -1054,12 +1135,40 @@ mod tests {
     }
 
     #[test]
-    fn an_address_without_a_scheme_tries_https_then_http() {
+    fn an_address_without_a_scheme_tries_http_only_on_the_local_network() {
+        // Names and addresses on this network may fall back to plain http.
+        for local in [
+            "127.0.0.1:4533",
+            "10.0.0.2",
+            "172.20.1.1",
+            "192.168.1.5:8096",
+            "169.254.3.4",
+            "[::1]:4533",
+            "[fd12::5]",
+            "[fe80::1]",
+            "nas.local:4533",
+            "nas:4533",
+            "localhost",
+        ] {
+            assert_eq!(addresses(local).unwrap().len(), 2, "{local}");
+            assert!(
+                addresses(local).unwrap()[1].starts_with("http://"),
+                "{local}"
+            );
+        }
         assert_eq!(
-            addresses(" music.lan:4533/ "),
-            ["https://music.lan:4533", "http://music.lan:4533"]
+            addresses(" music.example.org:4533/ ").unwrap(),
+            ["https://music.example.org:4533"],
+            "never a sign-in in clear over the internet"
         );
-        assert_eq!(addresses("http://10.0.0.2"), ["http://10.0.0.2"]);
+        for public in ["8.8.8.8", "172.32.0.1", "[2001:db8::1]", "music.lan"] {
+            assert_eq!(addresses(public).unwrap().len(), 1, "{public}");
+        }
+        assert_eq!(
+            addresses("http://music.example.org").unwrap(),
+            ["http://music.example.org"]
+        );
+        assert_eq!(addresses("  "), None);
         let url = subsonic_server(Vec::new(), true);
         let typed = url.strip_prefix("http://").unwrap();
         assert_eq!(signed_in(typed, "hunter2").unwrap().0.url, url);
@@ -1067,6 +1176,79 @@ mod tests {
             signed_in("127.0.0.1:1", "x")
                 .unwrap_err()
                 .contains("no Subsonic or Jellyfin")
+        );
+        let public = signed_in("motif-test.invalid", "x").unwrap_err();
+        assert!(
+            public.contains("http://"),
+            "says how to use plain http: {public}"
+        );
+    }
+
+    #[test]
+    fn errors_never_show_a_servers_token() {
+        let server = Server {
+            id: "x".into(),
+            kind: ServerKind::Subsonic,
+            url: "http://127.0.0.1:1".into(),
+            user: "me".into(),
+            name: String::new(),
+            salt: "salty".into(),
+        };
+        let listed = subsonic_songs(&server, "secret-token", &mut None).unwrap_err();
+        let url = subsonic_url(&server, "secret-token", "stream", "id=1");
+        let streamed = Remote::open(url, None).err().unwrap().to_string();
+        for said in [listed, streamed] {
+            assert!(
+                !said.contains("secret-token") && !said.contains("t="),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_with_no_length_is_refused_rather_than_played_as_nothing() {
+        let url = serve(|_, _, _, _| (200, "audio/unsized", crate::tone::wav(440.0)));
+        let refused = Remote::open(format!("{url}/song"), None).err().unwrap();
+        assert!(refused.to_string().contains("no length"), "{refused}");
+    }
+
+    #[test]
+    fn an_album_walk_is_reused_until_the_album_list_changes() {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        let (walked, count) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(1)));
+        let (w, c) = (walked.clone(), count.clone());
+        let url = serve(
+            move |_, target, _, _| match target.split('?').next().unwrap() {
+                "/rest/search3.view" => subsonic_ok(json!({ "searchResult3": {} })),
+                "/rest/getAlbumList2.view" => subsonic_ok(json!({ "albumList2": { "album": [
+                { "id": "al-1", "songCount": c.load(Relaxed) }
+            ] } })),
+                "/rest/getAlbum.view" => {
+                    w.fetch_add(1, Relaxed);
+                    subsonic_ok(json!({ "album": { "song": [navidrome_song("f1", "Walked")] } }))
+                }
+                _ => (404, "text/plain", Vec::new()),
+            },
+        );
+        let server = Server {
+            id: "f".into(),
+            kind: ServerKind::Subsonic,
+            url,
+            user: "me".into(),
+            name: String::new(),
+            salt: String::new(),
+        };
+        let mut cache = None;
+        for _ in 0..2 {
+            assert_eq!(subsonic_songs(&server, "t", &mut cache).unwrap().len(), 1);
+        }
+        assert_eq!(walked.load(Relaxed), 1, "walked once");
+        count.store(2, Relaxed);
+        subsonic_songs(&server, "t", &mut cache).unwrap();
+        assert_eq!(
+            walked.load(Relaxed),
+            2,
+            "walked again once an album changed"
         );
     }
 

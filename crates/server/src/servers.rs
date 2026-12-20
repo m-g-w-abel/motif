@@ -23,25 +23,33 @@ pub(crate) async fn run(sources: sources::Sources, library: Library) {
             .filter(|id| all || !held.contains(*id))
             .cloned()
             .collect();
-        held.clone_from(&ids);
+        // Removed servers are no longer held; fetched ones are once stored.
+        held.retain(|id| ids.contains(id));
         let (sources, library) = (sources.clone(), library.clone());
         let refreshed = tokio::task::spawn_blocking(move || {
+            let mut stored = Vec::new();
             if let Err(err) = library.keep_servers(&ids) {
                 tracing::warn!(%err, "can't drop removed media servers' songs");
             }
             for id in fetch {
-                // A server that can't be reached keeps the songs it had.
+                // A server that can't be reached keeps the songs it had, and is asked again next time.
                 let kept = (sources.server_songs(&id)).and_then(|songs| {
                     library
                         .set_server_songs(&id, &songs)
                         .map_err(|e| e.to_string())
                 });
-                if let Err(err) = kept {
-                    tracing::info!(server = id, %err, "can't refresh a media server's songs");
+                match kept {
+                    Ok(()) => stored.push(id),
+                    Err(err) => {
+                        tracing::info!(server = id, %err, "can't refresh a media server's songs")
+                    }
                 }
             }
+            stored
         });
-        let _ = refreshed.await;
+        held.extend(refreshed.await.unwrap_or_default());
+        held.sort();
+        held.dedup();
         tokio::select! {
             changed = state.changed() => if changed.is_err() { return },
             () = tokio::time::sleep_until(due) => {}
