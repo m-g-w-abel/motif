@@ -440,7 +440,9 @@ npm test
 
 ### Releasing Android
 
-Pushing a tag `vX.Y.Z` (the version in both `Cargo.toml` and
+Versions are `0.<phase>.<increment>` (the first release of phase 8 is
+`v0.8.0`) until 1.0, which comes once the planned features are done. Pushing a
+tag `vX.Y.Z` (the version in both `Cargo.toml` and
 `apps/desktop/tauri.conf.json`) runs
 `.github/workflows/release.yml`: it builds the signed arm64 APKs of Motif and
 the add-on into a draft GitHub release, which you then publish. It signs with

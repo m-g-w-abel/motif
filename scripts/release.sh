@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the release .deb of the desktop app from this checkout and installs it.
-# Run it from master to update; --reinstall because the version stays 0.1.0, so plain install skips it.
+# Run it from master to update; --reinstall because builds between releases share a version, so plain install skips them.
 # `--no-install` only builds. Without sudo it prints the install command instead.
 set -euo pipefail
 cd "$(dirname "$0")/.."
