@@ -51,6 +51,9 @@ installed app's library; `MOTIF_DATA_DIR` overrides both, handy for tests).
   delete it. Refactor only while tests pin the behaviour.
 - Don't silence the compiler or linters (`#[allow]`, `@ts-ignore`,
   `svelte-ignore`); fix the cause, or explain in a comment why it can't be.
+- Comments say why: a constraint, a measured number, a trap, what a quirk of
+  WebKit or a device forces. Never what the code already says. A change that
+  makes a comment wrong fixes or deletes it.
 
 ## Layout
 

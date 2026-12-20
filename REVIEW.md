@@ -26,6 +26,8 @@ For whoever reviews a branch or PR (a fresh session, `/code-review`,
 - A claim about behaviour cites a file and line (or a test that shows it).
 - A bug that is a pattern: say so and list every place it occurs, so all get fixed.
 - Logic without a test that would fail if it broke is a finding.
+- A comment the change made wrong is a finding; a comment that only repeats
+  the code is a Nit.
 
 ## Skip
 
