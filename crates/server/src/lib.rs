@@ -23,6 +23,7 @@ mod mpd;
 mod pairing;
 pub mod playback;
 mod resolver;
+mod servers;
 pub mod settings;
 mod sync;
 mod tunnel;
@@ -120,10 +121,12 @@ pub async fn bind(
     let mpd = mpd::serve(live.clone(), config.library.clone(), config.pairing.clone());
     let (pairing, library) = (config.pairing.clone(), config.library.clone());
     pairing.store().set_sources(config.sources.clone());
+    let sources = config.sources.clone();
     let app = app(live, config);
     let (tunnels, tunnelled) = tunnel::serve(app.clone());
     if let Some(library) = &library {
         tokio::spawn(downloads::run(library.clone(), pairing.clone()));
+        tokio::spawn(servers::run(sources, library.clone()));
     }
     tokio::spawn(listen::run(engine.clone(), pairing.clone()));
     let links = links::run(pairing, addr.port(), library, Some(tunnels));
@@ -446,8 +449,10 @@ async fn art(
         let key = match stand_in {
             Some(local) => local,
             None => {
-                if state.integrations.borrow().online_search
-                    && state.sources.online_art(&key).is_some()
+                // A media server's covers are fetched whether or not search online is on.
+                let online = state.integrations.borrow().online_search;
+                if state.sources.server_art(&key)
+                    || (online && state.sources.online_art(&key).is_some())
                 {
                     online_art(&state.sources, &library, &key).await;
                 } else if let Err(err) = state.remote.cover(&state.pairing, &library, &key).await {

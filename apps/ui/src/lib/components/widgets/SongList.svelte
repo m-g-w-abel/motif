@@ -273,7 +273,7 @@
         {@const error = data.error?.(i)}
         <!-- A song of the album the library lacks (#376), streamed: marked with its source. -->
         {@const online = data.streamed?.(i)}
-        {@const mark = online ? onlineMark(online) : deviceMark(details, engine.linked, engine.sources?.sources)}
+        {@const mark = online ? onlineMark(online) : deviceMark(details, engine.linked, engine.sources?.sources, engine.sources?.servers)}
         {@const song = track ? downloads.song(track) : null}
         <li>
           {#if track}

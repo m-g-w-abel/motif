@@ -224,6 +224,16 @@ Desktop builds aren't released yet; build them from source (below).
   switch picks another (date, country, format, song count). Albums
   MusicBrainz lacks show a source's track list. Search online's albums show
   their cover.
+- Self-hosted media servers are a source: add one in Settings → Sources by
+  address and sign-in (the two common server APIs are told apart by asking),
+  and its whole song list joins the library like a linked engine's catalog,
+  marked with the server, refreshed hourly (an unchanged refresh writes
+  nothing). The password is checked and dropped: only the token the server
+  gives back goes to the keyring. A song the
+  library already has (by MusicBrainz id, ISRC, or title, artist and
+  duration) shows once and plays from the nearest copy; a server ranks
+  between linked engines on the LAN and over the internet. Its files stream
+  as they are, through range requests, so they seek.
 - Streamed songs join the library: a song added from search online is a
   library song without a file, marked with its source, and an ordinary
   synced change (an op in the log, with the source as its match), so it goes

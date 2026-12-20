@@ -7294,6 +7294,7 @@ dependencies = [
  "engine",
  "integrations",
  "library",
+ "md-5",
  "pgp",
  "protocol",
  "reqwest 0.13.5",
