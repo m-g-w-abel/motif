@@ -296,8 +296,9 @@ impl Sources {
                 quoted(lead)
             );
             let params = [("query", query.as_str()), ("limit", "10")];
-            // Busy answers are waited out (get paces the retry); a few, as a song lasts minutes.
-            let found = (0..5).find_map(|_| {
+            // MusicBrainz turns away a share of everyone when it is overloaded (x-ratelimit-zone: global),
+            // each busy answer asking for a second or so: keep at it for a while, as a song lasts minutes.
+            let found = (0..20).find_map(|_| {
                 match self.0.musicbrainz.get("recording", &params, wanted) {
                     Err(Missed::Busy(_)) => None,
                     other => Some(other),

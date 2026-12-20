@@ -4,9 +4,8 @@
 //! plays, which the engine shows as the song's title.
 
 use std::{
-    collections::HashMap,
     io::{self, Read},
-    sync::{Arc, Mutex, OnceLock, Weak, mpsc},
+    sync::{Arc, OnceLock, Weak, mpsc},
     time::Duration,
 };
 
@@ -32,42 +31,52 @@ const LIMIT: usize = 50;
 /// How often a dropped stream is joined again before it ends.
 const REJOINS: u32 = 3;
 
-/// Names what a station says it plays, off the decoding thread: `None` where
-/// it has nothing to add.
-type Resolve = Arc<dyn Fn(&str) -> Option<Live> + Send + Sync>;
+/// Names what a station says it plays: `None` where it has nothing to add.
+/// Without `ask`, only from what is known (at once, on the decoding thread);
+/// with it, also from the network (off that thread).
+type Resolve = Arc<dyn Fn(&str, bool) -> Option<Live> + Send + Sync>;
 
 #[derive(Default)]
 pub struct Radio {
     host: OnceLock<Weak<crate::Host>>,
-    /// Stations found to send "Title - Artist" (true) or "Artist - Title",
-    /// by station id: learned from the first title MusicBrainz matches.
-    orders: Arc<Mutex<HashMap<String, bool>>>,
 }
 
 impl Radio {
     /// Looks up what station `id` plays: its title the right way round, and
     /// the cover of the song, where MusicBrainz knows it and search online is on.
     fn resolver(&self, id: &str) -> Resolve {
-        let (host, orders, id) = (self.host.clone(), self.orders.clone(), id.to_owned());
-        let host = host.get().cloned();
-        Arc::new(move |heard| {
+        let (host, id) = (self.host.get().cloned(), id.to_owned());
+        Arc::new(move |heard, ask| {
             let sources = crate::Sources(host.as_ref()?.upgrade()?);
             let on = || sources.online_search();
             let (first, second) = heard.split_once(" - ")?;
             let (first, second) = (first.trim(), second.trim());
-            if first.is_empty() || second.is_empty() || !on() {
+            if first.is_empty() || second.is_empty() {
                 return None;
             }
-            let known = orders.lock().ok()?.get(&id).copied();
-            let found = sources.recording_of(first, second, known, &on)?;
-            orders.lock().ok()?.insert(id.clone(), found.swapped);
-            let text = match found.swapped {
+            let turned = |swapped| match swapped {
                 true => format!("{second} - {first}"),
                 false => heard.to_owned(),
             };
+            // Learned from the first title MusicBrainz matches; used even when it can't answer.
+            let known = sources.station_order(&id);
+            if !ask {
+                return known.map(|swapped| Live {
+                    text: turned(swapped),
+                    art: None,
+                });
+            }
+            if !on() {
+                return None;
+            }
+            let found = sources.recording_of(first, second, known, &on);
+            if let Some(found) = &found {
+                sources.learn_station_order(&id, found.swapped);
+            }
+            let swapped = found.as_ref().map(|f| f.swapped).or(known)?;
             Some(Live {
-                text,
-                art: found.art,
+                text: turned(swapped),
+                art: found.and_then(|f| f.art),
             })
         })
     }
@@ -396,24 +405,30 @@ impl<R: Read> Icy<R> {
             return;
         }
         self.heard = Some(text.clone());
-        let live = Some(Live {
-            text: text.clone(),
-            art: None,
-        })
-        .filter(|l| !l.text.is_empty());
+        let resolve = self.resolve.clone().filter(|_| !text.is_empty());
+        let live = (resolve.as_ref())
+            .and_then(|r| r(&text, false))
+            .or_else(|| {
+                Some(Live {
+                    text: text.clone(),
+                    art: None,
+                })
+            })
+            .filter(|l| !l.text.is_empty());
+        let shown = live.clone();
         match self.title.lock() {
             Ok(mut title) => *title = live,
             Err(_) => return,
         }
-        let Some(resolve) = self.resolve.clone().filter(|_| !text.is_empty()) else {
-            return;
-        };
+        let Some(resolve) = resolve else { return };
         let title = self.title.clone();
         std::thread::spawn(move || {
-            let Some(found) = resolve(&text) else { return };
+            let Some(found) = resolve(&text, true) else {
+                return;
+            };
             // Unless another title has come meanwhile.
             if let Ok(mut now) = title.lock()
-                && now.as_ref().is_some_and(|n| n.text == text)
+                && *now == shown
             {
                 *now = Some(found);
             }
@@ -493,7 +508,7 @@ impl<F: FnMut() -> io::Result<Joined> + Send + Sync> Read for Rejoining<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+    use std::{io::Cursor, sync::Mutex};
 
     #[test]
     fn stations_that_cannot_play_are_left_out() {
@@ -623,12 +638,19 @@ mod tests {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let resolve: Resolve = {
             let asked = asked.clone();
-            Arc::new(move |heard| {
-                asked.lock().unwrap().push(heard.to_owned());
-                (heard != "Jingle").then(|| Live {
-                    text: format!("named {heard}"),
-                    art: Some("cover".into()),
-                })
+            Arc::new(move |heard, ask| match ask {
+                // What is known without asking: shown at once.
+                false => (heard == "One").then(|| Live {
+                    text: "turned One".into(),
+                    art: None,
+                }),
+                true => {
+                    asked.lock().unwrap().push(heard.to_owned());
+                    (heard != "Jingle").then(|| Live {
+                        text: format!("named {heard}"),
+                        art: Some("cover".into()),
+                    })
+                }
             })
         };
         let wire = muxed(
@@ -646,6 +668,9 @@ mod tests {
         let mut buf = [0; 400];
         let _ = icy.read_exact(&mut buf);
         let _ = icy.read_exact(&mut buf);
+        // A paused player reads no further, so this must be there at once.
+        let now = title.lock().unwrap().clone().unwrap().text;
+        assert!(now == "turned One" || now == "named One", "{now}");
         settled(
             &title,
             Some(Live {
@@ -697,6 +722,7 @@ mod tests {
         let radio = Arc::new(Radio::default());
         let sources = crate::Sources::build(None, vec![radio.clone()], known(asked.clone()), None);
         let (a, b) = (radio.resolver("a"), radio.resolver("b"));
+        let (a, b) = (|t: &str| a(t, true), |t: &str| b(t, true));
         // Off in Settings: nothing is asked.
         assert_eq!(a("Bad Apple!! - Team Shanghai Alice"), None);
         assert!(asked.lock().unwrap().is_empty());
@@ -713,7 +739,11 @@ mod tests {
         assert_eq!(before, 2, "each way round once");
         // Learned for the station: one request, the swapped way, for any song.
         a("Bad Apple!! - Team Shanghai Alice").unwrap();
-        a("Nothing - Nobody");
+        // A song MusicBrainz doesn't know is still turned the station's way.
+        assert_eq!(
+            a("Nothing - Nobody").map(|l| (l.text, l.art)),
+            Some(("Nobody - Nothing".into(), None))
+        );
         assert_eq!(
             asked.lock().unwrap().len(),
             before + 1,
@@ -724,6 +754,39 @@ mod tests {
         assert_eq!(normal.text, "Team Shanghai Alice - Bad Apple!!");
         // Not "Artist - Title" at all: nothing to look up.
         assert_eq!(b("Morning news"), None);
+    }
+
+    #[test]
+    fn a_stations_order_is_kept_for_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("motif-radio-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join(crate::FILE));
+        let start = |asked: &Arc<Mutex<Vec<String>>>| {
+            let radio = Arc::new(Radio::default());
+            let store = Some((
+                dir.join(crate::FILE),
+                crate::Secrets::in_service(&dir, "motif-test"),
+            ));
+            let sources =
+                crate::Sources::build(store, vec![radio.clone()], known(asked.clone()), None);
+            sources.set_online_search(true);
+            (radio, sources)
+        };
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (radio, _kept) = start(&asked);
+        radio.resolver("a")("Bad Apple!! - Team Shanghai Alice", true).unwrap();
+        drop((radio, _kept));
+        // Started again: asked the swapped way only, and turned round even unknown.
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (radio, _kept) = start(&asked);
+        // Known without asking, as soon as it is heard.
+        let now = radio.resolver("a")("Nothing - Nobody", false).unwrap();
+        assert_eq!(now.text, "Nobody - Nothing");
+        assert!(asked.lock().unwrap().is_empty());
+        let named = radio.resolver("a")("Nothing - Nobody", true).unwrap();
+        assert_eq!(named.text, "Nobody - Nothing");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
