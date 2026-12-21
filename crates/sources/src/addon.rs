@@ -625,6 +625,8 @@ mod tests {
         path
     }
 
+    // Symlinks are made on Unix only; the companion is Android's.
+    #[cfg(unix)]
     #[test]
     fn the_companions_python_unpacks_with_its_symlinks_once_per_version() {
         let lib = scratch("companion-lib");
@@ -663,6 +665,8 @@ mod tests {
         );
     }
 
+    // Symlinks are made on Unix only; the companion is Android's.
+    #[cfg(unix)]
     #[test]
     fn nothing_unpacks_outside_its_folder() {
         for (name, entries) in [

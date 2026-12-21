@@ -1056,6 +1056,8 @@ mod tests {
         );
     }
 
+    // The stand-ins are shell scripts: on Windows yt-dlp is a program.
+    #[cfg(unix)]
     /// A stand-in for yt-dlp that says `size`, then writes `abc`, waits,
     /// and writes `def` to where `-o` says.
     fn fake(name: &str, size: &str) -> YtDlp {
@@ -1065,6 +1067,7 @@ mod tests {
         script_ytdlp(name, &script)
     }
 
+    #[cfg(unix)]
     /// A stand-in for yt-dlp that runs `script`.
     fn script_ytdlp(name: &str, script: &str) -> YtDlp {
         let program = scratch(name);
@@ -1087,6 +1090,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stream_of_no_known_size_is_fetched_whole_then_read() {
         let ytdlp = fake("unsized", "NA");
@@ -1102,6 +1106,7 @@ mod tests {
         assert_eq!(download.reader().byte_len(), 6);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_bitrate_yt_dlp_picked_is_told() {
         let ytdlp = fake("abr", "6 159.6");
@@ -1117,6 +1122,7 @@ mod tests {
         assert_eq!(download.reader().kbps(), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stream_of_known_size_is_read_as_it_comes() {
         let ytdlp = fake("sized", "6");
@@ -1200,6 +1206,7 @@ mod tests {
         assert!(SignIn::parse("hunter2").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_browsers_sign_in_is_one_yt_dlp_reads() {
         if cfg!(target_os = "android") {
@@ -1213,6 +1220,7 @@ mod tests {
         assert!(SignIn::parse("browser:firefox; rm -rf").is_err());
     }
 
+    #[cfg(unix)]
     /// A stand-in for yt-dlp reading a browser's cookies: it writes `jar`
     /// to where `--cookies` says, or fails saying `error`, as yt-dlp does
     /// given no URL.
@@ -1223,6 +1231,7 @@ mod tests {
         script_ytdlp(name, &script)
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_browsers_sign_in_is_checked_when_set() {
         let header = "# Netscape HTTP Cookie File\\n";
@@ -1277,13 +1286,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[cfg(unix)]
     /// A stand-in for yt-dlp that writes its arguments, and the cookies
     /// file it was given as it was then, to where `-o` says.
     fn telling(name: &str) -> YtDlp {
-        let script = "#!/bin/sh\nfor a; do [ \"$prev\" = --cookies ] && c=\"$a\"; [ \"$prev\" = -o ] && o=\"$a\"; prev=\"$a\"; done\necho NA\n{ echo \"$@\"; [ -n \"$c\" ] && stat -c 'mode %a' \"$c\" && cat \"$c\"; } > \"$o\"\nexit 0\n";
+        let script = "#!/bin/sh\nfor a; do [ \"$prev\" = --cookies ] && c=\"$a\"; [ \"$prev\" = -o ] && o=\"$a\"; prev=\"$a\"; done\necho NA\n{ echo \"$@\"; [ -n \"$c\" ] && { stat -c 'mode %a' \"$c\" 2>/dev/null || stat -f 'mode %Lp' \"$c\"; } && cat \"$c\"; } > \"$o\"\nexit 0\n";
         script_ytdlp(name, script)
     }
 
+    #[cfg(unix)]
     #[test]
     fn yt_dlp_signs_in_only_as_told() {
         let out = scratch("no-sign-in-out");

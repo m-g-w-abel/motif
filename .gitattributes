@@ -1,0 +1,3 @@
+# Signed or hashed test files: Windows checkouts mustn't change their line endings.
+crates/sources/src/testdata/** -text
+crates/sources/src/yt-dlp.key -text
