@@ -175,7 +175,7 @@ impl Output {
                     self.speed = None;
                 }
                 Err(reason) => {
-                    player.fail(item, format!("no audio output: {reason}"), now);
+                    player.no_output(item, format!("no audio output: {reason}"), now);
                     return;
                 }
             }

@@ -115,6 +115,8 @@ pub struct Player {
     /// A device that couldn't be reached, while it matters.
     unreachable: Option<Unreachable>,
     skip_unreachable: bool,
+    /// The entry paused on because no output device opened for it.
+    no_output: Option<u64>,
     /// What the audio output decodes for the entries it opened last (the
     /// current one and the preloaded next), by entry id.
     decoded: VecDeque<(u64, Option<decoder::Format>, Vec<Range<Duration>>)>,
@@ -178,6 +180,7 @@ impl Default for Player {
             replay_gain: ReplayGainSettings::default(),
             unreachable: None,
             skip_unreachable: false,
+            no_output: None,
             decoded: VecDeque::new(),
             live_title: None,
         }
@@ -591,6 +594,11 @@ impl Player {
     /// Plays: the entry stopped on because its device couldn't be reached
     /// is opened afresh (it may be back).
     fn retry(&mut self, now: Instant) {
+        if let Some(id) = self.no_output.take()
+            && let Some(entry) = self.entries_mut().find(|i| i.id == id)
+        {
+            entry.error = None;
+        }
         if let Some(Unreachable { stopped: true, .. }) = self.unreachable.take() {
             if let Some(id) = self.current_item().map(|i| i.id)
                 && let Some(entry) = self.entries_mut().find(|i| i.id == id)
@@ -602,8 +610,20 @@ impl Player {
         self.play(now);
     }
 
-    /// `item` resolved but couldn't be played (unreadable, unsupported, no
-    /// output device). It is marked and, if current, skipped.
+    /// No output device opened for `item`: marked, and playback pauses on it,
+    /// as the device is missing, not the song (failing it would skip through
+    /// the whole queue). Playing again tries the device again.
+    pub fn no_output(&mut self, item: u64, reason: String, now: Instant) {
+        let Some(entry) = self.entries_mut().find(|i| i.id == item) else {
+            return;
+        };
+        entry.error = Some(reason);
+        self.no_output = Some(item);
+        let _ = self.apply(Command::Pause, now);
+    }
+
+    /// `item` resolved but couldn't be played (unreadable or unsupported).
+    /// It is marked and, if current, skipped.
     pub fn fail(&mut self, item: u64, reason: String, now: Instant) {
         let Some(entry) = self.entries_mut().find(|i| i.id == item) else {
             return;
@@ -2265,6 +2285,24 @@ mod tests {
         assert_eq!(state.unreachable, unreachable(0, true));
         let error = p.current_item().unwrap().error.as_deref();
         assert_eq!(error, Some("Desktop can't be reached"));
+    }
+
+    #[test]
+    fn no_output_device_pauses_on_the_song_and_play_tries_again() {
+        let t0 = Instant::now();
+        let mut p = playing(&["a", "b", "c"], t0);
+        let a = current_id(&p);
+        p.no_output(a, "no audio output: none found".into(), t0);
+        p.no_output(a, "no audio output: none found".into(), t0);
+        assert_eq!(p.status(), PlaybackStatus::Paused);
+        assert_eq!(name(p.current_item()), Some("a"), "the song isn't skipped");
+        assert_eq!(p.context.len(), 3, "nor any after it");
+        let error = p.current_item().unwrap().error.as_deref();
+        assert_eq!(error, Some("no audio output: none found"));
+        p.apply(Command::Play, t0).unwrap();
+        assert_eq!(p.status(), PlaybackStatus::Playing);
+        assert_eq!(name(p.current_item()), Some("a"));
+        assert_eq!(p.current_item().unwrap().error, None, "tried again");
     }
 
     #[test]
