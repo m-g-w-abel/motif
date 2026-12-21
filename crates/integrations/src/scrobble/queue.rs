@@ -167,6 +167,6 @@ mod tests {
             "only the rejected batch goes singly"
         );
         assert!(Queue::open(file).is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

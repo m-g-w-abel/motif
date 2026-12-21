@@ -260,7 +260,7 @@ mod tests {
             file.insert_tag(tag);
             file.save_to_path(&copy, WriteOptions::default()).unwrap();
             let after = audio_hash(&copy).unwrap();
-            std::fs::remove_dir_all(&dir).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
             assert_eq!(before, after, "{name}");
         }
     }

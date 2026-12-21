@@ -236,7 +236,7 @@ mod tests {
             while decoder.decode(&mut after)? {}
             Ok::<_, String>((samples.len() / 2, reached, after.len() / 2))
         })();
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         let (frames, reached, after) = decoded.unwrap();
         assert_eq!(frames, 48_000, "the whole second, pre-skip trimmed");
         assert!(reached.abs_diff(Duration::from_millis(500)) < Duration::from_millis(30));

@@ -296,6 +296,6 @@ mod tests {
         };
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].track.track.id, "/m/moved.flac");
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

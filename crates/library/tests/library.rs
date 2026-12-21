@@ -21,7 +21,8 @@ fn temp_dir(name: &str) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("motif-test-{name}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    dir
+    // Resolved, as the library stores its folders: macOS's temp folder is behind a link.
+    fs::canonicalize(dir).unwrap()
 }
 
 fn copy_dir(from: &Path, to: &Path) {

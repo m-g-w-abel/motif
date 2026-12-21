@@ -473,7 +473,7 @@ mod tests {
             fs::write(dir.join("cover.png"), png(side)).unwrap();
         }
         let image = tags::FolderArt::default().find(&dir.join("track.flac"));
-        fs::remove_dir_all(&dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
         assert_eq!(image.is_some(), folder.is_some());
         embedded.is_some_and(|side| embedded_wins(&png(side), image.as_ref()))
     }
@@ -519,7 +519,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(1));
             shown_while_coming = library.status().tracks;
         }
-        fs::remove_dir_all(&dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
         assert!(
             shown_while_coming >= 3,
             "{shown_while_coming} of 5 showed while files kept coming"

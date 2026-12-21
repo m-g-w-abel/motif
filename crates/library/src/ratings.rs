@@ -247,7 +247,7 @@ mod tests {
             after.ratings + 2,
             "unknown tracks are left out"
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -302,7 +302,7 @@ mod tests {
             panic!()
         };
         assert_eq!(total, 1, "the count follows the filter");
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -344,6 +344,6 @@ mod tests {
         // Marking either file marks the audio, once.
         library.set_favourite(&one("/m/moved.flac"), false).unwrap();
         assert!(all(&library).iter().all(|r| !r.1));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

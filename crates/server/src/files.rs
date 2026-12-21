@@ -2745,7 +2745,7 @@ pub(crate) mod tests {
         let (owner, reader) = pair(library, None).await;
         let unknown = open(&owner, &reader, id + 1000).await.err().unwrap();
         assert!(unknown.contains("not on this engine"), "{unknown}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         let gone = open(&owner, &reader, id).await.err().unwrap();
         assert!(!gone.is_empty());
     }
@@ -3321,7 +3321,7 @@ pub(crate) mod tests {
             .expect("ffmpeg is needed for this test");
         assert!(ffmpeg.success());
         let bytes = std::fs::read(&path).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
         bytes
     }
 

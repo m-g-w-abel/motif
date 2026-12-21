@@ -209,7 +209,7 @@ mod tests {
         }
         secrets.set(&name, None).unwrap();
         assert_eq!(secrets.get(&name), None);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -232,7 +232,7 @@ mod tests {
             "after moving"
         );
         secrets.set(&name, None).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -250,6 +250,6 @@ mod tests {
         }
         drop(tx);
         assert!(!keep(&dir).borrow().lrclib);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

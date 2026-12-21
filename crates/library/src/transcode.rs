@@ -340,7 +340,7 @@ mod tests {
         tone(&path, 2);
         let mut encode = Encode::open(&path, Duration::ZERO, 128).unwrap();
         let (audio, bytes) = decode_all(&mut encode);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(audio.len() / 2, 2 * 48_000, "every frame, no padding");
         let kbps = bytes as f64 * 8.0 / 2.0 / 1000.0;
         assert!((64.0..160.0).contains(&kbps), "{kbps} kb/s");
@@ -361,7 +361,7 @@ mod tests {
         let mut encode = Encode::open(&path, Duration::from_millis(1500), 256).unwrap();
         let reached = encode.reached();
         let (audio, _) = decode_all(&mut encode);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(reached.abs_diff(Duration::from_millis(1500)) < Duration::from_millis(30));
         let left = Duration::from_secs(2) - reached;
         let frames = audio.len() as f64 / 2.0;
@@ -389,7 +389,7 @@ mod tests {
         while decoder.decode(&mut samples).unwrap() {}
         let frames = samples.len() / decoder.channels();
         let read = crate::tags::read(&copy);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(decoder.sample_rate(), RATE);
         assert!(frames.abs_diff(3 * 48_000) <= 2, "{frames} frames");
         assert_eq!(read.title.as_deref(), Some("Tone"));
@@ -405,7 +405,7 @@ mod tests {
         let mut encode = Encode::open(&path, Duration::ZERO, 256).unwrap();
         while encode.packet().unwrap().is_some() {}
         let took = started.elapsed();
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         println!(
             "60 s of 44.1 kHz stereo to Opus 256: {:.2} s, {:.0}x real time",
             took.as_secs_f64(),

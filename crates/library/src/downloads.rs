@@ -1089,7 +1089,7 @@ mod tests {
         assert!(has_image(&dir));
         let kept = std::fs::read(dir.join("cover.png")).unwrap();
         let files = std::fs::read_dir(&dir).unwrap().count();
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(kept, b"\x89PNG first");
         assert_eq!(files, 1);
     }
@@ -1729,7 +1729,7 @@ mod tests {
         library.publish_rates(&transfers, std::time::Duration::from_secs(1));
         library.set_download_status(1, None);
         assert_eq!(rates(&library), (10, 0));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// What the plan fetches and at what quality, the setting being `default`.

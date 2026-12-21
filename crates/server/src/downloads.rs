@@ -798,7 +798,7 @@ mod tests {
                 (0..THREADS as u8).collect::<Vec<_>>(),
                 "round {round}"
             );
-            std::fs::remove_dir_all(dir.join("Album")).unwrap();
+            let _ = std::fs::remove_dir_all(dir.join("Album"));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -206,7 +206,7 @@ mod tests {
         drop(library);
         let again = Library::open(&dir).unwrap();
         assert_eq!(titles(again.recently_played(0, 10).unwrap()), expected);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -231,7 +231,7 @@ mod tests {
             panic!()
         };
         assert_eq!(total, 1);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -261,7 +261,7 @@ mod tests {
             panic!()
         };
         assert_eq!(total, 1);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -283,6 +283,6 @@ mod tests {
             ["Alpha", "Beta"],
             "Alpha was played last, once per play"
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

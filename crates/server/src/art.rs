@@ -329,7 +329,7 @@ mod tests {
         let key = key.expect("the folder image is its art");
         let small = cover_of(&library, &key, false).unwrap();
         let full = cover_of(&library, &key, true).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
         let widest = |b: &[u8]| image::load_from_memory(b).unwrap().width();
         assert_eq!(widest(&small), COVER_SIZE);
         assert_eq!(full, cover);
