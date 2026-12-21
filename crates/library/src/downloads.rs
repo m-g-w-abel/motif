@@ -962,7 +962,18 @@ pub(crate) fn folder(conn: &Connection) -> PathBuf {
         .optional()
         .ok()
         .flatten();
-    set.map(PathBuf::from).unwrap_or_else(default_folder)
+    let folder = set.map(PathBuf::from).unwrap_or_else(default_folder);
+    // Resolved as roots are (links followed: macOS's /var, Android's /sdcard), so saved copies'
+    // paths start with their root; the folder may not exist yet, so the part that does is.
+    (folder.ancestors())
+        .find_map(|a| {
+            Some(
+                std::fs::canonicalize(a)
+                    .ok()?
+                    .join(folder.strip_prefix(a).ok()?),
+            )
+        })
+        .unwrap_or(folder)
 }
 
 fn default_folder() -> PathBuf {
@@ -1342,7 +1353,26 @@ mod tests {
 
     #[test]
     fn copies_are_forgotten_when_the_download_folder_is_emptied_but_not_when_it_is_gone() {
-        let (mut library, dir) = library("emptied");
+        let (library, dir) = library("emptied");
+        emptied(library, dir);
+    }
+
+    /// The same where the folder's path goes through a link, as macOS's temp
+    /// folder (`/var` is `/private/var`) and Android's `/sdcard` do.
+    #[cfg(unix)]
+    #[test]
+    fn an_emptied_download_folder_reached_through_a_link_forgets_its_copies() {
+        let (library, dir) = library("linked");
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let folder = dir.join("link/Motif");
+        library
+            .set_download_folder(folder.to_str().unwrap())
+            .unwrap();
+        emptied(library, dir);
+    }
+
+    fn emptied(mut library: Library, dir: PathBuf) {
         quiet(&mut library);
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true, None).unwrap();

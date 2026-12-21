@@ -382,7 +382,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        std::fs::remove_dir_all(dir).unwrap();
+        // Windows refuses while the library still has its database open: only tidying.
+        let _ = std::fs::remove_dir_all(dir);
         covers
     }
 
