@@ -681,8 +681,9 @@ impl Library {
     /// Deletes the copy Motif downloaded to `path`, and its track. Does
     /// nothing to a file it didn't download.
     pub fn remove_download(&self, path: &Path) -> Result<()> {
-        let top = self.download_folder();
         let conn = self.db();
+        // Copies saved before the folder was resolved sit under it as set.
+        let tops = [folder(&conn), folder_as_set(&conn)];
         let Some(text) = path.to_str() else {
             return Ok(());
         };
@@ -699,7 +700,7 @@ impl Library {
         // Folders it leaves empty go too (but for the cover added with it),
         // up to the download folder.
         let mut dir = path.parent();
-        while let Some(d) = dir.filter(|d| d.starts_with(&top) && *d != top) {
+        while let Some(d) = dir.filter(|d| tops.iter().any(|t| d.starts_with(t) && d != t)) {
             // Deleted by hand already: its parents may still be left empty.
             let entries = match std::fs::read_dir(d) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -731,7 +732,7 @@ impl Library {
 
     /// Says how downloading is going.
     pub fn set_download_status(&self, waiting: u32, error: Option<String>) {
-        let folder = self.download_folder().to_string_lossy().into_owned();
+        let folder = folder_as_set(&self.db()).to_string_lossy().into_owned();
         let mut now = DownloadStatus {
             folder,
             waiting,
@@ -951,8 +952,8 @@ pub(crate) fn source_hash(conn: &Connection, path: &str) -> Option<String> {
     .flatten()
 }
 
-/// Where downloads are saved: the setting, else Music/Motif.
-pub(crate) fn folder(conn: &Connection) -> PathBuf {
+/// The download folder as the user set it (else Music/Motif): what Settings shows.
+fn folder_as_set(conn: &Connection) -> PathBuf {
     let set: Option<String> = conn
         .query_row(
             "SELECT value FROM settings WHERE key = 'download_folder'",
@@ -963,6 +964,22 @@ pub(crate) fn folder(conn: &Connection) -> PathBuf {
         .ok()
         .flatten();
     set.map(PathBuf::from).unwrap_or_else(default_folder)
+}
+
+/// Where downloads are saved: [`folder_as_set`], resolved.
+pub(crate) fn folder(conn: &Connection) -> PathBuf {
+    let folder = folder_as_set(conn);
+    // Resolved as roots are (links followed: macOS's /var, Android's /sdcard), so saved copies'
+    // paths start with their root; the folder may not exist yet, so the part that does is.
+    (folder.ancestors())
+        .find_map(|a| {
+            Some(
+                std::fs::canonicalize(a)
+                    .ok()?
+                    .join(folder.strip_prefix(a).ok()?),
+            )
+        })
+        .unwrap_or(folder)
 }
 
 fn default_folder() -> PathBuf {
@@ -1342,7 +1359,29 @@ mod tests {
 
     #[test]
     fn copies_are_forgotten_when_the_download_folder_is_emptied_but_not_when_it_is_gone() {
-        let (mut library, dir) = library("emptied");
+        let (library, dir) = library("emptied");
+        emptied(library, dir);
+    }
+
+    /// The same where the folder's path goes through a link, as macOS's temp
+    /// folder (`/var` is `/private/var`) and Android's `/sdcard` do.
+    #[cfg(unix)]
+    #[test]
+    fn an_emptied_download_folder_reached_through_a_link_forgets_its_copies() {
+        let (library, dir) = library("linked");
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let folder = dir.join("link/Motif");
+        library
+            .set_download_folder(folder.to_str().unwrap())
+            .unwrap();
+        // Shown as chosen, not resolved.
+        library.set_download_status(0, None);
+        assert_eq!(library.status().downloads.folder, folder.to_str().unwrap());
+        emptied(library, dir);
+    }
+
+    fn emptied(mut library: Library, dir: PathBuf) {
         quiet(&mut library);
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true, None).unwrap();

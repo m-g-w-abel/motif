@@ -630,7 +630,7 @@ mod tests {
             [format!("Song@{}", now - 60)],
             "once; not the one past 14 days, nor the one services can't take"
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -675,6 +675,6 @@ mod tests {
             [format!("Shared@{}", now - 60)],
             "only what another device played"
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
