@@ -819,7 +819,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(to, dir.join("My Band/Album/01 Song.opus"));
-        assert!(!dir.join("my band").exists());
+        // Listed, not `exists()`: that is true either way where case is ignored (Windows, macOS).
+        let bands: Vec<_> = (std::fs::read_dir(&dir).unwrap().flatten())
+            .map(|e| e.file_name())
+            .filter(|n| n.eq_ignore_ascii_case("my band"))
+            .collect();
+        assert_eq!(bands, ["My Band"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
