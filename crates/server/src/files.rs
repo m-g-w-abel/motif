@@ -2566,13 +2566,15 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(stored(&store), 3);
+        // A fetch storing its chunk holds the track a moment, so the file may go
+        // just after the last stream does: on that fetch's task.
         // The current track ended: the next one and the one after it stay.
         drop(open.remove(0));
-        assert_eq!(stored(&store), 2);
+        until("the ended track's file deleted", || stored(&store) == 2).await;
         // A download's stays when nothing plays it.
         open[0].remote.kept.store(true, Ordering::Relaxed);
         open.clear();
-        assert_eq!(stored(&store), 1);
+        until("only the kept file left", || stored(&store) == 1).await;
         let _ = std::fs::remove_dir_all(&store.0.dir);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2790,6 +2792,13 @@ pub(crate) mod tests {
         let at = (10 * CHUNK) as usize;
         assert_eq!(read.unwrap(), file[at..at + 10]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `future`'s outcome, or a failure naming `what` after 20 s.
+    async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(20), future)
+            .await
+            .unwrap_or_else(|_| panic!("timed out: {what}"))
     }
 
     pub(crate) async fn until(what: &str, done: impl Fn() -> bool) {
@@ -3583,24 +3592,21 @@ pub(crate) mod tests {
         .await;
         let hash = library.own_file(id).unwrap().audio_hash;
         let (owner, reader) = pair(library, None).await;
-        let conn = reader
-            .connect(&owner.key(), &loopback(&owner), Alpn::Files)
-            .await
-            .unwrap();
-        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        // It hung once on CI (run 50693852597), never here: a hang now fails
+        // and says where.
+        let (key, at) = (owner.key(), loopback(&owner));
+        let dialled = reader.connect(&key, &at, Alpn::Files);
+        let conn = within("dial", dialled).await.unwrap();
+        let (mut send, mut recv) = within("open a stream", conn.open_bi()).await.unwrap();
         let quality = Quality::Opus128;
-        write(
-            &mut send,
-            &Opus {
-                id,
-                from_ms: 0,
-                quality,
-                song: None,
-            },
-        )
-        .await
-        .unwrap();
-        let sent: Result<Sent, String> = read(&mut recv).await.unwrap();
+        let asked = Opus {
+            id,
+            from_ms: 0,
+            quality,
+            song: None,
+        };
+        within("ask", write(&mut send, &asked)).await.unwrap();
+        let sent: Result<Sent, String> = within("the answer", read(&mut recv)).await.unwrap();
         let Ok(Sent::Opus { audio_hash, .. }) = sent else {
             panic!("{sent:?}");
         };
