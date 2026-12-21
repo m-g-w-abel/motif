@@ -403,6 +403,16 @@ mod tests {
     /// A, holding `files`, and B, linked to it with A's catalog and B's
     /// downloads running: B's library, the pairing, the folders.
     async fn linked(name: &str, files: &[(&str, Vec<u8>)]) -> (Library, Pairing, Vec<PathBuf>) {
+        linked_at(name, files, None).await
+    }
+
+    /// As [`linked`], downloading at `quality` from the first plan on: set after,
+    /// a plan made before it could download at the default first.
+    async fn linked_at(
+        name: &str,
+        files: &[(&str, Vec<u8>)],
+        quality: Option<Quality>,
+    ) -> (Library, Pairing, Vec<PathBuf>) {
         let (a, b) = (Pairing::in_memory(), Pairing::in_memory());
         for p in [&a, &b] {
             p.command(PairingCommand::SetInternet { allowed: false })
@@ -444,6 +454,13 @@ mod tests {
             crate::files::tests::tracks(&library_b).len() == want
         })
         .await;
+        if let Some(quality) = quality {
+            b.command(PairingCommand::SetQuality {
+                of: QualityFor::Download,
+                quality,
+            })
+            .unwrap();
+        }
         tokio::spawn(run(library_b.clone(), b.clone()));
         (library_b, b, vec![dir_a, dir_b])
     }
@@ -473,14 +490,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_downloaded_track_plays_from_here_and_goes_when_taken_out() {
         let file = wav(3);
-        let (library, pairing, dirs) = linked("track", &[("a.wav", file.clone())]).await;
         // The original, so it can be compared.
-        pairing
-            .command(PairingCommand::SetQuality {
-                of: QualityFor::Download,
-                quality: Quality::Original,
-            })
-            .unwrap();
+        let (library, _pairing, dirs) =
+            linked_at("track", &[("a.wav", file.clone())], Some(Quality::Original)).await;
         let remote = crate::files::tests::tracks(&library).remove(0);
         let member = Downloadable::Track {
             path: remote.id.clone(),
@@ -501,8 +513,9 @@ mod tests {
                 .is_some_and(|p| p.starts_with(library.download_folder()))
         })
         .await;
+        // The count stands while the scan-in plans again.
+        until("none waiting", || library.status().downloads.waiting == 0).await;
         let status = library.status();
-        assert_eq!(status.downloads.waiting, 0);
         assert_eq!(status.downloads.error, None);
         assert!(status.downloads.fetching.is_empty());
 
@@ -521,13 +534,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_track_being_played_downloads_again_after_it_was_taken_out() {
         let file = wav(3);
-        let (library, pairing, dirs) = linked("shared", &[("a.wav", file.clone())]).await;
-        pairing
-            .command(PairingCommand::SetQuality {
-                of: QualityFor::Download,
-                quality: Quality::Original,
-            })
-            .unwrap();
+        let (library, pairing, dirs) = linked_at(
+            "shared",
+            &[("a.wav", file.clone())],
+            Some(Quality::Original),
+        )
+        .await;
         let remote = crate::files::tests::tracks(&library).remove(0);
         // Open for playing, as the player holds the current and next tracks.
         let copies = library.copies(&remote);
