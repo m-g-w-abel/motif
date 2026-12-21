@@ -549,7 +549,7 @@ mod tests {
         .await;
         assert!(!seen.borrow().lastfm.enabled);
         assert_eq!(Secrets::new(&dir).get("fake-run"), None);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Takes everything; remembers what it was given.

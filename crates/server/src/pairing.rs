@@ -1970,7 +1970,7 @@ mod tests {
         assert_eq!(again.authenticate(&paired.token), Some(paired.device));
         let saved = std::fs::read_to_string(dir.join("pairing.json")).unwrap();
         assert!(!saved.contains(&paired.token), "only the hash is kept");
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// On a phone the trusted Wi-Fi gates every LAN opening, not only jams (#354).
@@ -2022,7 +2022,7 @@ mod tests {
         assert_eq!(pairing.lan_wanted(), (false, None));
         pairing.allow_lan(false);
         assert!(!allowed(&Pairing::open(&dir).unwrap()));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn key(seed: u8) -> String {
@@ -2190,7 +2190,7 @@ mod tests {
         let again = Pairing::open(&dir).unwrap();
         assert_eq!(device(&again, "full").public_key, Some(key(2)));
         assert_eq!(device(&again, "view").public_key, None);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -2236,7 +2236,7 @@ mod tests {
         let again = Pairing::open(&dir).unwrap();
         assert_eq!(again.subscribe().borrow().devices.len(), 2);
         assert_eq!(again.authenticate(&paired.token), Some(paired.device));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2278,7 +2278,7 @@ mod tests {
             Some("https://relay.example.com./"),
         );
         assert_eq!(book(&Pairing::open(&dir).unwrap()), [(key(4), after)]);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2311,7 +2311,7 @@ mod tests {
         let blank = PairingCommand::SetName { name: " ".into() };
         assert!(again.command(blank).is_err());
         assert_eq!(again.engine_name(), "Kitchen");
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2421,7 +2421,7 @@ mod tests {
             relays_of(&Pairing::open(&dir).unwrap()),
             net::Relays::Public
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2442,7 +2442,7 @@ mod tests {
             .command(PairingCommand::SetFullSizeCovers { allowed: false })
             .unwrap();
         assert!(!again.full_size_covers());
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2467,7 +2467,7 @@ mod tests {
             again.subscribe().borrow().net.quality.metered,
             Quality::Opus96
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2562,7 +2562,7 @@ mod tests {
         again.keep("Desk", desk.engine_key(), &lan, "new").unwrap();
         again.lock().saved.devices[0].device.paired_at_ms += 1;
         assert_ne!(again.grant(desk.engine_key()), Some(grant));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn desk_here_id(pairing: &Pairing) -> String {

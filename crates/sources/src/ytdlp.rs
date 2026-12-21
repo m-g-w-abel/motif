@@ -1274,7 +1274,7 @@ mod tests {
             std::fs::create_dir_all(home.join(dir)).unwrap();
         }
         assert_eq!(browsers_in(&home), ["brave", "chromium", "firefox"]);
-        std::fs::remove_dir_all(&home).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A stand-in for yt-dlp that writes its arguments, and the cookies

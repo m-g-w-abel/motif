@@ -2005,7 +2005,7 @@ mod tests {
         assert_eq!(http_status(addr, "/pair?code=ABCD&id=00").await, 200);
         // A jam's QR too: the ticket is in the fragment, which never comes.
         assert_eq!(http_status(addr, "/jam").await, 200);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// An engine that serves no UI (a dev build) still answers a jam link

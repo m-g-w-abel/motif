@@ -255,6 +255,6 @@ mod tests {
         let again = Wifi::open(Some(file));
         assert_eq!(again.trusted(), vec!["Home-5G".to_string()]);
         assert_eq!(again.seen(true, home(), wlan()), trusted());
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -524,7 +524,7 @@ fn opus_with_oversized_cover_still_gets_its_tags() {
     let tags = read(&path);
     // The hash and loudness decode it too, past the 16 MiB header.
     let hashed = crate::hash::audio_hash(&path);
-    fs::remove_dir_all(&dir).unwrap();
+    let _ = fs::remove_dir_all(&dir);
     assert!(hashed.is_ok(), "{hashed:?}");
     assert_eq!(tags.title.as_deref(), Some("Big cover"));
     assert_eq!(tags.artist.as_deref(), Some("Squid"));
