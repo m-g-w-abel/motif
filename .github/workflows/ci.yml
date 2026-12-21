@@ -5,10 +5,11 @@ on:
     branches: [master]
   pull_request:
 
-# A new push to the same branch cancels the run still going for the old one.
+# A new push to a PR cancels the run still going for the old one. Master's runs finish: a
+# cancelled one saved a half-built cache under the final key, which no later run replaces.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

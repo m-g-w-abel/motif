@@ -2745,9 +2745,11 @@ pub(crate) mod tests {
         let (owner, reader) = pair(library, None).await;
         let unknown = open(&owner, &reader, id + 1000).await.err().unwrap();
         assert!(unknown.contains("not on this engine"), "{unknown}");
-        let _ = std::fs::remove_dir_all(&dir);
+        // The song only: Windows won't delete the folder while the database in it is open.
+        std::fs::remove_file(dir.join("music/a.wav")).unwrap();
         let gone = open(&owner, &reader, id).await.err().unwrap();
         assert!(!gone.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
