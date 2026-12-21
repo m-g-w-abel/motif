@@ -1,10 +1,12 @@
 name: Release
 
 # Pushing a tag vX.Y.Z builds the signed Android APKs (Motif and the yt-dlp add-on) into a draft
-# release; publishing it is left to a person (#431).
+# release; publishing it is left to a person (#431). Run by hand (Actions → Release → Run
+# workflow), it only builds the branch it's given: to try a change here before tagging.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 # Actions are pinned to commits: this job holds the signing key and may write releases.
 permissions:
@@ -21,12 +23,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Tag matches the version
+      - name: Versions match (and the tag, if tagged)
         run: |
           # Android's version comes from tauri.conf.json (without it Tauri writes 1.0), the engine's from Cargo.toml.
           version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           app=$(jq -r .version apps/desktop/tauri.conf.json)
-          [ "$GITHUB_REF_NAME" = "v$version" ] && [ "$app" = "$version" ] ||
+          { [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" = "v$version" ]; } && [ "$app" = "$version" ] ||
             { echo "tag $GITHUB_REF_NAME, Cargo.toml $version, tauri.conf.json $app: bump both to match"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -43,6 +45,9 @@ jobs:
             echo "NDK_HOME=$ndk"
             echo "ANDROID_NDK_ROOT=$ndk"
             echo "LIBCLANG_PATH=$t/lib"
+            # And its clang's headers: else the runner's own clang adds its stdint.h, whose
+            # include guard hides the sysroot's (uint32_t unknown, v0.8.0's second run).
+            echo "CLANG_PATH=$t/bin/clang"
             echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--target=aarch64-linux-android26 -I$(ls -d "$t"/lib/clang/*/include) --sysroot=$t/sysroot"
           } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
@@ -77,6 +82,7 @@ jobs:
           # Unsigned APKs are named *-unsigned.apk, so the copies above fail if signing didn't happen.
           cd out && sha256sum *.apk > SHA256SUMS && cat SHA256SUMS
       - name: Draft the release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "Motif $VERSION" out/*
