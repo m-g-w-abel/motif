@@ -22,3 +22,6 @@
 # Rust loads Motif's own classes by name over JNI (crates/android-jni) and Tauri reads plugin
 # arguments by reflection, so R8 keeps the app's own code as written and shrinks only libraries.
 -keep class io.github.mgwabel.motif.** { *; }
+# ML Kit (the QR scanner) makes its registrars by reflection; its own rule keeps the classes but
+# not their constructors, which R8 then removes.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }

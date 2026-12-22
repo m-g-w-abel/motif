@@ -2,7 +2,8 @@ name: Release
 
 # Pushing a tag vX.Y.Z builds the signed Android APKs (Motif and the yt-dlp add-on) into a draft
 # release; publishing it is left to a person (#431). Run by hand (Actions → Release → Run
-# workflow), it only builds the branch it's given: to try a change here before tagging.
+# workflow), it only builds the branch it's given and keeps the APKs with the run for a week: to
+# try them on a phone before tagging.
 on:
   push:
     tags: ['v*']
@@ -81,6 +82,13 @@ jobs:
           cp apps/ytdlp-addon/app/build/outputs/apk/release/app-release.apk "out/motif-ytdlp-addon-$VERSION.apk"
           # Unsigned APKs are named *-unsigned.apk, so the copies above fail if signing didn't happen.
           cd out && sha256sum *.apk > SHA256SUMS && cat SHA256SUMS
+      - name: Keep the APKs of a run by hand
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apks
+          path: out/*
+          retention-days: 7
       - name: Draft the release
         if: github.ref_type == 'tag'
         env:
