@@ -1966,6 +1966,8 @@ mod tests {
     fn the_newest_mark_wins_when_a_copy_is_taken_back() {
         let (mut library, dir) = library("adopt-newest");
         quiet(&mut library);
+        // Before any mark, as the app does: it stamps those it finds anew.
+        library.set_device("me").unwrap();
         let rate = |path: &str, rating| library.set_rating(&[path.into()], rating).unwrap();
         let heart = |path: &str, on| library.set_favourite(&[path.into()], on).unwrap();
         let mut copies = Vec::new();
@@ -1987,7 +1989,6 @@ mod tests {
         // Only the copy: linked engines are told.
         heart(copy(3), true);
         let ops = || library.ops_since(&Default::default(), 1000).unwrap().len();
-        library.set_device("me").unwrap();
         let before = ops();
         assert_eq!(library.adopt_copies().unwrap(), 3);
         let marks = |hash: &str| {
