@@ -23,7 +23,9 @@ android {
         manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "io.github.mgwabel.motif"
         minSdk = 26
-        targetSdk = 37
+        // 37 needs ACCESS_LOCAL_NETWORK granted at run time on Android 17, else nothing on the LAN is
+        // reachable: ask for it before raising this.
+        targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
