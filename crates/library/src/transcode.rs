@@ -167,6 +167,25 @@ pub struct OggOpus<W: Write> {
     lacing: Vec<u8>,
 }
 
+/// Who encoded it, as the files say: how a copy is known again once the
+/// database that made it is gone ([`is_ours`]). Never change it.
+const VENDOR: &str = "Motif";
+
+/// Whether Motif encoded the Opus file at `path`.
+pub(crate) fn is_ours(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mark = [
+        b"OpusTags",
+        &(VENDOR.len() as u32).to_le_bytes()[..],
+        VENDOR.as_bytes(),
+    ]
+    .concat();
+    let mut head = Vec::new();
+    // The tags start on the second page, well within this.
+    std::fs::File::open(path).is_ok_and(|f| f.take(1024).read_to_end(&mut head).is_ok())
+        && head.windows(mark.len()).any(|w| w == mark)
+}
+
 /// Packets per page: a second of Opus.
 const PAGE_PACKETS: usize = 50;
 
@@ -181,7 +200,7 @@ impl<W: Write> OggOpus<W> {
         // No output gain, mono or stereo.
         head.extend_from_slice(&[0, 0, 0]);
         // Each field after its length: the vendor, then the comments.
-        let fields = std::iter::once("Motif".to_string())
+        let fields = std::iter::once(VENDOR.to_string())
             .chain(tags.iter().map(|(name, value)| format!("{name}={value}")));
         let mut comments = b"OpusTags".to_vec();
         for (n, field) in fields.enumerate() {
