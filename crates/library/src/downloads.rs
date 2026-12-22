@@ -496,8 +496,13 @@ impl Library {
         let key = |t: &Matched| t.hash.clone().unwrap_or_else(|| t.path.clone());
         let mut all = Vec::new();
         let mut asked = std::collections::HashMap::new();
+        // Songs asked for one by one, whether or not their engine is still linked.
+        let mut named = Vec::new();
         for (member, hash, quality) in members(&conn)? {
             let quality = quality.unwrap_or(default);
+            if let Downloadable::Track { path } = &member {
+                named.push((path.clone(), hash.clone()));
+            }
             for track in tracks_of(&conn, &member, hash.as_deref())? {
                 let excluded = conn
                     .prepare_cached("SELECT 1 FROM download_excluded WHERE path = ?1 OR hash = ?2")?
@@ -560,6 +565,7 @@ impl Library {
         let needed = |path: &str, source: &str, hash: &Option<String>| {
             all.iter()
                 .any(|t| t.path == path || t.path == source || (hash.is_some() && t.hash == *hash))
+                || (named.iter()).any(|(p, h)| p == source || (hash.is_some() && h == hash))
         };
         let mut stmt = conn.prepare("SELECT path, source, hash FROM downloads")?;
         let copies = stmt.query_map([], |r| {
@@ -801,33 +807,21 @@ struct Orphan {
     hash: Option<String>,
 }
 
-/// Whether every song the linked engines have of `album` has a copy here.
-fn all_here(conn: &Connection, album: &str) -> rusqlite::Result<bool> {
-    let lacking = conn
-        .prepare_cached(&format!(
-            "SELECT 1 FROM tracks WHERE {} = ?1 AND device NOT IN ('', ?2) AND missing = 0
-             AND NOT EXISTS (SELECT 1 FROM downloads d
-                 WHERE d.source = tracks.path OR d.hash = nullif(tracks.audio_hash, ''))",
-            db::ALBUM_KEY
-        ))?
-        .exists([album, crate::streamed::STREAM])?;
-    Ok(!lacking)
-}
-
 /// An [`Orphan`]'s linked engine's song.
 struct Source {
     path: String,
-    hash: Option<String>,
+    hash: String,
 }
 
 /// The one song of the linked engines `orphan` was encoded from, going by its
-/// tags and length: none if several could be it.
+/// tags and length: none if several could be it. Not one its engine hasn't
+/// hashed yet, as only the hash ties them once the engines are unlinked.
 fn source_for(conn: &Connection, orphan: &Orphan) -> rusqlite::Result<Option<Source>> {
     let mut found: Vec<Source> = conn
         .prepare_cached(&format!(
-            "SELECT path, nullif(audio_hash, '') FROM tracks WHERE {} = ?1 AND title = ?2
+            "SELECT path, audio_hash FROM tracks WHERE {} = ?1 AND title = ?2
              AND artist IS ?3 AND track_no IS ?4 AND disc_no IS ?5 AND abs(duration_ms - ?6) <= 2000
-             AND device NOT IN ('', ?7) AND missing = 0 ORDER BY audio_hash, path",
+             AND path GLOB 'remote:*' AND audio_hash != '' AND missing = 0 ORDER BY audio_hash, path",
             db::ALBUM_KEY
         ))?
         .query_map(
@@ -837,8 +831,7 @@ fn source_for(conn: &Connection, orphan: &Orphan) -> rusqlite::Result<Option<Sou
                 orphan.artist,
                 orphan.track,
                 orphan.disc,
-                orphan.ms,
-                crate::streamed::STREAM
+                orphan.ms
             ],
             |r| {
                 Ok(Source {
@@ -849,7 +842,7 @@ fn source_for(conn: &Connection, orphan: &Orphan) -> rusqlite::Result<Option<Sou
         )?
         .collect::<rusqlite::Result<_>>()?;
     // The same audio on two engines is one song.
-    found.dedup_by(|a, b| a.hash.is_some() && a.hash == b.hash);
+    found.dedup_by(|a, b| a.hash == b.hash);
     Ok(match found.len() {
         1 => found.pop(),
         _ => None,
@@ -860,11 +853,12 @@ impl Library {
     /// Takes back the copies a database before this one made (the app was
     /// installed anew over its files): Opus files in the download folder that
     /// Motif encoded, each noted again as the copy of the one linked engine's
-    /// song it matches, which it otherwise shows next to. What they are of
-    /// joins the Downloaded group too, in the same transaction: a copy no
-    /// member needs is deleted. Returns how many.
+    /// song it matches, which it otherwise shows next to. Those songs join the
+    /// Downloaded group too, in the same transaction: a copy no member needs is
+    /// deleted. Not as albums, whose songs yet to come would be fetched.
+    /// Returns how many.
     pub fn adopt_copies(&self) -> Result<usize> {
-        // Part of an album would come back as songs, not as the album.
+        // A file that moved may still be listed where it was.
         if self.status().scanning {
             return Ok(0);
         }
@@ -920,10 +914,10 @@ impl Library {
                 "INSERT INTO downloads (path, source, hash) VALUES (?1, ?2, ?3)",
                 params![orphan.path, source.path, source.hash],
             )?;
-            if let (Some(_), Some(hash)) = (&orphan.hash, &source.hash) {
-                take_hash(&tx, &orphan.path, hash)?;
+            if orphan.hash.is_some() {
+                take_hash(&tx, &orphan.path, &source.hash)?;
             }
-            adopted.push((orphan.album, source));
+            adopted.push(source);
         }
         let mut needed = std::collections::HashSet::new();
         for (member, hash, _) in members(&tx)? {
@@ -931,26 +925,10 @@ impl Library {
                 needed.insert(track.path);
             }
         }
-        let mut whole = std::collections::HashMap::new();
-        for (album, source) in &adopted {
-            if needed.contains(&source.path) {
-                continue;
-            }
-            let whole = match whole.get(album) {
-                Some(whole) => *whole,
-                None => {
-                    let here = all_here(&tx, album)?;
-                    whole.insert(album.clone(), here);
-                    here
-                }
-            };
-            let (kind, key, hash) = match whole {
-                true => ("album", album, &None),
-                false => ("track", &source.path, &source.hash),
-            };
+        for source in adopted.iter().filter(|s| !needed.contains(&s.path)) {
             tx.execute(
-                "INSERT OR IGNORE INTO download_members (kind, key, hash) VALUES (?1, ?2, ?3)",
-                params![kind, key, hash],
+                "INSERT OR IGNORE INTO download_members (kind, key, hash) VALUES ('track', ?1, ?2)",
+                [&source.path, &source.hash],
             )?;
         }
         tx.commit()?;
@@ -1515,7 +1493,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Scans as the library's scanner does, the rows in `library` only.
     /// An Opus file a database before this one knew as a copy: it is in the
     /// download folder, scanned as a song of its own. `by`: who encoded it.
     fn old_copy(library: &Library, id: u32, title: &str, album: &str, by: &str) -> PathBuf {
@@ -1556,6 +1533,27 @@ mod tests {
         members.into_iter().map(|m| m.member).collect()
     }
 
+    fn sorted(mut members: Vec<Downloadable>) -> Vec<Downloadable> {
+        members.sort_by_key(|m| format!("{m:?}"));
+        members
+    }
+
+    fn run(library: &Library, sql: &str) {
+        library.db().execute(sql, []).unwrap();
+    }
+
+    /// The song `remote:e:<id>` on another device too, at `path`.
+    fn also_on(library: &Library, id: u32, device: &str, path: &str, hash: &str) {
+        (library.db())
+            .execute(
+                "INSERT INTO tracks (path, device, size, mtime, title, artist, album, track_no, codec, audio_hash, duration_ms)
+                 SELECT ?1, ?2, size, mtime, title, artist, album, track_no, codec, nullif(?3, ''), duration_ms
+                 FROM tracks WHERE path = ?4",
+                params![path, device, hash, format!("remote:e:{id}")],
+            )
+            .unwrap();
+    }
+
     fn hash_at(library: &Library, path: &Path) -> String {
         (library.db())
             .query_row(
@@ -1577,16 +1575,18 @@ mod tests {
         assert_eq!(library.adopt_copies().unwrap(), 2);
         assert_eq!(hash_at(&library, &one), "h1", "the same song as its source");
         assert_eq!(hash_at(&library, &two), "h2");
-        assert_eq!(held(&library), [album("Alpha")], "one album, not two songs");
+        // As songs: whether more of the album is still to come isn't known.
+        let songs = ["remote:e:1", "remote:e:2"].map(|p| Downloadable::Track { path: p.into() });
+        assert_eq!(sorted(held(&library)), songs);
         assert_eq!(
             library.download_plan(Quality::Opus128).unwrap(),
             Plan::default()
         );
         assert_eq!(library.adopt_copies().unwrap(), 0, "safe to repeat");
         // It is a download again: taken out, it goes.
-        library
-            .set_downloaded(&album("Alpha"), false, None)
-            .unwrap();
+        for song in &songs {
+            library.set_downloaded(song, false, None).unwrap();
+        }
         assert_eq!(removed(&library), [one, two]);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1630,9 +1630,6 @@ mod tests {
     fn only_a_sure_match_that_motif_made_is_taken_back() {
         let (mut library, dir) = library("adopt-unsure");
         quiet(&mut library);
-        let run = |library: &Library, sql: &str| {
-            library.db().execute(sql, []).unwrap();
-        };
         // The user's own encode.
         minute(&library, 1, "One", "Alpha");
         old_copy(&library, 1, "One", "Alpha", "Other");
@@ -1653,11 +1650,27 @@ mod tests {
         old_copy(&library, 3, "Three", "Gamma", "Motif");
         // Outside the download folder.
         minute(&library, 5, "Five", "Delta");
-        old_copy(&library, 5, "Five", "Delta", "Motif");
+        let inside = old_copy(&library, 5, "Five", "Delta", "Motif");
+        let outside = dir.join("five.opus");
+        std::fs::rename(&inside, &outside).unwrap();
+        (library.db())
+            .execute(
+                "UPDATE tracks SET path = ?1 WHERE audio_hash = 'own5'",
+                [outside.to_str()],
+            )
+            .unwrap();
+        // Its source isn't hashed yet: nothing would keep the copy once unlinked.
+        minute(&library, 7, "Seven", "Zeta");
         run(
             &library,
-            "UPDATE tracks SET path = '/elsewhere/five.opus' WHERE audio_hash = 'own5'",
+            "UPDATE tracks SET audio_hash = NULL WHERE path = 'remote:e:7'",
         );
+        old_copy(&library, 7, "Seven", "Zeta", "Motif");
+        // Only a media server has it.
+        minute(&library, 8, "Eight", "Eta");
+        also_on(&library, 8, "server:nd", "server:nd:8", "");
+        run(&library, "DELETE FROM tracks WHERE path = 'remote:e:8'");
+        old_copy(&library, 8, "Eight", "Eta", "Motif");
         // No linked engine has it.
         old_copy(&library, 6, "Six", "Epsilon", "Motif");
         assert_eq!(library.adopt_copies().unwrap(), 0);
@@ -1669,6 +1682,171 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn copies_taken_back_outlive_the_link_to_their_engine() {
+        let (mut library, dir) = library("adopt-unlinked");
+        quiet(&mut library);
+        minute(&library, 1, "One", "Alpha");
+        let copy = old_copy(&library, 1, "One", "Alpha", "Motif");
+        // The scanner hasn't hashed it yet.
+        run(
+            &library,
+            "UPDATE tracks SET audio_hash = NULL WHERE device = ''",
+        );
+        assert_eq!(library.adopt_copies().unwrap(), 1);
+        run(&library, "DELETE FROM tracks WHERE device = 'e'");
+        assert_eq!(removed(&library), Vec::<PathBuf>::new());
+        // Taken out, it goes, link or not.
+        let song = Downloadable::Track {
+            path: copy.to_str().unwrap().into(),
+        };
+        library.set_downloaded(&song, false, None).unwrap();
+        assert_eq!(removed(&library), [copy]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_download_whose_source_was_never_hashed_outlives_the_link() {
+        let (mut library, dir) = library("unhashed-unlinked");
+        quiet(&mut library);
+        let path = remote(&library, 1, "One", "Alpha", "");
+        let song = Downloadable::Track { path: path.clone() };
+        library.set_downloaded(&song, true, None).unwrap();
+        (library.db())
+            .execute(
+                "INSERT INTO downloads (path, source) VALUES ('/copy.opus', ?1)",
+                [&path],
+            )
+            .unwrap();
+        run(&library, "DELETE FROM tracks WHERE device = 'e'");
+        assert_eq!(removed(&library), Vec::<PathBuf>::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn songs_of_an_album_that_arrive_later_are_not_fetched() {
+        let (mut library, dir) = library("adopt-later");
+        quiet(&mut library);
+        minute(&library, 1, "One", "Alpha");
+        old_copy(&library, 1, "One", "Alpha", "Motif");
+        assert_eq!(library.adopt_copies().unwrap(), 1);
+        minute(&library, 2, "Two", "Alpha");
+        assert_eq!(
+            library.download_plan(Quality::Opus128).unwrap(),
+            Plan::default()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_song_on_more_devices_is_still_a_sure_match() {
+        let (mut library, dir) = library("adopt-devices");
+        quiet(&mut library);
+        minute(&library, 1, "One", "Alpha");
+        also_on(&library, 1, "f", "remote:f:1", "h1");
+        also_on(&library, 1, "server:nd", "server:nd:1", "");
+        old_copy(&library, 1, "One", "Alpha", "Motif");
+        assert_eq!(library.adopt_copies().unwrap(), 1);
+        let song = Downloadable::Track {
+            path: "remote:e:1".into(),
+        };
+        assert_eq!(held(&library), [song]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_song_taken_out_or_copied_already_is_not_taken_back() {
+        let (mut library, dir) = library("adopt-settled");
+        quiet(&mut library);
+        minute(&library, 1, "One", "Alpha");
+        old_copy(&library, 1, "One", "Alpha", "Motif");
+        run(
+            &library,
+            "INSERT INTO download_excluded (path, hash) VALUES ('remote:e:1', 'h1')",
+        );
+        minute(&library, 2, "Two", "Beta");
+        old_copy(&library, 2, "Two", "Beta", "Motif");
+        run(
+            &library,
+            "INSERT INTO downloads (path, source, hash) VALUES ('/two.opus', 'remote:e:2', 'h2')",
+        );
+        assert_eq!(library.adopt_copies().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nothing_is_taken_back_during_a_scan() {
+        let (mut library, dir) = library("adopt-scanning");
+        quiet(&mut library);
+        minute(&library, 1, "One", "Alpha");
+        old_copy(&library, 1, "One", "Alpha", "Motif");
+        library.shared.update(|s| s.scanning = true);
+        assert_eq!(library.adopt_copies().unwrap(), 0);
+        library.shared.update(|s| s.scanning = false);
+        assert_eq!(library.adopt_copies().unwrap(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_taken_back_brings_its_marks_and_leaves_newer_ones() {
+        let (mut library, dir) = library("adopt-marks");
+        quiet(&mut library);
+        let mark = |path: &str, favourite, rating| {
+            let path = [path.to_string()];
+            library.set_favourite(&path, favourite).unwrap();
+            library.set_rating(&path, rating).unwrap();
+        };
+        let marks = |hash: &str| {
+            let marks = crate::ratings::marks(&library.db(), hash).unwrap();
+            (marks.favourite, marks.rating)
+        };
+        minute(&library, 1, "One", "Alpha");
+        let one = old_copy(&library, 1, "One", "Alpha", "Motif");
+        mark(one.to_str().unwrap(), true, Some(8));
+        // Rated 4 at its source, where the heart was never touched.
+        minute(&library, 2, "Two", "Alpha");
+        let two = old_copy(&library, 2, "Two", "Alpha", "Motif");
+        mark(two.to_str().unwrap(), true, Some(8));
+        library.set_rating(&["remote:e:2".into()], Some(4)).unwrap();
+        assert_eq!(library.adopt_copies().unwrap(), 2);
+        assert_eq!(marks("h1"), (true, Some(8)));
+        assert_eq!(marks("h2"), (true, Some(4)));
+        assert_eq!(marks("own1"), (false, None));
+        // Its stamp came too: an older change from elsewhere doesn't win.
+        let stamps: u32 = (library.db())
+            .query_row(
+                "SELECT count(*) FROM stamps WHERE key IN ('favourite/h1', 'rating/h1')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stamps, 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hashing_a_file_again_to_the_same_audio_keeps_its_marks() {
+        let (library, dir) = library("rehash-marks");
+        let path = ["/m/a.flac".to_string()];
+        run(
+            &library,
+            "INSERT INTO tracks (path, size, mtime, title, audio_hash) VALUES ('/m/a.flac', 1, 1, 'A', 'h1')",
+        );
+        library.set_favourite(&path, true).unwrap();
+        run(
+            &library,
+            "INSERT INTO hash_moves (path, old) VALUES ('/m/a.flac', 'h1')",
+        );
+        db::move_hash(&library.db(), &path[0], "h1").unwrap();
+        assert!(
+            crate::ratings::marks(&library.db(), "h1")
+                .unwrap()
+                .favourite
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Scans as the library's scanner does, the rows in `library` only.
     fn scan_now(library: &Library) {
         let mut conn = library.db();
         crate::scan::scan(&library.shared, &mut conn).unwrap();

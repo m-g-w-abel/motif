@@ -141,15 +141,7 @@ mod tests {
     use super::*;
 
     fn library() -> (Library, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "motif-history-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir("history");
         let library = Library::open(&dir).unwrap();
         for (path, title, album) in [
             ("/m/a1.flac", "A1", "Alpha"),

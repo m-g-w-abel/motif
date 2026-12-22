@@ -101,6 +101,21 @@ pub struct Library {
     scanner: mpsc::Sender<scan::Request>,
 }
 
+/// A new folder for one test. Counted, as Windows' and macOS's clocks are coarse
+/// enough to give two tests the same time, and so the same (locked) database.
+#[cfg(test)]
+fn test_dir(name: &str) -> std::path::PathBuf {
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("motif-{name}-{}-{nanos}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 impl Library {
     /// Opens (creating if needed) the library in `data_dir` and starts the
     /// scanner thread, which scans all folders once at start-up.

@@ -588,16 +588,7 @@ mod tests {
     }
 
     fn dir(key: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "motif-catalog-{key}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::test_dir(&format!("catalog-{key}"))
     }
 
     /// An engine with tracks (title, audio hash) of album "Alpha".

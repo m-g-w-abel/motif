@@ -154,15 +154,7 @@ mod tests {
     use protocol::{LibraryQuery, QueryResult, SortKey, SortRule};
 
     fn library() -> (Library, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "motif-ratings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir("ratings");
         let library = Library::open(&dir).unwrap();
         for (path, title) in [("/m/a.flac", "A"), ("/m/b.flac", "B"), ("/m/c.flac", "C")] {
             library
