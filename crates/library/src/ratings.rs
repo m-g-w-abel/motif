@@ -148,21 +148,57 @@ pub(crate) fn write(conn: &Connection, key: &str, hash: Option<&str>, new: Marks
     Ok(true)
 }
 
+/// The file at `path` went from audio hash `old` to `new`: its heart and rating
+/// follow, each unless `new`'s was set or cleared later. What that changes is
+/// logged, as linked engines may know the file by `old` still.
+pub(crate) fn moved(conn: &Connection, path: &str, old: &str, new: &str) -> Result<()> {
+    let stamp = |field: &str, key: &str| {
+        conn.prepare_cached("SELECT at, device FROM stamps WHERE key = ?1")?
+            .query_row([format!("{field}/{key}")], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()
+    };
+    let (was, now) = (marks(conn, old)?, marks(conn, new)?);
+    let follows = |field| Ok::<_, Error>(stamp(field, old)? > stamp(field, new)?);
+    let (heart, rating) = (follows("favourite")?, follows("rating")?);
+    let others = conn
+        .prepare_cached("SELECT 1 FROM tracks WHERE audio_hash = ?1")?
+        .exists([old])?;
+    if !others {
+        conn.execute("DELETE FROM ratings WHERE key = ?1", [old])?;
+        conn.execute(
+            "DELETE FROM stamps WHERE key IN ('favourite/' || ?1, 'rating/' || ?1)",
+            [old],
+        )?;
+    }
+    let Some(track) = sync::track_at(conn, path)? else {
+        return Ok(());
+    };
+    let log = conn
+        .query_row("SELECT value FROM settings WHERE key = 'log'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .unwrap_or_default();
+    if heart && was.favourite != now.favourite {
+        let (track, on) = (track.clone(), was.favourite);
+        sync::record(conn, &log, Op::Favourite { track, on }, Some(path))?;
+    }
+    if rating && was.rating != now.rating {
+        let rating = was.rating;
+        sync::record(conn, &log, Op::Rating { track, rating }, Some(path))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use protocol::{LibraryQuery, QueryResult, SortKey, SortRule};
 
     fn library() -> (Library, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "motif-ratings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir("ratings");
         let library = Library::open(&dir).unwrap();
         for (path, title) in [("/m/a.flac", "A"), ("/m/b.flac", "B"), ("/m/c.flac", "C")] {
             library

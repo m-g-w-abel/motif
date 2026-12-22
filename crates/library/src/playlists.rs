@@ -256,15 +256,7 @@ mod tests {
 
     #[test]
     fn an_entry_added_before_its_file_was_hashed_follows_a_move() {
-        let dir = std::env::temp_dir().join(format!(
-            "motif-playlists-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir("playlists");
         let library = Library::open(&dir).unwrap();
         library
             .db()

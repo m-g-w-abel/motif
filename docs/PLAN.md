@@ -217,6 +217,8 @@ be saved back to the file or a sidecar.
   adds iroh as a second transport for the same devices; it does not pair again.
 - **LAN in phase 4 is plain HTTP/WebSocket plus a token.** Someone sniffing
   the same network could read a token; the encrypted path is iroh (phase 6).
+  Logins (sources, media servers, scrobblers, the MPD password) never go that
+  way: the app sends them over iroh, and a browser on the LAN refuses to.
   Loopback stays trusted without a token.
 - **Discovery:** the QR code carries the address; the engine also advertises
   `_motif._tcp` (and `_mpd._tcp` when MPD is on) over mDNS.

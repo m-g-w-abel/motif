@@ -328,7 +328,7 @@ fn upgrade(conn: &Connection) -> rusqlite::Result<()> {
 
 /// Moves everything keyed by the audio hash `old` to `new`, once the file
 /// noted in `hash_moves` is hashed again.
-pub fn move_hash(conn: &Connection, path: &str, new: &str) -> rusqlite::Result<()> {
+pub fn move_hash(conn: &Connection, path: &str, new: &str) -> crate::Result<()> {
     let old: Option<String> = conn
         .query_row("SELECT old FROM hash_moves WHERE path = ?1", [path], |r| {
             r.get(0)
@@ -341,6 +341,9 @@ pub fn move_hash(conn: &Connection, path: &str, new: &str) -> rusqlite::Result<(
             &format!("UPDATE OR REPLACE {table} SET hash = ?1 WHERE hash = ?2"),
             [new, &old],
         )?;
+    }
+    if old != new {
+        crate::ratings::moved(conn, path, &old, new)?;
     }
     conn.execute("DELETE FROM hash_moves WHERE path = ?1", [path])?;
     Ok(())

@@ -861,15 +861,7 @@ pub(crate) mod tests {
 
     /// An engine whose library doesn't know its key yet.
     pub(crate) fn unnamed(name: &str) -> Engine {
-        let dir = std::env::temp_dir().join(format!(
-            "motif-sync-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir(&format!("sync-{name}"));
         let library = Library::open(&dir).unwrap();
         for (i, title) in TITLES.iter().enumerate() {
             library
