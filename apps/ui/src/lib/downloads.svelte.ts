@@ -33,6 +33,8 @@ export function memberLabel(m: Downloadable): { title: string; line: string } {
   }
   if (m.kind === 'artist') return { title: m.name || 'Unknown artist', line: 'Artist' };
   if (m.kind === 'playlist') return { title: 'Playlist', line: 'Playlist' };
+  // Its device was unlinked before the song got here.
+  if (m.path.startsWith('remote:')) return { title: 'Unknown song', line: 'Song · its device is no longer linked' };
   return { title: m.path.split('/').at(-1) ?? m.path, line: 'Song' };
 }
 

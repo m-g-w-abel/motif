@@ -151,7 +151,7 @@ struct Known {
 /// read, files that are gone are marked missing (and unmarked if they come
 /// back). A root that is unavailable (unplugged, or an empty mount point
 /// where tracks used to be) is left untouched.
-pub(crate) fn scan(shared: &Shared, conn: &mut Connection) -> rusqlite::Result<()> {
+pub(crate) fn scan(shared: &Shared, conn: &mut Connection) -> crate::Result<()> {
     let roots = db::roots(conn)?;
     shared.update(|s| {
         s.scanning = true;
@@ -404,6 +404,17 @@ fn thumb_next(shared: &Shared, conn: &Connection, thumbs: &mut Vec<(String, Stri
     true
 }
 
+/// Stores a file's audio hash, and what its old one kept with it.
+fn set_hash(conn: &Connection, id: i64, path: &str, hash: &str) -> crate::Result<()> {
+    let tx = db::write_tx(conn)?;
+    tx.execute(
+        "UPDATE tracks SET audio_hash = ?1 WHERE id = ?2",
+        params![hash, id],
+    )?;
+    db::move_hash(&tx, path, hash)?;
+    Ok(tx.commit()?)
+}
+
 /// Hashes one track still missing its audio hash. Returns false when there
 /// is nothing left to do, or when a file has vanished (its drive was
 /// probably unplugged): hashing then waits for the next scan to sort out
@@ -425,12 +436,7 @@ fn hash_next(shared: &Shared, conn: &Connection) -> bool {
         None => hash::audio_hash(Path::new(&path)),
     };
     let result = match hashed {
-        Ok(hash) => conn
-            .execute(
-                "UPDATE tracks SET audio_hash = ?1 WHERE id = ?2",
-                params![hash, id],
-            )
-            .and_then(|n| db::move_hash(conn, &path, &hash).map(|()| n)),
+        Ok(hash) => set_hash(conn, id, &path, &hash),
         Err(_) if !Path::new(&path).exists() => return false,
         // Present but undecodable: note why, with an empty hash so it isn't retried.
         Err(problem) => {
@@ -439,6 +445,8 @@ fn hash_next(shared: &Shared, conn: &Connection) -> bool {
                 "UPDATE tracks SET audio_hash = '', problem = ?1 WHERE id = ?2",
                 params![problem, id],
             )
+            .map(drop)
+            .map_err(Into::into)
         }
     };
     if let Err(err) = result {

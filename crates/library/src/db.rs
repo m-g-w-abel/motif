@@ -328,7 +328,7 @@ fn upgrade(conn: &Connection) -> rusqlite::Result<()> {
 
 /// Moves everything keyed by the audio hash `old` to `new`, once the file
 /// noted in `hash_moves` is hashed again.
-pub fn move_hash(conn: &Connection, path: &str, new: &str) -> rusqlite::Result<()> {
+pub fn move_hash(conn: &Connection, path: &str, new: &str) -> crate::Result<()> {
     let old: Option<String> = conn
         .query_row("SELECT old FROM hash_moves WHERE path = ?1", [path], |r| {
             r.get(0)
@@ -343,37 +343,9 @@ pub fn move_hash(conn: &Connection, path: &str, new: &str) -> rusqlite::Result<(
         )?;
     }
     if old != new {
-        move_marks(conn, &old, new)?;
+        crate::ratings::moved(conn, path, &old, new)?;
     }
     conn.execute("DELETE FROM hash_moves WHERE path = ?1", [path])?;
-    Ok(())
-}
-
-/// Moves the heart and the rating kept under audio hash `old`, with their sync
-/// stamps, to `new`, each unless `new` was given or rid of one itself.
-fn move_marks(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO ratings (key, hash, favourite, rating)
-         SELECT ?2, ?2,
-             favourite AND NOT EXISTS (SELECT 1 FROM stamps WHERE key = 'favourite/' || ?2),
-             CASE WHEN NOT EXISTS (SELECT 1 FROM stamps WHERE key = 'rating/' || ?2) THEN rating END
-         FROM ratings WHERE key = ?1
-         ON CONFLICT (key) DO UPDATE SET favourite = max(favourite, excluded.favourite),
-             rating = coalesce(rating, excluded.rating)",
-        [old, new],
-    )?;
-    conn.execute(
-        "DELETE FROM ratings WHERE key = ?1 OR (key = ?2 AND favourite = 0 AND rating IS NULL)",
-        [old, new],
-    )?;
-    for field in ["favourite/", "rating/"] {
-        let (old, new) = (format!("{field}{old}"), format!("{field}{new}"));
-        conn.execute(
-            "UPDATE OR IGNORE stamps SET key = ?2 WHERE key = ?1",
-            [&old, &new],
-        )?;
-        conn.execute("DELETE FROM stamps WHERE key = ?1", [&old])?;
-    }
     Ok(())
 }
 
