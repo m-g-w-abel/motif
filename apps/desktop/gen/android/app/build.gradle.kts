@@ -18,7 +18,9 @@ android {
     compileSdk = 37
     namespace = "io.github.mgwabel.motif"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
+        // The UI reaches its own engine at ws://127.0.0.1 and others at their LAN addresses, which
+        // a network security config can't list as a range: blocked, a release build has no engine.
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "io.github.mgwabel.motif"
         minSdk = 26
         targetSdk = 37
@@ -40,7 +42,6 @@ android {
             // Tauri writes this from tauri.conf.json's debugApplicationIdSuffix: debug builds are
             // debug-signed, so they can't update the release app; their own id lets both be installed.
             applicationIdSuffix = ".dev"
-            manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false

@@ -456,8 +456,8 @@ tag `vX.Y.Z` (the version in both `Cargo.toml` and
 `apps/desktop/tauri.conf.json`) runs
 `.github/workflows/release.yml`: it builds the signed arm64 APKs of Motif and
 the add-on into a draft GitHub release, which you then publish. Run by hand
-(Actions → Release → Run workflow), it only builds the chosen branch, to try a
-workflow change before tagging. It signs with
+(Actions → Release → Run workflow), it only builds the chosen branch and keeps
+the APKs with the run for a week, to try them before tagging. It signs with
 the repository secrets `MOTIF_KEYSTORE_BASE64` (`base64 -w0` of the keystore),
 `MOTIF_KEYSTORE_PASSWORD`, `MOTIF_KEY_ALIAS` and `MOTIF_KEY_PASSWORD`. A local
 release build signs only if `MOTIF_KEYSTORE` and those three are set. Debug
