@@ -350,6 +350,19 @@ export function withToken(url: string): string {
   return token ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}` : url;
 }
 
+/** Whether what goes to `url` can be read on the network: neither encrypted nor staying on this device (as the tunnel's loopback proxy does). */
+function inClear(url: string): boolean {
+  const { protocol, hostname } = new URL(url);
+  return protocol === 'ws:' && !/^(127\.\d+\.\d+\.\d+|\[::1\]|(.+\.)?localhost)$/.test(hostname);
+}
+
+/** Whether `message` holds a password, token or cookies to sign in with (signing out sends an empty one). */
+function holdsLogin(message: ClientMessage): boolean {
+  if ('set_source' in message) return !!message.set_source.sign_in || !!message.set_source.add_server;
+  if ('changes' in message) return Object.values(message.changes).some((c) => !!c && typeof c === 'object' && 'sign_in' in c && !!c.sign_in);
+  return 'pairing' in message && message.pairing.type === 'set_mpd_password' && !!message.pairing.password;
+}
+
 /** This device's own engine: the embedded one under Tauri, else the page's host. */
 async function ownEngineUrl(): Promise<string> {
   if ('__TAURI_INTERNALS__' in window) {
@@ -527,15 +540,7 @@ export class EngineClient {
   }
 
   #setting(message: (id: number) => ClientMessage): void {
-    const socket = this.#socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      this.error = 'not connected to the engine';
-      return;
-    }
-    const id = this.#nextId++;
-    socket.send(JSON.stringify(message(id)));
-    this.#awaiting();
-    new Promise<void>((resolve, reject) => this.#pending.set(id, { resolve, reject })).catch((e: Error) => (this.error = e.message));
+    this.#request(message).catch((e: Error) => (this.error = e.message));
   }
 
   /** Whether this connection may do what needs `scope`. */
@@ -599,9 +604,36 @@ export class EngineClient {
     const socket = this.#socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error('not connected to the engine'));
     const id = this.#nextId++;
-    socket.send(JSON.stringify(build(id)));
+    const message = build(id);
+    if (this.#inClear && holdsLogin(message)) return this.#sendEncrypted(message);
+    socket.send(JSON.stringify(message));
     this.#awaiting();
     return new Promise<void>((resolve, reject) => this.#pending.set(id, { resolve, reject }));
+  }
+
+  /** Whether the connection in use can be read on the network ({@link inClear}). */
+  #inClear = false;
+
+  /** Sends one message over the tunnel, which is encrypted, while the rest goes over the LAN; settles as {@link #request} does. */
+  async #sendEncrypted(message: ClientMessage): Promise<void> {
+    if (!canTunnel()) throw new Error("not sent: this page's connection isn't encrypted. Sign in from the Motif app, or on that device itself");
+    const socket = new WebSocket(withToken(await this.#url({ kind: 'tunnel' })));
+    const timeout = setTimeout(() => socket.close(), TUNNEL_TIMEOUT_MS);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.onopen = () => socket.send(JSON.stringify(message));
+        socket.onmessage = (e) => {
+          const answer = JSON.parse(e.data as string) as ServerMessage;
+          if (answer.type !== 'response' || answer.id !== message.id) return;
+          if (answer.error === null) resolve();
+          else reject(new Error(answer.error));
+        };
+        socket.onclose = () => reject(new Error('no answer over the encrypted connection to that device: try again'));
+      });
+    } finally {
+      clearTimeout(timeout);
+      socket.close();
+    }
   }
 
   /** Asks the library a question. */
@@ -742,6 +774,7 @@ export class EngineClient {
     // A guest goes the way its join found; a lost one joins again first, which finds the way anew.
     const route: Route = guest ? (guest.tunnel ? { kind: 'tunnel' } : { kind: 'lan', address: guest.address }) : routeAt(engines.current, this.#attempts, canTunnel());
     this.#attempts++;
+    this.#inClear = false;
     try {
       if (guest?.tunnel && link) {
         // The static guest page: over its iroh link; covers through its service worker.
@@ -762,6 +795,7 @@ export class EngineClient {
         socket = remote.socket(withToken('/ws'));
       } else {
         const url = await this.#url(route);
+        this.#inClear = inClear(url);
         this.httpBase = url.replace(/^ws/, 'http').replace(/\/ws$/, '');
         socket = new WebSocket(withToken(url));
       }
