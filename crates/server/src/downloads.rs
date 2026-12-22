@@ -49,7 +49,15 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
         let planned = {
             let library = library.clone();
             let quality = pairing.download_quality();
-            tokio::task::spawn_blocking(move || library.download_plan(quality)).await
+            // Not while songs download: a file just saved isn't noted as a copy yet.
+            let idle = flying.is_empty();
+            tokio::task::spawn_blocking(move || {
+                if idle && let Err(err) = library.adopt_copies() {
+                    tracing::warn!(%err, "can't take back earlier downloads");
+                }
+                library.download_plan(quality)
+            })
+            .await
         };
         let plan = match planned {
             Ok(Ok(plan)) => plan,
@@ -526,6 +534,51 @@ mod tests {
                 .find(&remote)
                 .is_none_or(|p| p.to_string_lossy().starts_with("remote:"))
         );
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_the_database_forgot_is_taken_back() {
+        // Titled: a copy is known again by its tags.
+        let mut file = wav(3);
+        file.extend_from_slice(b"LIST\x10\0\0\0INFOINAM\x04\0\0\0Song");
+        let size = (file.len() as u32 - 8).to_le_bytes();
+        file[4..8].copy_from_slice(&size);
+        let (library, _pairing, dirs) =
+            linked_at("adopt", &[("a.wav", file)], Some(Quality::Opus128)).await;
+        let remote = crate::files::tests::tracks(&library).remove(0);
+        let set = |downloaded| LibraryQuery::SetDownloaded {
+            member: Downloadable::Track {
+                path: remote.id.clone(),
+            },
+            downloaded,
+            quality: None,
+        };
+        library.query(set(true)).unwrap();
+        until("downloaded", || downloaded(&library).len() == 1).await;
+        until("none waiting", || library.status().downloads.waiting == 0).await;
+        let copy = downloaded(&library).remove(0);
+        let encoded = std::fs::read(&copy).unwrap();
+        library.query(set(false)).unwrap();
+        until("deleted", || !copy.exists()).await;
+
+        // The file alone, as a new install finds it.
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, &encoded).unwrap();
+        library.query(LibraryQuery::Rescan).unwrap();
+        let held = || match library.query(LibraryQuery::Downloaded).unwrap() {
+            protocol::QueryResult::Downloaded { members, .. } => members.len(),
+            other => panic!("{other:?}"),
+        };
+        until("taken back", || held() == 1).await;
+        until("plays from here", || {
+            library.find(&remote).as_deref() == Some(copy.as_path())
+        })
+        .await;
+        assert_eq!(std::fs::read(&copy).unwrap(), encoded, "not fetched again");
+        assert_eq!(downloaded(&library).len(), 1);
         for dir in dirs {
             let _ = std::fs::remove_dir_all(dir);
         }
