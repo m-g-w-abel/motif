@@ -2239,6 +2239,15 @@ pub(crate) mod tests {
         pair_while(library, pace, Arc::default()).await
     }
 
+    /// Slow enough (3 s to chunk 10) that a test can cut the link before the
+    /// reader has fetched ahead to what it reads next.
+    fn slow() -> Option<Pace> {
+        Some(Pace {
+            rate: 200_000,
+            ..Default::default()
+        })
+    }
+
     /// [`pair`], the reader linked unless `unlinked`.
     async fn pair_while(
         library: Library,
@@ -2277,7 +2286,7 @@ pub(crate) mod tests {
         let (library, dir) = library("unlinked", &[("a.wav", wav(5))]).await;
         let id = ids(&library)[0];
         let unlinked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (owner, reader) = pair_while(library, None, unlinked.clone()).await;
+        let (owner, reader) = pair_while(library, slow(), unlinked.clone()).await;
         let stream = open(&owner, &reader, id).await.unwrap();
         unlinked.store(true, std::sync::atomic::Ordering::Relaxed);
         let (_, read) = blocking(stream, |r| read_at(r, 10 * CHUNK, 10)).await;
@@ -2634,7 +2643,7 @@ pub(crate) mod tests {
         let file = wav(5);
         let (library, dir) = library("redial", &[("a.wav", file)]).await;
         let id = ids(&library)[0];
-        let (owner, reader) = pair(library, None).await;
+        let (owner, reader) = pair(library, slow()).await;
         // Unlinked since it opened.
         let linked = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let (net, at, still) = (reader.clone(), loopback(&owner), linked.clone());
@@ -2659,7 +2668,7 @@ pub(crate) mod tests {
         let (stream, read) = blocking(stream, |r| read_at(r, 10 * CHUNK, 10)).await;
         read.expect_err("read from a closed engine");
         let started = Instant::now();
-        let (_, read) = blocking(stream, |r| read_at(r, 20 * CHUNK, 10)).await;
+        let (_, read) = blocking(stream, |r| read_at(r, 12 * CHUNK, 10)).await;
         read.expect_err("read from a closed engine");
         assert!(started.elapsed() < Duration::from_secs(1), "dialled again");
         let _ = std::fs::remove_dir_all(dir);
