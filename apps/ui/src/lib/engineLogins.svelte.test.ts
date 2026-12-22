@@ -30,7 +30,7 @@ class FakeSocket {
   }
 }
 
-const invoke = vi.fn(async (command: string) => (command === 'tunnel' ? '127.0.0.1:4000' : command === 'engine_url' ? 'ws://127.0.0.1:7700/ws' : null));
+const invoke = vi.fn(async (command: string): Promise<string | null> => (command === 'tunnel' ? '127.0.0.1:4000' : command === 'engine_url' ? 'ws://127.0.0.1:7700/ws' : null));
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }));
 
 const store = (): Storage => {
@@ -117,10 +117,67 @@ describe('logins', () => {
     expect(holdsLogin(socket)).toBe(true);
   });
 
-  it('are not in signing out or switching a source, which go over the LAN', async () => {
-    const { client, socket } = await appOnLan();
+  it('go straight to a page served encrypted', async () => {
+    location.host = 'desk.example.org';
+    location.protocol = 'https:';
+    const { client, socket } = await connected();
+    location.protocol = 'http:';
+    client.setSource({ source: 'yt', sign_in: LOGIN });
+    expect(holdsLogin(socket)).toBe(true);
+  });
+
+  it('are not in signing out, switching a source or signing in through a browser, which go over the LAN', async () => {
+    location.host = '192.168.1.5:7700';
+    const { client, socket } = await connected();
     client.setSource({ source: 'yt', sign_in: '' });
     client.setSource({ source: 'yt', enabled: false });
-    expect(socket.sent.filter((m) => 'set_source' in m)).toHaveLength(2);
+    client.setSource({ source: 'yt', sign_in: 'browser:firefox' });
+    client.setIntegrations({ lastfm: { sign_in: 'browser' } } as never);
+    expect(socket.sent).toHaveLength(4);
+    expect(client.error).toBeNull();
+  });
+
+  /** A login on its way: the tunnel's socket. */
+  const sending = async (client: InstanceType<typeof mod.EngineClient>) => {
+    client.setSource({ source: 'server', add_server: { url: 'nas', user: 'me', password: LOGIN } });
+    await vi.waitFor(() => expect(FakeSocket.all).toHaveLength(2));
+    return FakeSocket.all[1];
+  };
+
+  it('wait as long as the device takes to answer, for their own answer', async () => {
+    const { client } = await appOnLan();
+    vi.useFakeTimers();
+    const tunnel = await sending(client);
+    tunnel.open();
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.useRealTimers();
+    tunnel.push({ type: 'response', id: 9999, error: 'not this one' });
+    await new Promise((r) => setTimeout(r));
+    expect(client.error).toBeNull();
+    expect(tunnel.readyState).toBe(FakeSocket.OPEN);
+    tunnel.push({ type: 'response', id: tunnel.sent[0].id, error: null });
+    await vi.waitFor(() => expect(tunnel.readyState).toBe(FakeSocket.CLOSED));
+    expect(client.error).toBeNull();
+  });
+
+  it('give up on a tunnel that never opens', async () => {
+    const { client } = await appOnLan();
+    vi.useFakeTimers();
+    client.setSource({ source: 'yt', sign_in: LOGIN });
+    await vi.advanceTimersByTimeAsync(20_000);
+    vi.useRealTimers();
+    expect(client.error).toMatch(/encrypted/);
+  });
+
+  it('say why there is no tunnel, and never take one in clear', async () => {
+    const { client, socket } = await appOnLan();
+    invoke.mockRejectedValueOnce('not linked');
+    client.setSource({ source: 'yt', sign_in: LOGIN });
+    await vi.waitFor(() => expect(client.error).toBe('not linked'));
+    client.error = null;
+    invoke.mockResolvedValueOnce('192.168.1.9:7700');
+    client.setSource({ source: 'yt', sign_in: LOGIN });
+    await vi.waitFor(() => expect(client.error).toMatch(/encrypted/));
+    expect(FakeSocket.all).toEqual([socket]);
   });
 });

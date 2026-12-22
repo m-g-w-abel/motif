@@ -356,10 +356,13 @@ function inClear(url: string): boolean {
   return protocol === 'ws:' && !/^(127\.\d+\.\d+\.\d+|\[::1\]|(.+\.)?localhost)$/.test(hostname);
 }
 
-/** Whether `message` holds a password, token or cookies to sign in with (signing out sends an empty one). */
+/** Whether a `sign_in` is a login: signing out sends an empty one, and signing in through a browser only says so, or which one. */
+const isLogin = (signIn: string | null | undefined) => !!signIn && !/^browser(:[a-z]+)?$/.test(signIn);
+
+/** Whether `message` holds a password, token or cookies to sign in with. */
 function holdsLogin(message: ClientMessage): boolean {
-  if ('set_source' in message) return !!message.set_source.sign_in || !!message.set_source.add_server;
-  if ('changes' in message) return Object.values(message.changes).some((c) => !!c && typeof c === 'object' && 'sign_in' in c && !!c.sign_in);
+  if ('set_source' in message) return isLogin(message.set_source.sign_in) || !!message.set_source.add_server;
+  if ('changes' in message) return Object.values(message.changes).some((c) => !!c && typeof c === 'object' && 'sign_in' in c && isLogin(c.sign_in));
   return 'pairing' in message && message.pairing.type === 'set_mpd_password' && !!message.pairing.password;
 }
 
@@ -616,12 +619,20 @@ export class EngineClient {
 
   /** Sends one message over the tunnel, which is encrypted, while the rest goes over the LAN; settles as {@link #request} does. */
   async #sendEncrypted(message: ClientMessage): Promise<void> {
-    if (!canTunnel()) throw new Error("not sent: this page's connection isn't encrypted. Sign in from the Motif app, or on that device itself");
-    const socket = new WebSocket(withToken(await this.#url({ kind: 'tunnel' })));
+    const refusal = "not sent: the connection isn't encrypted. Sign in from the Motif app, or on that device itself";
+    if (!canTunnel()) throw new Error(refusal);
+    // Tauri rejects with plain strings.
+    const url = await this.#url({ kind: 'tunnel' }).catch((e: unknown) => Promise.reject(e instanceof Error ? e : new Error(String(e))));
+    if (inClear(url)) throw new Error(refusal);
+    const socket = new WebSocket(withToken(url));
     const timeout = setTimeout(() => socket.close(), TUNNEL_TIMEOUT_MS);
     try {
       await new Promise<void>((resolve, reject) => {
-        socket.onopen = () => socket.send(JSON.stringify(message));
+        socket.onopen = () => {
+          // Signing in to a slow server can take the device longer.
+          clearTimeout(timeout);
+          socket.send(JSON.stringify(message));
+        };
         socket.onmessage = (e) => {
           const answer = JSON.parse(e.data as string) as ServerMessage;
           if (answer.type !== 'response' || answer.id !== message.id) return;
