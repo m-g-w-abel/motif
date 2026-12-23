@@ -9,13 +9,17 @@ use library::{
 };
 use net::Connection;
 
-use crate::sync::{blocking, done, read, write};
+use crate::{
+    Pairing,
+    sync::{blocking, done, read, write},
+};
 
 /// Changes per page: a few hundred KB of JSON.
 const PAGE: u32 = 1000;
 
 /// Runs an exchange on `conn`, which this end dialled or accepted.
 pub(crate) async fn session(
+    pairing: &Pairing,
     library: &Library,
     conn: &Connection,
     dialled: bool,
@@ -50,8 +54,8 @@ pub(crate) async fn session(
             let page: Page = read(&mut recv).await?;
             let end = page.changes.is_empty();
             // The last, empty page too: from a new library, it clears the old.
-            let of = peer.clone();
-            blocking(library, move |l| l.merge_catalog(&of, page)).await?;
+            let (pairing, of) = (pairing.clone(), peer.clone());
+            blocking(library, move |l| merge(&pairing, l, &of, page)).await?;
             if end {
                 return Ok(());
             }
@@ -59,4 +63,44 @@ pub(crate) async fn session(
     };
     tokio::try_join!(give, take)?;
     done(conn, send, recv, dialled).await
+}
+
+/// Applies `page` of the catalog of the engine with key `of`. Syncing with it
+/// may have stopped, and its catalog been dropped, while the page was on its
+/// way: then it goes again.
+fn merge(pairing: &Pairing, library: &Library, of: &str, page: Page) -> library::Result<()> {
+    library.merge_catalog(of, page)?;
+    if !pairing.syncs_with(of) {
+        let syncing: Vec<String> = pairing.syncing().into_iter().map(|(key, _)| key).collect();
+        library.keep_catalogs(&syncing)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_still_arriving_when_syncing_stops_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("motif-late-page-{}", std::process::id()));
+        let library = Library::open(&dir).unwrap();
+        let (pairing, other) = (Pairing::in_memory(), Pairing::in_memory());
+        let key = other.engine_key();
+        pairing.link("A", key, &[]).unwrap();
+        let page = || Page {
+            epoch: "e".into(),
+            from: 0,
+            changes: vec![],
+        };
+        let held = || library.catalog_seen(key).unwrap().epoch;
+        merge(&pairing, &library, key, page()).unwrap();
+        assert_eq!(held().as_deref(), Some("e"));
+        // Told to stop, and dropped, while the next page was on its way.
+        pairing.set_sync_there(key, false);
+        library.keep_catalogs(&[]).unwrap();
+        merge(&pairing, &library, key, page()).unwrap();
+        assert_eq!(held(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

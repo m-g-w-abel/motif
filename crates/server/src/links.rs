@@ -212,10 +212,10 @@ async fn keep_links(
                         tasks.spawn(keep(net.clone(), pairing.clone(), links.clone(), library, conn, dialler));
                     }
                     (Alpn::Sync | Alpn::Catalog, Some(library)) => {
-                        let library = library.clone();
+                        let (pairing, library) = (pairing.clone(), library.clone());
                         tasks.spawn(async move {
                             let done = match alpn {
-                                Alpn::Catalog => catalog::session(&library, &conn, false).await,
+                                Alpn::Catalog => catalog::session(&pairing, &library, &conn, false).await,
                                 _ => sync::session(&library, &conn, false).await,
                             };
                             if let Err(err) = done {
@@ -433,35 +433,50 @@ async fn keep(
     };
     match net::hello(&conn, &mine).await {
         Ok(Hello { addr, name, sync }) => {
-            pairing.set_sync_there(&key, sync);
-            pairing.met(&key, addr, name.as_deref());
+            if let Some(_live) = live(&links, &key, &conn) {
+                pairing.set_sync_there(&key, sync);
+                pairing.met(&key, addr, name.as_deref());
+            }
         }
         Err(err) => tracing::debug!(%key, %err, "iroh: no hello"),
     }
     // Both ways or not at all; either end saying otherwise meets again.
     let library = library.filter(|_| pairing.syncs_with(&key));
     tokio::select! {
-        () = net::follow_reach(&conn, |reach| {
-            pairing.set_reach(&key, reach);
-            // shortcut: read when the reach changes, so a direct link moving between LAN and internet is seen at its next change.
-            pairing.set_on_lan(&key, net::route(&conn) == protocol::Route::Lan);
-        }) => {}
+        () = net::follow_reach(&conn, |reach| show_reach(&pairing, &links, &key, &conn, reach)) => {}
         () = keep_in_step(&net, &pairing, library.as_ref(), &key, Alpn::Sync) => {}
         () = keep_in_step(&net, &pairing, library.as_ref(), &key, Alpn::Catalog) => {}
     }
-    let mut shared = lock(&links);
-    if shared
-        .live
-        .get(&key)
-        .is_some_and(|l| l.conn.stable_id() == conn.stable_id())
-    {
+    if let Some(mut shared) = live(&links, &key, &conn) {
         shared.live.remove(&key);
         pairing.set_reach(&key, Reach::Unreachable);
     }
-    drop(shared);
     if net::refused(&conn) {
         unlinked_by(&pairing, &key);
     }
+}
+
+/// The links while `conn` is still the one kept with `key`: once replaced
+/// or closed, what it says of that engine is out of date.
+fn live<'a>(
+    links: &'a Mutex<Links>,
+    key: &str,
+    conn: &Connection,
+) -> Option<std::sync::MutexGuard<'a, Links>> {
+    let links = lock(links);
+    let kept = links.live.get(key)?.conn.stable_id() == conn.stable_id();
+    kept.then_some(links)
+}
+
+/// Shows how the engine with `key` is reached over `conn`, unless another
+/// link took its place: a closed one reaches nobody.
+fn show_reach(pairing: &Pairing, links: &Mutex<Links>, key: &str, conn: &Connection, reach: Reach) {
+    let Some(_live) = live(links, key, conn) else {
+        return;
+    };
+    pairing.set_reach(key, reach);
+    // shortcut: read when the reach changes, so a direct link moving between LAN and internet is seen at its next change.
+    pairing.set_on_lan(key, net::route(conn) == protocol::Route::Lan);
 }
 
 /// What linked engines tell each other on meeting.
@@ -515,7 +530,7 @@ async fn keep_in_step(
             let synced = match net.connect(key, &addr, alpn).await {
                 Ok(conn) => {
                     let done = match alpn {
-                        Alpn::Catalog => catalog::session(library, &conn, true).await,
+                        Alpn::Catalog => catalog::session(pairing, library, &conn, true).await,
                         _ => sync::session(library, &conn, true).await,
                     };
                     if net::is_sync_off(&conn) {
@@ -676,6 +691,49 @@ mod tests {
         })
         .await
         .unwrap_or_else(|_| panic!("timed out: {what}"));
+    }
+
+    /// Both dialled at once and one closed as the duplicate: reaching
+    /// nobody, it must not say so of the engine the other link reaches.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_replaced_link_no_longer_says_how_its_engine_is_reached() {
+        let (a, b) = (Pairing::in_memory(), Pairing::in_memory());
+        for p in [&a, &b] {
+            p.command(protocol::PairingCommand::SetInternet { allowed: false })
+                .unwrap();
+        }
+        a.link("B", b.engine_key(), &[]).unwrap();
+        b.link("A", a.engine_key(), &[]).unwrap();
+        let bind = async |p: &Pairing| {
+            let relays = p.wanted_relays().unwrap();
+            Net::bind(p.secret(), 0, &relays, Arc::new(|_, _| true))
+                .await
+                .unwrap()
+        };
+        let (net_a, net_b) = (bind(&a).await, bind(&b).await);
+        let key = b.engine_key();
+        let dial = async || {
+            let at = net_b.addr();
+            let dialled = net_a.connect(key, &at, Alpn::Link);
+            tokio::time::timeout(Duration::from_secs(10), dialled)
+                .await
+                .expect("timed out")
+                .unwrap()
+        };
+        let (old, new) = (dial().await, dial().await);
+        let links = Mutex::new(Links::default());
+        let kept = Live {
+            conn: new.clone(),
+            dialler: net_a.key(),
+            announced: true,
+        };
+        lock(&links).live.insert(key.to_owned(), kept);
+        show_reach(&a, &links, key, &new, Reach::Direct);
+        old.close(0u32.into(), b"duplicate");
+        show_reach(&a, &links, key, &old, Reach::Unreachable);
+        assert_eq!(a.reach(key), Reach::Direct);
+        show_reach(&a, &links, key, &new, Reach::Relayed);
+        assert_eq!(a.reach(key), Reach::Relayed);
     }
 
     #[tokio::test(flavor = "multi_thread")]
