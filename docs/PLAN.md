@@ -1641,7 +1641,10 @@ is open, or Other devices is on with a device paired and some Wi-Fi trusted.
 It stays up away from that Wi-Fi, since Android wouldn't let it start again
 on coming home. The location type keeps "while in use" Location, so new
 connections are named too; the same connection also keeps the name it had.
-No wake or Wi-Fi lock is held. Battery cost not measured.
+No wake or Wi-Fi lock is held. Checked on the Sony (Android 15), nothing
+playing: answered in the background, screen off and in forced deep Doze on
+simulated battery, then for the user unplugged and asleep for 10 minutes, and
+after Wi-Fi went off and on in the background. Battery cost not measured.
 
 ### Streaming spike (#371, 2026-12-12)
 
