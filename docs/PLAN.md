@@ -1632,6 +1632,20 @@ answers 503 with `Connection: close` to any LAN request while it is closed.
 MPD stays on loopback off a trusted network too. Android 9
 and older report no Wi-Fi names to the callback, so they stay off the LAN.
 
+**Reachable in the background (2026-12-23).** With nothing playing or paused
+no foreground service ran, so Android froze the app (#119) and paired devices
+lost it; and in the background Android leaves the SSID out of the network
+callback, which closed the LAN even while playing. `ReachService.kt`
+(`connectedDevice|location`) now runs while `Wifi::keeps_reachable`: the LAN
+is open, or Other devices is on with a device paired and some Wi-Fi trusted.
+It stays up away from that Wi-Fi, since Android wouldn't let it start again
+on coming home. The location type keeps "while in use" Location, so new
+connections are named too; the same connection also keeps the name it had.
+No wake or Wi-Fi lock is held. Checked on the Sony (Android 15), nothing
+playing: answered in the background, screen off and in forced deep Doze on
+simulated battery, then for the user unplugged and asleep for 10 minutes, and
+after Wi-Fi went off and on in the background. Battery cost not measured.
+
 ### Streaming spike (#371, 2026-12-12)
 
 Branch `claude/spike-371-21e41a` (not for merging): `spike/sources/` is a

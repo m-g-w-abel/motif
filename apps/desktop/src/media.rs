@@ -84,6 +84,7 @@ pub fn start<R: Runtime>(
     wifi: std::sync::Arc<crate::wifi::Wifi>,
 ) {
     let kotlin = kotlin.0.clone();
+    start_reach(pairing.clone(), wifi.clone());
     let net = pairing.clone();
     let metered = Channel::<serde_json::Value>::new(move |body| {
         if let InvokeResponseBody::Json(json) = body {
@@ -231,6 +232,39 @@ fn start_downloads(library: Library, pairing: server::Pairing) {
             tokio::select! {
                 changed = status.changed() => if changed.is_err() { return },
                 changed = net.changed() => if changed.is_err() { return },
+            }
+        }
+    });
+}
+
+/// Keeps the app going in the background while other devices should reach it (`ReachService.kt`).
+fn start_reach(pairing: server::Pairing, wifi: std::sync::Arc<crate::wifi::Wifi>) {
+    let (changes, rx) = std::sync::mpsc::channel::<bool>();
+    // Its own thread, as JNI calls block. Not a plugin call: those hang once the activity is gone.
+    let spawned = std::thread::Builder::new()
+        .name("media-reach".into())
+        .spawn(move || {
+            for on in rx {
+                if let Err(err) = android_jni::keep_reachable(on) {
+                    tracing::warn!(%err, "other devices may lose the phone in the background");
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, "other devices may lose the phone in the background");
+        return;
+    }
+    tokio::spawn(async move {
+        let mut state = pairing.subscribe();
+        let mut sent = false;
+        loop {
+            let on = wifi.keeps_reachable(&state.borrow_and_update());
+            if on != sent {
+                sent = on;
+                let _ = changes.send(on);
+            }
+            if state.changed().await.is_err() {
+                return;
             }
         }
     });

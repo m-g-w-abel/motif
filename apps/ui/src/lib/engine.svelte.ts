@@ -359,6 +359,9 @@ function inClear(url: string): boolean {
 /** Whether a `sign_in` is a login: signing out sends an empty one, and signing in through a browser only says so, or which one. */
 const isLogin = (signIn: string | null | undefined) => !!signIn && !/^browser(:[a-z]+)?$/.test(signIn);
 
+/** The engines linked to `pairing`'s, by key and name, to tell when they change. */
+const linkedTo = (pairing: PairingState | null) => JSON.stringify(pairing?.linked.map((e) => [e.key, e.name]));
+
 /** Whether `message` holds a password, token or cookies to sign in with. */
 function holdsLogin(message: ClientMessage): boolean {
   if ('set_source' in message) return isLogin(message.set_source.sign_in) || !!message.set_source.add_server;
@@ -1012,7 +1015,10 @@ export class EngineClient {
           this.scopes = message.event.scopes;
           if (this.scopes.includes('sync')) void this.#link();
         } else if (message.event.type === 'pairing') {
+          const before = linkedTo(this.pairing);
           this.pairing = message.event.state;
+          // A device that paired with (or unlinked from) this app's engine by itself: listed without a restart.
+          if (engines.current.id === LOCAL_ID && !engines.guest && linkedTo(this.pairing) !== before) void engines.sync();
         } else if (message.event.type === 'jam') {
           const { host, guests, rules, listen_along, linked } = message.event;
           this.jamView = { host, guests, rules, listen_along, linked };

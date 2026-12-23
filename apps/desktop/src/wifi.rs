@@ -86,6 +86,15 @@ impl Wifi {
         self.lock().0.clone()
     }
 
+    /// Whether to keep the app going in the background so other devices reach it (`ReachService.kt`).
+    /// Also away from the trusted Wi-Fi: Android refuses to start the service from the background,
+    /// so stopped there, the phone would stay out of reach on coming home until it is opened.
+    #[cfg(any(test, target_os = "android"))]
+    pub fn keeps_reachable(&self, pairing: &protocol::PairingState) -> bool {
+        let lan = &pairing.lan;
+        lan.open || lan.allowed && !pairing.devices.is_empty() && !self.lock().0.is_empty()
+    }
+
     /// Trusts network `ssid`, or forgets it; where the LAN may open now. Safe to repeat.
     pub fn trust(&self, ssid: &str, trusted: bool) -> LanNetwork {
         let mut inner = self.lock();
@@ -242,6 +251,31 @@ mod tests {
         assert_eq!(wifi.trust("Home-5G", false), LanNetwork::Untrusted);
         assert!(!wifi.now().trusted);
         assert!(wifi.trusted().is_empty());
+    }
+
+    #[test]
+    fn it_stays_reachable_only_for_paired_devices_on_some_trusted_wifi() {
+        let mut state = protocol::PairingState::default();
+        let wifi = Wifi::open(None);
+        wifi.trust("Home-5G", true);
+        state.lan.allowed = true;
+        assert!(!wifi.keeps_reachable(&state), "nobody paired");
+        state.devices.push(protocol::PairedDevice {
+            id: "desk".into(),
+            name: "Desk".into(),
+            public_key: None,
+            scopes: Vec::new(),
+            paired_at_ms: 0,
+            last_seen_ms: None,
+        });
+        assert!(wifi.keeps_reachable(&state), "closed LAN: away from home");
+        state.lan.allowed = false;
+        assert!(!wifi.keeps_reachable(&state), "switched off");
+        state.lan.open = true;
+        assert!(wifi.keeps_reachable(&state), "a jam opened it");
+        (state.lan.open, state.lan.allowed) = (false, true);
+        wifi.trust("Home-5G", false);
+        assert!(!wifi.keeps_reachable(&state), "no Wi-Fi it could open on");
     }
 
     #[test]
