@@ -2918,6 +2918,16 @@ mod tests {
             assert!(closed_soon(&conn).await, "let in after the end");
         }
 
+        // Started while the last session's endpoint shuts down, its port would
+        // still be the one shown: wait for it to go.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while pairing.iroh_port().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the endpoint outlived its last session");
+
         // Blocked: refused at the gate, in later sessions too.
         pairing.command(protocol::PairingCommand::StartJam).unwrap();
         let mut port = None;
