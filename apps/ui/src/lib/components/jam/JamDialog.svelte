@@ -64,6 +64,8 @@
   // The static internet page (#336) reaches the host over the relay: a guest on the host's Wi-Fi does better on its page.
   let internetPage = $state(false);
   if (!('__TAURI_INTERNALS__' in window)) void WebLink.available().then((yes) => (internetPage = yes));
+  // The guest says which it is: an HTTPS page can't probe the host's plain-HTTP address first.
+  const hostPage = $derived(internetPage && views.jamTicket?.lan[0] ? jamLink(views.jamTicket, null) : null);
 
   function backFromJoin() {
     joining = false;
@@ -191,12 +193,7 @@
           {@const t = views.jamTicket}
           <!-- The internet page reaches the host over iroh, not at its LAN address. -->
           {@const onLan = t.lan[0] && ('__TAURI_INTERNALS__' in window || t.lan.includes(location.host))}
-          <p class="hint">Join the jam at {onLan ? t.lan[0] : 'a host away from home'}.</p>
-          {#if internetPage && t.lan[0]}
-            <!-- A plain navigation: an HTTPS page can't probe the host's plain-HTTP address first. -->
-            <p class="hint">On the same Wi-Fi as the host? Its own page plays along at full quality.</p>
-            <a class="button open" href={jamLink(t, null)}>Open the host's page</a>
-          {/if}
+          {#if !hostPage}<p class="hint">Join the jam at {onLan ? t.lan[0] : 'a host away from home'}.</p>{/if}
           {#if inApp}
             <a class="button primary open" href={inApp}>Open in Motif</a>
             <p class="hint">Or join in this browser:</p>
@@ -216,11 +213,18 @@
           <p class="error" role="alert">Motif isn't allowed to use the camera. Allow it in Android's settings: Permissions → Camera.</p>
         {/if}
         {#if joinError}<p class="error selectable" role="alert">{joinError}</p>{/if}
+        {#if hostPage}
+          <p class="hint">Are you on the same Wi-Fi as the host? There the jam plays at full quality. If that page doesn't open, come back and pick the other.</p>
+          <div class="where">
+            <a class="button open" class:primary={!inApp} href={hostPage}>I'm on the same Wi-Fi</a>
+            <button class="button" class:primary={!inApp} disabled={!name.trim() || busy}>{busy ? 'Joining…' : "I'm somewhere else"}</button>
+          </div>
+        {/if}
         <div class="actions">
           <button type="button" class="button" onclick={backFromJoin}>Back</button>
           {#if cameraDenied}<button type="button" class="button" onclick={openAppSettings}>Open settings</button>{/if}
           {#if isAndroid && !views.jamTicket}<button type="button" class="button" onclick={scan}>Scan QR</button>{/if}
-          <button class="button primary" disabled={!ticket || !name.trim() || busy}>{busy ? 'Joining…' : 'Join'}</button>
+          {#if !hostPage}<button class="button primary" disabled={!ticket || !name.trim() || busy}>{busy ? 'Joining…' : 'Join'}</button>{/if}
         </div>
       </form>
     {:else if !session || !options}
@@ -463,6 +467,18 @@
     place-items: center;
     text-decoration: none;
     color: inherit;
+  }
+
+  .where {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-2);
+  }
+
+  .where > .button {
+    height: auto;
+    min-height: 44px;
+    text-align: center;
   }
 
   .trust {

@@ -1610,8 +1610,8 @@ pairing code) only on a trusted Wi-Fi, and lists and accepts only that
 Wi-Fi interface's addresses, so mobile data never reaches a ticket (the
 first build gated only jams; the phone test found tickets carrying its
 mobile-data address, since Other devices was on with paired devices). On a
-trusted Wi-Fi, browsers there reach a jam at full speed through "Open the
-host's page" instead of the relay. Networks are told apart by SSID, which Android gives only with
+trusted Wi-Fi, browsers there reach a jam at full speed through "I'm on
+the same Wi-Fi" instead of the relay. Networks are told apart by SSID, which Android gives only with
 precise Location (asked at the first trust prompt) and Location on; without
 a name, or on mobile data, the LAN stays shut. The trust list lives in the
 shell (`apps/desktop/src/wifi.rs`, `trusted-wifi.json`), not the engine: the
