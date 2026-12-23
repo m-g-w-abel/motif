@@ -1,0 +1,94 @@
+name: Jam page
+
+# Builds the guest page jam links open (scripts/build-web.sh) and publishes it to the gh-pages
+# branch, which GitHub Pages serves. The page refuses hosts on another protocol version, so a push
+# that changes it waits for the release that brings hosts the same one (or a run by hand).
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'apps/ui/**'
+      - 'crates/weblink/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'package-lock.json'
+      - 'CHANGELOG.md'
+      - 'scripts/build-web.sh'
+      - '.github/workflows/jam-page.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+  # Only builds, to see that it still does.
+  pull_request:
+    paths: ['crates/weblink/**', 'scripts/build-web.sh', '.github/workflows/jam-page.yml']
+
+concurrency:
+  group: jam-page-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+
+# Actions are pinned to commits: this job may write to the repository.
+permissions:
+  contents: write
+  pages: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The build runs other people's code (npm, build scripts): only the last step gets the token.
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Install wasm-bindgen
+        run: |
+          # The CLI must be the library's exact version.
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --version "=$version" --locked
+      - name: Build
+        run: |
+          NDK_HOME=$ANDROID_NDK_LATEST_HOME scripts/build-web.sh
+          sed -n 's/^pub const PROTOCOL_VERSION: u32 = \([0-9]*\);$/\1/p' crates/protocol/src/lib.rs > apps/ui/dist-web/protocol-version
+          test -s apps/ui/dist-web/protocol-version
+      - name: Publish
+        if: github.event_name == 'release' || (github.event_name != 'pull_request' && github.ref == 'refs/heads/master')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          page=apps/ui/dist-web
+          git fetch -q --depth 1 origin gh-pages
+          old=$(git show FETCH_HEAD:protocol-version 2> /dev/null || true)
+          new=$(cat $page/protocol-version)
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$old" ] && [ "$old" != "$new" ]; then
+            echo "::warning::Not published: protocol $new, the page is on $old. The next release publishes it, or a run by hand."
+            exit 0
+          fi
+          export GIT_INDEX_FILE=$RUNNER_TEMP/page.index
+          git --git-dir="$PWD/.git" --work-tree="$PWD/$page" add -A -f .
+          tree=$(git write-tree)
+          if [ "$tree" = "$(git rev-parse 'FETCH_HEAD^{tree}')" ]; then echo "Nothing changed."; exit 0; fi
+          export GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
+          export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
+          commit=$(git commit-tree "$tree" -p FETCH_HEAD -m "Jam page built from ${GITHUB_SHA::7}")
+          git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$commit:refs/heads/gh-pages"
+          # A push with this token doesn't start a Pages build by itself.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
+          url=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url)
+          script=$(cd $page/assets && ls index-*.js)
+          for _ in $(seq 30); do
+            if curl -s "${url}jam?$GITHUB_RUN_ID-$RANDOM" | grep -q "$script"; then echo "Live at $url"; exit 0; fi
+            sleep 10
+          done
+          echo "pushed, but $url still serves the old page after 5 minutes"; exit 1
