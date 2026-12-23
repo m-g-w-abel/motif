@@ -16,6 +16,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- DownloadService keeps downloads from linked engines going with the app closed. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- ReachService keeps paired devices able to reach the phone; Location, so the Wi-Fi keeps its name in the background. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- The yt-dlp add-on app (#382), found to run its Python (YtDlpAddOn.kt). -->
@@ -66,6 +69,11 @@
             android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".ReachService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice|location" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

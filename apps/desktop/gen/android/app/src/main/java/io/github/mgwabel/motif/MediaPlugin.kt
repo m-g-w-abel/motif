@@ -57,6 +57,7 @@ class MediaPlugin(private val activity: Activity) : Plugin(activity) {
     Background.visible(true)
     Playback.sync(activity.applicationContext)
     Downloads.resume(activity.applicationContext)
+    Reach.resume(activity.applicationContext)
   }
 
   override fun onStop(activity: AppCompatActivity) = Background.visible(false)
@@ -195,12 +196,18 @@ object Metered {
   }
 
   private var connectivity: ConnectivityManager? = null
+  /** The network last named, and its name. */
+  private var known: Pair<Network, String>? = null
 
   /** `capabilities` of `network`, the default one now; null: none. */
   @Synchronized private fun send(network: Network?, capabilities: NetworkCapabilities?) {
-    val ssid = capabilities?.let(::ssid)
+    val wifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    // Android leaves the name out while the app is in the background without [ReachService], or with
+    // Location switched off since: the same connection keeps the name it had, or the LAN would close.
+    val ssid = capabilities?.let(::ssid) ?: known?.takeIf { wifi && it.first == network }?.second
+    known = if (network != null && ssid != null) network to ssid else null
     val report = JSObject()
-      .put("wifi", capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
+      .put("wifi", wifi)
       .put("ssid", ssid)
       // The LAN opens only on this interface, so mobile data's addresses never reach a ticket.
       .put("interface", network?.let { connectivity?.getLinkProperties(it)?.interfaceName })

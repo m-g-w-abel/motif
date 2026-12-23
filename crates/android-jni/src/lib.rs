@@ -7,7 +7,8 @@
 
 #[cfg(target_os = "android")]
 pub use imp::{
-    Error, secret, set_media_volume, set_secret, show_downloads, show_media, ytdlp_add_on,
+    Error, keep_reachable, secret, set_media_volume, set_secret, show_downloads, show_media,
+    ytdlp_add_on,
 };
 
 #[cfg(target_os = "android")]
@@ -71,6 +72,19 @@ mod imp {
                     JValue::Bool(paused.into()),
                     JValue::Bool(failed.into()),
                 ],
+            )
+            .map(drop)
+        })
+    }
+
+    /// Calls `Reach.keep(context, on)` (`ReachService.kt`).
+    pub fn keep_reachable(on: bool) -> Result<()> {
+        with_class("Reach", |env, class, context| {
+            env.call_static_method(
+                class,
+                "keep",
+                "(Landroid/content/Context;Z)V",
+                &[JValue::Object(context), JValue::Bool(on.into())],
             )
             .map(drop)
         })
