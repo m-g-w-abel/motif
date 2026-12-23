@@ -497,14 +497,15 @@ cargo install wasm-bindgen-cli --version =0.2.129 --locked
 scripts/build-web.sh
 ```
 
-Publish the contents of `apps/ui/dist-web` as a static site: for GitHub Pages,
-commit them to the root of a `gh-pages` branch and set Settings → Pages →
-Source to "Deploy from a branch", `gh-pages`, `/ (root)`. Branch deploys run
-GitHub's own `pages-build-deployment`, which needs Actions enabled for the
-repository but no workflow file (Motif's CI workflow is disabled, Actions
-itself isn't). Any static host works if it serves `jam.html` at `…/jam`; set
-its address in Settings → Devices → Jam page. Republish when the protocol
-version changes: the page tells guests which side is too old.
+GitHub does that and publishes it (`.github/workflows/jam-page.yml`, to the
+`gh-pages` branch that GitHub Pages serves) whenever master changes the page.
+The page only works with hosts on its own protocol version, so a change of
+that waits for the next published release, or for Actions → Jam page → Run
+workflow.
+
+To host your own copy, serve the contents of `apps/ui/dist-web` from any
+static host that serves `jam.html` at `…/jam`, and set its address in
+Settings → Devices → Jam page.
 
 ## Licence
 
