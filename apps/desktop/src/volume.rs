@@ -23,7 +23,7 @@ impl System {
 
     /// The volume the engine should take on, unless `volume` already snaps to this step.
     pub fn to_follow(self, volume: f32) -> Option<f32> {
-        (self.step(volume) != self.index).then(|| self.index as f32 / self.max as f32)
+        (self.step(volume) != self.index).then_some(self.index as f32 / self.max as f32)
     }
 }
 
