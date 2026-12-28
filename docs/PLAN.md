@@ -393,6 +393,8 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   popular songs are the shared song list (select, swipe to queue, menus),
   whose header and footer are the rest of the page. "Show all" became "Show
   bootlegs, remixes and demos", on the page and in a section's view.
+  Its albums are the album grid's cards (`AlbumCard`): one Select mode picks
+  songs and albums together, and Add to library takes what streams of them.
 - **Album page:** albums you don't own show the MusicBrainz track list with
   what would play each row; default edition is the one matching your files,
   else the most common, with a switch.

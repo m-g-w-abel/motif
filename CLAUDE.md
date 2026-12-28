@@ -36,6 +36,14 @@ installed app's library; `MOTIF_DATA_DIR` overrides both, handy for tests).
   show one widget each, and phones use no layouts; appearance lives in client-side settings. Widgets live in
   `apps/ui/src/lib/components/widgets/` and are reused everywhere (layouts and
   the now-playing sheet); layouts only place and configure them.
+- **Reuse the shared components.** Before drawing something in the UI, look for
+  what already draws it: songs are `SongList` rows, albums and playlists
+  `AlbumCard` (`AlbumGrid` for a scrolling view of them), with covers in
+  `Artwork`; touch goes through `gesture` (`lib/gestures.ts`), Select mode
+  through `Picking` (`lib/picking.ts`), menus through `lib/menus.ts`. If the
+  shared one doesn't fit, give it a prop or pull the part you need out of it
+  for both to use; never copy its markup. A song or album must select, swipe,
+  open its menu and look the same wherever it shows.
 - Pin new dependencies to exact versions that are at least two weeks old.
 
 ## Writing code and tests

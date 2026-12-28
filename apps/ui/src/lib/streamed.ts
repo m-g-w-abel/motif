@@ -95,6 +95,18 @@ export async function addStreamed(engine: EngineClient, songs: StreamedSong[], s
   return true;
 }
 
+/** Adds picked songs to the library; those of albums are looked up first, which can take a while. */
+export async function addPicked(engine: EngineClient, songs: StreamedSong[] | Promise<StreamedSong[]>) {
+  if (songs instanceof Promise) toasts.show('Adding to your library…');
+  try {
+    const list = await songs;
+    if (list.length) await addStreamed(engine, list);
+    else toasts.show('No source has these songs');
+  } catch (e) {
+    toasts.show(`Couldn’t add: ${(e as Error).message}`, 'error');
+  }
+}
+
 /** Adds album `title` by `artist` as a source streams it; the engine leaves out songs the library has. */
 export async function addAlbum(engine: EngineClient, artist: string, title: string) {
   try {

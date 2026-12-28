@@ -15,6 +15,8 @@
   import { menu, runItem } from '../../contextMenu.svelte';
   import { playTracks, queueTracks, trackMenu } from '../../menus';
   import { starsLabel, starsOf } from '../../ratings';
+  import { joinPicking, type AlsoPicked, type Picking } from '../../picking';
+  import { addPicked } from '../../streamed';
   import type { StreamedSong } from '../../protocol/StreamedSong';
   import type { TrackRef } from '../../protocol/TrackRef';
   import { ordered, span, toggle, type ItemAt } from '../../selection';
@@ -43,6 +45,7 @@
     shownColumns = $bindable(),
     header,
     footer,
+    also,
     openAlbum,
     onremove,
     memory,
@@ -64,6 +67,8 @@
     header?: Snippet;
     /** Scrolls with the songs, below them: the songs are then one part of a page (an artist's), which may have none. */
     footer?: Snippet;
+    /** Albums on that page, picked in the same Select mode. */
+    also?: AlsoPicked;
     openAlbum?: (key: string, title: string) => void;
     /** Select mode's Delete: takes the picked rows' keys out of the list (a playlist's entries). */
     onremove?: (keys: string[]) => void;
@@ -157,10 +162,29 @@
   }
   const chosen = () => ordered(picked);
   const toggleAll = () => (picked.size === count ? (view.browse.picked = new Map()) : selectAll());
+  /** The picked songs that stream, for Add to library. */
+  const streams = $derived([...picked.values()].flatMap(({ index }) => data.streamed?.(index) ?? []));
+  const picking = $derived.by(() => {
+    const own: Picking = {
+      count: picked.size,
+      all: !!count && picked.size === count,
+      tracks: chosen,
+      toggleAll,
+      adds: streams.length ? () => streams : undefined,
+      remove: onremove && remove,
+      done: () => (selecting = false),
+    };
+    return also ? joinPicking(own, count, also) : own;
+  });
+  /** Runs `act` on the picked songs, once albums' have come. */
+  const withPicked = (act: (tracks: TrackRef[]) => void) =>
+    void Promise.resolve(picking.tracks())
+      .then(act)
+      .catch((e: Error) => (engine.error = e.message));
   // Phones: select mode's bar takes the player bar's place (`NowPlayingBar`) and acts on these.
   $effect(() => {
     if (!selecting || !views.phone) return;
-    views.picking = { count: picked.size, all: !!count && picked.size === count, tracks: chosen, toggleAll, remove: onremove && remove, done: () => (selecting = false) };
+    views.picking = picking;
     return () => (views.picking = null);
   });
 
@@ -245,7 +269,7 @@
 
   function addToPlaylist(e: MouseEvent) {
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    playlists.pick(chosen(), box.left, box.top - 8, e.currentTarget as HTMLElement);
+    playlists.pick(picking.tracks(), box.left, box.top - 8, e.currentTarget as HTMLElement);
   }
 </script>
 
@@ -357,26 +381,29 @@
   <Scrollbar target={scroller} />
   {#if selecting && !views.phone}
     <div class="select-bar" transition:surface={{ enter: 'below' }} role="toolbar" aria-label="Selected songs">
-      <span class="picked-count" aria-live="polite">{picked.size} selected</span>
-      <button onclick={toggleAll}>
-        {picked.size === count && count ? 'None' : 'All'}
+      <span class="picked-count" aria-live="polite">{picking.count} selected</span>
+      <button onclick={picking.toggleAll}>
+        {picking.all ? 'None' : 'All'}
       </button>
       <span class="grow"></span>
       <button class="done" onclick={() => (selecting = false)}>Done</button>
       <div class="picked-actions">
         {#if engine.can('playback')}
-          <button disabled={!picked.size} onclick={() => playTracks(engine, chosen())}>Play</button>
+          <button disabled={!picking.count} onclick={() => withPicked((tracks) => playTracks(engine, tracks))}>Play</button>
         {/if}
         {#if engine.can('queue')}
-          <button disabled={!picked.size} onclick={() => queueTracks(engine, chosen(), true)}>Queue next</button>
+          <button disabled={!picking.count} onclick={() => queueTracks(engine, picking.tracks(), true)}>Queue next</button>
         {/if}
         {#if engine.canAdd}
-          <button disabled={!picked.size} onclick={() => queueTracks(engine, chosen())}>{engine.addLabel}</button>
+          <button disabled={!picking.count} onclick={() => queueTracks(engine, picking.tracks())}>{engine.addLabel}</button>
         {/if}
-        {#if playlists.canAdd(chosen())}
+        {#if picking.adds && engine.can('library')}
+          <button onclick={() => picking.adds && addPicked(engine, picking.adds())}>Add to library</button>
+        {/if}
+        {#if playlists.canAdd(chosen()) || (also?.count && engine.can('library'))}
           <button aria-haspopup="menu" onclick={addToPlaylist}>Add to playlist…</button>
         {/if}
-        {#each downloads.songItems(chosen()) as item (item.label)}
+        {#each also?.count ? [] : downloads.songItems(chosen()) as item (item.label)}
           <button disabled={!picked.size} aria-haspopup={item.items ? 'menu' : undefined} onclick={(e) => (runItem(item, e), item.items || (selecting = false))}>{item.label}</button>
         {/each}
         {#if onremove}

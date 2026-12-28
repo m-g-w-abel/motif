@@ -16,17 +16,23 @@
 </script>
 
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte';
+  import { untrack, type ComponentProps } from 'svelte';
   import { getApp } from '../../context';
   import { menu, type MenuItem } from '../../contextMenu.svelte';
-  import { coversShown, markOf, popularRows, POPULAR_SHOWN, recordView, sectionLabel, sectionsOf, type ArtistSection, type Mark } from '../../artistPage';
+  import { albumCard, coversShown, markOf, popularRows, releaseCard, POPULAR_SHOWN, recordView, sectionLabel, sectionsOf, type AlbumPick, type ArtistSection, type Mark } from '../../artistPage';
+  import { albumMenu, queueTracks } from '../../menus';
+  import type { AlsoPicked } from '../../picking';
   import type { OnlineRelease } from '../../protocol/OnlineRelease';
+  import type { StreamedSong } from '../../protocol/StreamedSong';
+  import type { TrackRef } from '../../protocol/TrackRef';
+  import { ordered, span, toggle, type ItemAt, type Selection } from '../../selection';
   import { fixedData } from '../../sources.svelte';
-  import { addAlbum, addStreamed } from '../../streamed';
+  import { addPicked, addStreamed, withMissing } from '../../streamed';
   import { viewOptions } from '../../viewOptions';
   import { releaseKey } from '../../views.svelte';
   import Icon from '../Icon.svelte';
   import Artwork from '../player/Artwork.svelte';
+  import AlbumCard from '../widgets/AlbumCard.svelte';
   import SongList from '../widgets/SongList.svelte';
 
   // An artist's page (#377): what the library has of them, then, with Search online on, who they are, their
@@ -137,20 +143,76 @@
 
   const openAlbum = (album: LibraryAlbum) => views.open({ kind: 'album', key: album.key, title: album.title, art: album.art, artist: album.artist });
   const artistName = $derived(page?.name ?? name);
-  async function playRelease(release: OnlineRelease) {
+
+  /** The albums here to pick, as shown, each once. */
+  const cards = $derived.by(() => {
+    const mine = !section || section === 'mine' ? albums.slice(0, few).map(albumCard) : [];
+    const theirs = shown.sections.flatMap((s) => s.releases.slice(0, few).map((r) => releaseCard(r, markOf(r, albums))));
+    return [...new Map([...mine, ...theirs].flatMap((c) => (c ? [[c.key, c] as const] : []))).values()];
+  });
+  const cardAt: ItemAt<AlbumPick> = (i) => cards[i] && [cards[i].key, cards[i]];
+  let pickedAlbums = $state.raw<Selection<AlbumPick>>(new Map());
+  $effect(() => {
+    if (!views.selecting) pickedAlbums = new Map();
+  });
+  function pick(card: AlbumPick) {
+    const i = cards.findIndex((c) => c.key === card.key);
+    pickedAlbums = toggle(views.selecting ? pickedAlbums : new Map(), cardAt, i);
+    views.selecting = true;
+  }
+
+  /** Releases' songs as sources stream them, asked for once a page (each can take seconds). */
+  const streams = new Map<string, Promise<StreamedSong[]>>();
+  function streamsOf({ key, title, release }: AlbumPick): Promise<StreamedSong[]> {
+    if (!release) return Promise.resolve([]);
+    let songs = streams.get(key);
+    if (!songs) {
+      songs = engine.query({ type: 'album_online', artist: artistName, title }).then((r) => (r.type === 'album_online' ? r.songs : []));
+      streams.set(key, songs);
+      songs.catch(() => streams.delete(key));
+    }
+    return songs;
+  }
+  /** The songs of `picks`, album by album: the library's, and those it lacks as sources stream them. */
+  async function songsOf(picks: AlbumPick[]): Promise<TrackRef[]> {
+    const songs: TrackRef[] = [];
+    // One at a time: each online one asks the sources.
+    for (const card of picks) {
+      const mine = card.album && (await engine.query({ type: 'album_tracks', albums: [card.album.key], sort: [], filter: library.scope() }));
+      const rows = mine?.type === 'tracks' ? mine.tracks.map((details) => ({ track: details.track, details })) : [];
+      songs.push(...withMissing(rows, await streamsOf(card)).map((r) => r.track));
+    }
+    if (!songs.length) throw new Error(picks.length === 1 ? `No source plays “${picks[0].title}” now` : 'No source plays these albums now');
+    return songs;
+  }
+  async function addsOf(picks: AlbumPick[]) {
+    const songs: StreamedSong[] = [];
+    for (const card of picks) songs.push(...(await streamsOf(card)));
+    return songs;
+  }
+  const also = $derived.by((): AlsoPicked => {
+    const picks = ordered(pickedAlbums);
+    return {
+      count: picks.length,
+      total: cards.length,
+      tracks: () => songsOf(picks),
+      adds: picks.some((c) => c.release) ? () => addsOf(picks) : undefined,
+      pickAll: (on) => (pickedAlbums = on ? span(cardAt, 0, cards.length - 1) : new Map()),
+    };
+  });
+  const queueCard = (card: AlbumPick, next: boolean) => queueTracks(engine, songsOf([card]), next, card.title);
+  async function playCard(card: AlbumPick) {
     try {
-      const found = await engine.query({ type: 'album_online', artist: artistName, title: release.title });
-      const songs = found.type === 'album_online' ? found.songs : [];
-      if (songs.length) engine.run({ type: 'set_context', tracks: songs.map((s) => s.track), start: 0, kind: 'album', label: release.title });
-      else engine.error = `No source plays “${release.title}” now`;
+      engine.run({ type: 'set_context', tracks: await songsOf([card]), start: 0, kind: 'album', label: card.title });
     } catch (e) {
       engine.error = (e as Error).message;
     }
   }
-  /** A cover's shared-element name: it flies to the page it opens (`recordView`). */
-  function moveName(part: string, release: OnlineRelease, mark: Mark) {
+
+  /** What a card opens, for its cover and title to fly there (`recordView`). */
+  function moveTo(release: OnlineRelease, mark: Mark) {
     const view = recordView(release, mark, artistName);
-    return view?.kind === 'album' ? `${part}:album:${view.key}` : view?.kind === 'release' ? `${part}:release:${releaseKey(view)}` : undefined;
+    return view?.kind === 'album' ? `album:${view.key}` : view?.kind === 'release' ? `release:${releaseKey(view)}` : undefined;
   }
   function openRelease(release: OnlineRelease, mark: Mark) {
     const view = recordView(release, mark, artistName);
@@ -167,9 +229,10 @@
   }
   function releaseMenu(release: OnlineRelease, mark: Mark): MenuItem[] {
     const open: MenuItem[] = recordView(release, mark, artistName) ? [{ label: 'Go to album', run: () => openRelease(release, mark) }] : [];
-    if (mark.kind !== 'streamable') return open;
-    const items: MenuItem[] = [{ label: 'Play', run: () => void playRelease(release) }, ...open];
-    if (engine.can('library')) items.push({ label: 'Add to library', run: () => void addAlbum(engine, artistName, release.title) });
+    const card = releaseCard(release, mark);
+    if (!card?.release) return open;
+    const items: MenuItem[] = [{ label: 'Play', run: () => void playCard(card) }, ...open];
+    if (engine.can('library')) items.push({ label: 'Add to library', run: () => void addPicked(engine, streamsOf(card)) });
     return items;
   }
   const markLabel = (mark: Mark) =>
@@ -177,15 +240,36 @@
   const picture = $derived(page?.picture ?? albums.find((a) => a.art)?.art ?? null);
 </script>
 
-{#snippet heading(of: ArtistSection, more: boolean, beside?: Snippet)}
+{#snippet heading(of: ArtistSection, more: boolean)}
   <div class="heading">
     <h3>
       {#if more}
         <button class="open" title="Show all" onclick={() => views.open({ kind: 'artist-section', name, section: of })}>{sectionLabel(of)}<Icon name="chevron-right" size={18} /></button>
       {:else}{sectionLabel(of)}{/if}
     </h3>
-    {@render beside?.()}
   </div>
+{/snippet}
+
+<!-- An album: the shared card, a press of which opens it or, in Select mode, picks `card` (null: nothing plays it). -->
+{#snippet cover(card: AlbumPick | null, { badge, onclick, ...rest }: Omit<ComponentProps<typeof AlbumCard>, 'mark' | 'onclick'> & { badge?: Mark; onclick: () => void })}
+  <AlbumCard
+    {...rest}
+    lineMoves={false}
+    selecting={views.selecting && !!card}
+    picked={!!card && pickedAlbums.has(card.key)}
+    onqueue={card && engine.canAdd ? (next) => void queueCard(card, next) : undefined}
+    onselect={card ? () => pick(card) : undefined}
+    onclick={() => (views.selecting ? card && pick(card) : onclick())}
+  >
+    {#snippet mark()}
+      <!-- Its tick would read as a picked one beside Select mode's. -->
+      {#if badge && !(views.selecting && badge.kind === 'owned')}
+        <span class="badge" class:owned={badge.kind === 'owned'} aria-label={markLabel(badge)}>
+          {#if badge.kind === 'owned'}<Icon name="check" size={14} />{:else if badge.kind === 'partly'}{badge.have}/{badge.of}{:else if badge.kind === 'streamable'}<Icon name="play" size={12} />{:else}—{/if}
+        </span>
+      {/if}
+    {/snippet}
+  </AlbumCard>
 {/snippet}
 
 {#snippet select()}
@@ -200,6 +284,7 @@
         <h2>{sectionLabel(section)}</h2>
         <p class="meta by">{artistName}</p>
       {/if}
+      {#if cards.length || songsHere.length}<div class="heading">{@render select()}</div>{/if}
     {:else}
       <header class="hero">
         <div class="picture">
@@ -217,6 +302,7 @@
             {#if engine.can('library') && missing.length}
               <button class="button" title="Add their popular songs to your library" onclick={() => addStreamed(engine, missing)}><Icon name="plus" size={16} /> Add</button>
             {/if}
+            {#if cards.length || songsHere.length}{@render select()}{/if}
           </div>
         </div>
       </header>
@@ -246,11 +332,13 @@
           <ul class="grid" style:--columns={columns}>
             {#each albums.slice(0, few) as album (album.key)}
               <li>
-                <button class="card" onclick={() => openMine(album)}>
-                  <span class="cover"><Artwork track={undefined} art={album.art} title={album.title} /></span>
-                  <span class="title">{album.title || 'Unknown album'}</span>
-                  <span class="meta">{album.tracks} {album.tracks === 1 ? 'song' : 'songs'}{album.year ? ` · ${album.year}` : ''}</span>
-                </button>
+                {@render cover(albumCard(album), {
+                  title: album.title || 'Unknown album',
+                  line: `${album.tracks} ${album.tracks === 1 ? 'song' : 'songs'}${album.year ? ` · ${album.year}` : ''}`,
+                  art: album.art,
+                  items: () => albumMenu(engine, album, () => void playCard(albumCard(album)), () => songsOf([albumCard(album)]), 1),
+                  onclick: () => openMine(album),
+                })}
               </li>
             {/each}
           </ul>
@@ -270,9 +358,7 @@
       {:else if page?.failed}
         <p class="meta note">MusicBrainz didn’t answer ({page.failed}), so this is what the sources have.</p>
       {/if}
-      {#if songsHere.length}
-        {#if section}<div class="heading">{@render select()}</div>{:else}{@render heading('popular', popular.length > POPULAR_SHOWN, select)}{/if}
-      {/if}
+      {#if songsHere.length && !section}{@render heading('popular', popular.length > POPULAR_SHOWN)}{/if}
     {/if}
   </div>
 {/snippet}
@@ -288,16 +374,18 @@
             {#each releases.slice(0, few) as release, i (release.musicbrainz ?? `${release.title}:${i}`)}
               {@const mark = markOf(release, albums)}
               <li>
-                <button class="card {mark.kind}" disabled={!recordView(release, mark, artistName)} title={markLabel(mark)} onclick={() => openRelease(release, mark)} use:menu={() => releaseMenu(release, mark)}>
-                  <span class="cover" data-move={moveName('cover', release, mark)}>
-                    <Artwork track={undefined} art={mark.kind === 'owned' || mark.kind === 'partly' ? (mark.album.art ?? release.art) : release.art} title={release.title} />
-                    <span class="badge" aria-label={markLabel(mark)}>
-                      {#if mark.kind === 'owned'}<Icon name="check" size={14} />{:else if mark.kind === 'partly'}{mark.have}/{mark.of}{:else if mark.kind === 'streamable'}<Icon name="play" size={12} />{:else}—{/if}
-                    </span>
-                  </span>
-                  <span class="title" data-move={moveName('title', release, mark)}>{release.title}</span>
-                  <span class="meta">{release.year ?? ''}{release.year && mark.kind !== 'nowhere' ? ' · ' : ''}{mark.kind === 'nowhere' ? '' : markLabel(mark)}</span>
-                </button>
+                {@render cover(releaseCard(release, mark), {
+                  title: release.title,
+                  line: `${release.year ?? ''}${release.year && mark.kind !== 'nowhere' ? ' · ' : ''}${mark.kind === 'nowhere' ? '' : markLabel(mark)}`,
+                  art: mark.kind === 'owned' || mark.kind === 'partly' ? (mark.album.art ?? release.art) : release.art,
+                  hint: markLabel(mark),
+                  move: moveTo(release, mark),
+                  away: mark.kind === 'nowhere',
+                  disabled: !recordView(release, mark, artistName),
+                  items: () => releaseMenu(release, mark),
+                  onclick: () => openRelease(release, mark),
+                  badge: mark,
+                })}
               </li>
             {/each}
           </ul>
@@ -313,7 +401,7 @@
   </div>
 {/snippet}
 
-<SongList bind:selecting={views.selecting} data={songs} mode="covers" header={top} footer={rest} {memory} openAlbum={(key, title) => views.open({ kind: 'album', key, title })} />
+<SongList bind:selecting={views.selecting} data={songs} mode="covers" header={top} footer={rest} {also} {memory} openAlbum={(key, title) => views.open({ kind: 'album', key, title })} />
 
 <style>
   /* What scrolls above and below the songs, level with their rows; flow-root, so its margins count as its height. */
@@ -442,11 +530,9 @@
     gap: var(--space-3);
   }
 
-  .card,
   .choice {
     display: flex;
     width: 100%;
-    padding: 0;
     border: 0;
     background: none;
     color: inherit;
@@ -455,54 +541,26 @@
     cursor: pointer;
   }
 
-  .card {
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .card:disabled {
-    cursor: default;
-  }
-
-  .card.nowhere .cover {
-    opacity: 0.45;
-  }
-
-  .cover {
-    position: relative;
-    display: block;
-    aspect-ratio: 1;
-    overflow: hidden;
-    border-radius: var(--radius-md);
-    background: var(--surface-2);
-  }
-
+  /* In the cover's corner; Select mode's check has the other. */
   .badge {
     position: absolute;
-    right: 6px;
-    bottom: 6px;
+    top: 6px;
+    left: 6px;
     display: grid;
     place-items: center;
     min-width: 22px;
     height: 22px;
     padding: 0 6px;
     border-radius: 11px;
-    background: var(--surface);
+    background: var(--bg);
     color: var(--text);
     font-size: 0.8em;
     font-weight: 700;
   }
 
-  .card.owned .badge {
+  .badge.owned {
     background: var(--accent);
     color: var(--accent-contrast);
-  }
-
-  .title {
-    overflow: hidden;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .choice:hover {

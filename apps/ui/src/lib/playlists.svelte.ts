@@ -137,7 +137,7 @@ export class Playlists {
   }
 
   /** Opens the menu of playlists to add `tracks` to, at `x`, `y`. */
-  pick(tracks: TrackRef[], x: number, y: number, origin: HTMLElement | null) {
+  pick(tracks: TrackRef[] | Promise<TrackRef[]>, x: number, y: number, origin: HTMLElement | null) {
     contextMenu.show(this.choices(tracks), x, y, origin);
   }
 
