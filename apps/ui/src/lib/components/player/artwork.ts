@@ -50,3 +50,48 @@ export class DecodedArt {
 }
 
 export const decodedArt = new DecodedArt();
+
+/** How long to wait before asking again for a cover that didn't come, time after time: a slow service takes 8 s and more. */
+export const RETRY_AFTER_S = [1, 2, 4, 8, 16, 30];
+
+/**
+ * Whether the cover at `url`, which didn't load, can be had after all: asks a few times, while the engine says it may
+ * come (503; 404 is a definite no) or doesn't answer. Each asking first waits for `seen`: the cover is on screen.
+ * An image that fails doesn't say why, hence `fetch`.
+ */
+export async function comesLater(url: string, seen: () => Promise<unknown>, stop: AbortSignal): Promise<boolean> {
+  for (const pause of RETRY_AFTER_S) {
+    await new Promise((done) => setTimeout(done, pause * 1000));
+    if (!stop.aborted) await seen();
+    if (stop.aborted) return false;
+    const status = await fetch(url, { signal: stop }).then(
+      (r) => r.status,
+      () => 503,
+    );
+    if (status !== 503) return status === 200;
+  }
+  return false;
+}
+
+/** Resolves once `node` is on screen, in a window that shows; never if `stop` comes first. */
+export function onScreen(node: Element, stop: AbortSignal): Promise<void> {
+  return new Promise((done) => {
+    let inView = false;
+    const check = () => {
+      if (!inView || document.hidden) return;
+      end();
+      done();
+    };
+    const observer = new IntersectionObserver((entries) => {
+      inView = entries[entries.length - 1].isIntersecting;
+      check();
+    });
+    const end = () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', check);
+    };
+    observer.observe(node);
+    document.addEventListener('visibilitychange', check);
+    stop.addEventListener('abort', end, { once: true });
+  });
+}

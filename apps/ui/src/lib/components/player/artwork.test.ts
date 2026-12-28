@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TrackRef } from '../../protocol/TrackRef';
-import { albumOf, DecodedArt, keptArt } from './artwork';
+import { albumOf, comesLater, DecodedArt, keptArt, RETRY_AFTER_S } from './artwork';
 
 const track = (artist: string | null, album: string | null) => ({ artist, album }) as TrackRef;
 const shown = { id: 'a1', album: albumOf(track('Machine Girl', 'Gemini'))! };
@@ -39,5 +39,68 @@ describe('DecodedArt', () => {
     art.add('a', '/art/a?s=256', 256);
     expect(art.get('a')).toEqual({ url: '/art/a?s=512', px: 512 });
     expect(art.get('b')).toBeUndefined();
+  });
+});
+
+describe('comesLater', () => {
+  const answers = (...statuses: (number | null)[]) => {
+    const asked = vi.fn(async () => {
+      const status = statuses.length > 1 ? statuses.shift()! : statuses[0];
+      if (status === null) throw new TypeError('no connection');
+      return { status };
+    });
+    vi.stubGlobal('fetch', asked);
+    return asked;
+  };
+  const visible = async () => {};
+  const whole = RETRY_AFTER_S.reduce((sum, s) => sum + s, 0) * 1000;
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('asks again with growing pauses until the cover is there', async () => {
+    const asked = answers(503, null, 200);
+    const got = comesLater('/art/a', visible, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(asked).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(asked).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100 + 4000);
+    expect(asked).toHaveBeenCalledTimes(3);
+    expect(await got).toBe(true);
+  });
+
+  it('takes no for an answer', async () => {
+    const asked = answers(404);
+    const got = comesLater('/art/a', visible, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(whole);
+    expect(await got).toBe(false);
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after a few times', async () => {
+    const asked = answers(503);
+    const got = comesLater('/art/a', visible, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(whole * 10);
+    expect(await got).toBe(false);
+    expect(asked).toHaveBeenCalledTimes(RETRY_AFTER_S.length);
+  });
+
+  it('asks nothing while the cover is off screen, or once it is gone', async () => {
+    const asked = answers(503);
+    let show = () => {};
+    const stop = new AbortController();
+    const got = comesLater('/art/a', () => new Promise<void>((done) => (show = done)), stop.signal);
+    await vi.advanceTimersByTimeAsync(whole);
+    expect(asked).not.toHaveBeenCalled();
+    show();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked).toHaveBeenCalledTimes(1);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(whole);
+    expect(await got).toBe(false);
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 });

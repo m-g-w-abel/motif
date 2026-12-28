@@ -204,12 +204,7 @@ fn http(url: &str) -> Result<String, Refused> {
         .map_err(|e| Refused::Failed(e.to_string()))?;
     let status = response.status();
     if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-        let said = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()?.parse().ok())
-            .map(Duration::from_secs);
-        return Err(Refused::Busy(said));
+        return Err(Refused::Busy(retry_after(&response)));
     }
     if !status.is_success() {
         return Err(Refused::Failed(format!("MusicBrainz answered {status}")));
@@ -217,23 +212,34 @@ fn http(url: &str) -> Result<String, Refused> {
     response.text().map_err(|e| Refused::Failed(e.to_string()))
 }
 
+fn retry_after(response: &reqwest::blocking::Response) -> Option<Duration> {
+    let said = response.headers().get(reqwest::header::RETRY_AFTER)?;
+    said.to_str().ok()?.parse().ok().map(Duration::from_secs)
+}
+
 /// The most bytes read of a picture.
 const MAX_ART: u64 = 8 << 20;
 
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    // Without the URL: a media server's cover URL holds its token.
-    let response = (client()?.get(url).send()).map_err(|e| e.without_url().to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("answered {}", response.status()));
-    }
-    let mut bytes = Vec::new();
-    response
-        .take(MAX_ART)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    Ok(bytes)
+/// Why [`Sources::fetch_picture`] has no picture.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoPicture {
+    /// Its service says there is none.
+    Missing,
+    /// It couldn't be had now (no answer, a busy service); asking again may do.
+    Failed(String),
 }
+
+impl std::fmt::Display for NoPicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("no such picture"),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// The longest a picture service's Retry-After is kept to.
+const MAX_REST: Duration = Duration::from_secs(10 * 60);
 
 pub(crate) fn client() -> Result<&'static reqwest::blocking::Client, String> {
     use std::sync::OnceLock;
@@ -432,20 +438,56 @@ impl Sources {
         server.or_else(|| self.0.online_art.lock().unwrap().get(key).cloned())
     }
 
-    /// Fetches picture `key` from a search online: `None` if no search
-    /// showed it. One that can't be fetched (no cover) is forgotten, so it
-    /// isn't asked for again. Blocks on the network.
+    /// [`Sources::fetch_picture`], for who only shows why it failed.
     pub fn fetch_online_art(&self, key: &str) -> Option<Result<Vec<u8>, String>> {
+        Some(self.fetch_picture(key)?.map_err(|e| e.to_string()))
+    }
+
+    /// Fetches picture `key` from a search online: `None` if no search
+    /// showed it. One its service doesn't have is forgotten, so it isn't
+    /// asked for again. Blocks on the network.
+    pub fn fetch_picture(&self, key: &str) -> Option<Result<Vec<u8>, NoPicture>> {
         let url = self.online_art(key)?;
-        let mut fetched = fetch(&url);
+        let mut fetched = self.fetch(&url);
         // Not every release has a 1200 px cover; most have a 500 px one.
-        if let (Err(_), Some(base)) = (&fetched, url.strip_suffix("/front-1200")) {
-            fetched = fetch(&format!("{base}/front-500"));
+        if let (Err(first), Some(base)) = (&fetched, url.strip_suffix("/front-1200")) {
+            fetched = match (first, self.fetch(&format!("{base}/front-500"))) {
+                (NoPicture::Failed(_), Err(NoPicture::Missing)) => Err(first.clone()),
+                (_, smaller) => smaller,
+            };
         }
-        if fetched.is_err() {
+        if fetched == Err(NoPicture::Missing) {
             self.0.online_art.lock().unwrap().remove(key);
         }
         Some(fetched)
+    }
+
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, NoPicture> {
+        use std::io::Read;
+        let failed = |why: String| NoPicture::Failed(why);
+        let host = reqwest::Url::parse(url).map_err(|e| failed(e.to_string()))?;
+        let host = host.authority().to_owned();
+        let rests = self.0.art_rests.lock().unwrap().get(&host).copied();
+        if rests.is_some_and(|until| Instant::now() < until) {
+            return Err(failed("asked to wait".into()));
+        }
+        // Without the URL: a media server's cover URL holds its token.
+        let response = (client().map_err(failed)?.get(url).send())
+            .map_err(|e| failed(e.without_url().to_string()))?;
+        let status = response.status();
+        if matches!(status.as_u16(), 404 | 410) {
+            return Err(NoPicture::Missing);
+        }
+        if !status.is_success() {
+            if let Some(wait) = retry_after(&response) {
+                let until = Instant::now() + wait.min(MAX_REST);
+                self.0.art_rests.lock().unwrap().insert(host, until);
+            }
+            return Err(failed(format!("answered {status}")));
+        }
+        let mut bytes = Vec::new();
+        (response.take(MAX_ART).read_to_end(&mut bytes)).map_err(|e| failed(e.to_string()))?;
+        Ok(bytes)
     }
 
     /// The art key picture `url` is served by.
@@ -1074,7 +1116,10 @@ pub(crate) fn overlaps(names: &[String], artist: &str) -> bool {
 pub(crate) mod tests {
     use std::{
         io,
-        sync::{Arc, atomic::AtomicBool, atomic::Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
     };
 
     use engine::Opened;
@@ -1916,5 +1961,87 @@ pub(crate) mod tests {
             last.songs.iter().any(|s| s.title.contains("Bad Apple")),
             "{last:?}"
         );
+    }
+
+    /// Sources knowing the picture `path` of a server answering as `route`
+    /// says, given how many requests came before; its key, and the count.
+    fn picture(
+        path: &str,
+        route: impl Fn(&str, usize) -> (u16, &'static str, Vec<u8>) + Send + Sync + 'static,
+    ) -> (Sources, String, Arc<AtomicUsize>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let url = crate::servers::tests::serve(move |_, target, _, _| {
+            route(target, count.fetch_add(1, Ordering::SeqCst))
+        });
+        let sources = Sources::offline(Vec::new());
+        let key = sources.art_key(format!("{url}/{path}"));
+        (sources, key, asked)
+    }
+
+    #[test]
+    fn a_picture_that_isnt_there_is_not_asked_for_again() {
+        let (sources, key, asked) = picture("a", |_, _| (404, "text/plain", Vec::new()));
+        assert_eq!(sources.fetch_picture(&key), Some(Err(NoPicture::Missing)));
+        assert_eq!(sources.fetch_picture(&key), None);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_picture_its_service_failed_to_give_can_be_asked_for_again() {
+        for status in [429, 500, 503] {
+            let (sources, key, _) = picture("a", move |_, before| match before {
+                0 => (status, "text/plain", Vec::new()),
+                _ => (200, "image/png", b"cover".to_vec()),
+            });
+            let first = sources.fetch_picture(&key);
+            assert!(
+                matches!(first, Some(Err(NoPicture::Failed(_)))),
+                "{first:?}"
+            );
+            assert_eq!(sources.fetch_picture(&key), Some(Ok(b"cover".to_vec())));
+        }
+        // Nor does no answer at all say there is none.
+        let sources = Sources::offline(Vec::new());
+        let key = sources.art_key("http://127.0.0.1:1/a".into());
+        for _ in 0..2 {
+            let failed = sources.fetch_picture(&key);
+            assert!(matches!(failed, Some(Err(NoPicture::Failed(_)))));
+        }
+    }
+
+    #[test]
+    fn a_smaller_cover_stands_in_and_only_both_missing_is_missing() {
+        let small = |target: &str, _| match target {
+            "/r/front-500" => (200, "image/png", b"small".to_vec()),
+            _ => (404, "text/plain", Vec::new()),
+        };
+        let (sources, key, _) = picture("r/front-1200", small);
+        assert_eq!(sources.fetch_picture(&key), Some(Ok(b"small".to_vec())));
+
+        let (sources, key, _) = picture("r/front-1200", |target, _| match target {
+            "/r/front-1200" => (500, "text/plain", Vec::new()),
+            _ => (404, "text/plain", Vec::new()),
+        });
+        let failed = sources.fetch_picture(&key);
+        assert!(matches!(failed, Some(Err(NoPicture::Failed(_)))));
+        assert!(sources.online_art(&key).is_some());
+    }
+
+    #[test]
+    fn a_service_that_says_when_to_come_back_is_left_alone_till_then() {
+        // The mock server writes the type into the head as it is, so it can carry another header.
+        let busy = "text/plain\r\nRetry-After: 1";
+        let (sources, key, asked) = picture("a", move |_, before| match before {
+            0 => (429, busy, Vec::new()),
+            _ => (200, "image/png", b"cover".to_vec()),
+        });
+        for _ in 0..3 {
+            let failed = sources.fetch_picture(&key);
+            assert!(matches!(failed, Some(Err(NoPicture::Failed(_)))));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(sources.fetch_picture(&key), Some(Ok(b"cover".to_vec())));
     }
 }

@@ -33,7 +33,7 @@ use tokio::sync::watch;
 pub use addon::{COMPANION_PAGE, Companion, set_companion};
 pub use artist::ArtistFound;
 pub use links::Links;
-pub use online::{MusicBrainz, is_link};
+pub use online::{MusicBrainz, NoPicture, is_link};
 pub use servers::ID as SERVER;
 pub use tone::Tone;
 pub use youtube::YouTube;
@@ -245,6 +245,8 @@ struct Host {
     artists: Option<PathBuf>,
     /// The pictures search online has shown, by art key: their URLs.
     online_art: Mutex<std::collections::HashMap<String, String>>,
+    /// The picture services that said when to ask again (Retry-After), by host.
+    art_rests: Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// Whether Search online is on in Settings: nothing is asked of the
     /// network on a song's account (radio's covers) while it is off.
     online: std::sync::atomic::AtomicBool,
@@ -310,6 +312,7 @@ impl Sources {
             store,
             saved: Mutex::new(saved),
             online_art: Mutex::default(),
+            art_rests: Mutex::default(),
             online: Default::default(),
             state: watch::Sender::new(SourcesState {
                 sources: Vec::new(),
