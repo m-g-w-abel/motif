@@ -4,7 +4,7 @@
   import { placeholderArt } from '../../format';
   import type { TrackRef } from '../../protocol/TrackRef';
   import Icon from '../Icon.svelte';
-  import { albumOf, decodedArt, keptArt, type ShownArt } from './artwork';
+  import { albumOf, comesLater, decodedArt, keptArt, onScreen, type ShownArt } from './artwork';
 
   let {
     track,
@@ -39,6 +39,7 @@
   // Still being looked up: neither the gradient nor an image yet.
   const loading = $derived(art === undefined && details === undefined);
   let failed = $state<string | null>(null);
+  let box = $state<HTMLElement>();
   // The decoded image on screen. It stays while the track is from the same album, and while the
   // next art is looked up or decoding (no flicker). A cover decoded before (another screen) shows at once.
   const early = untrack(() => (id ? decodedArt.get(id) : undefined));
@@ -68,30 +69,37 @@
       return;
     }
     const img = new Image();
-    img.src = url;
     // Superseded (e.g. the same art at a new size): its decode fails when cleared, which isn't a failure.
-    let live = true;
-    img.decode().then(
-      () => {
-        if (!live) return;
-        decodedArt.add(next, url, wanted);
-        shown = { id: next, album };
-        shownUrl = url;
-      },
-      () => {
-        if (!live) return;
+    const superseded = new AbortController();
+    const { signal } = superseded;
+    const load = async (again: boolean): Promise<void> => {
+      img.src = url;
+      try {
+        await img.decode();
+      } catch {
+        if (signal.aborted) return;
         failed = next;
         shown = null;
-      },
-    );
+        // One found online may still be on its way; the placeholder shows meanwhile.
+        if (again && box && (await comesLater(url, () => onScreen(box!, signal), signal))) await load(false);
+        return;
+      }
+      if (signal.aborted) return;
+      decodedArt.add(next, url, wanted);
+      failed = null;
+      shown = { id: next, album };
+      shownUrl = url;
+    };
+    void load(true);
     return () => {
-      live = false;
+      superseded.abort();
       img.src = '';
     };
   });
 </script>
 
 <div
+  bind:this={box}
   data-move={move}
   class="art"
   style:width={size ? `${size}px` : undefined}

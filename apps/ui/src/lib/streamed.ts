@@ -4,6 +4,7 @@ import { trackTitle } from './format';
 import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
+import type { Selection } from './selection';
 import { toasts } from './toast.svelte';
 
 /** The source a library song streams from (#376): its row is `stream:<source>:<id>`; null for any other song. */
@@ -32,6 +33,20 @@ export const removeItems = (engine: EngineClient, tracks: TrackRef[] | (() => Pr
 
 /** A song a source streams, as the library adds it. */
 export const streamedSong = (track: TrackRef): StreamedSong => ({ track, album_artist: null, track_no: null });
+
+/** Whether `track` isn't the library's but can be added: a source streams it (`none`: an album online's song nothing plays). */
+export const canAddStreamed = (track: TrackRef) => track.source !== 'local' && track.source !== 'none';
+
+/** The `picked` songs of a list that stream, as the library adds them. */
+export const pickedStreams = (streamed: ((index: number) => StreamedSong | undefined) | undefined, picked: Selection<TrackRef>) =>
+  [...picked.values()].flatMap(({ index }) => streamed?.(index) ?? []);
+
+/** Adds `songs` to the library, where it lacks them; the library's path of each. */
+export async function addedPaths(engine: EngineClient, songs: StreamedSong[]): Promise<string[]> {
+  const r = await engine.query({ type: 'add_streamed', songs });
+  if (r.type !== 'added') throw new Error('the songs are in your library now, but this engine needs an update to put them in a playlist');
+  return r.paths;
+}
 
 // shortcut: lowercase letters and digits only, so "Three!" is "Three"; a version in brackets ("(Remastered)") still differs.
 const plain = (title: string | null | undefined) => (title ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');

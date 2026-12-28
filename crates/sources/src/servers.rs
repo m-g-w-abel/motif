@@ -822,7 +822,7 @@ impl ByteSource for Remote {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
@@ -838,7 +838,9 @@ mod tests {
 
     /// A server on a port of its own answering `route(method, target,
     /// authorization, body)`; byte ranges are cut from bodies as asked.
-    fn serve(route: impl Fn(&str, &str, &str, &str) -> Reply + Send + Sync + 'static) -> String {
+    pub(crate) fn serve(
+        route: impl Fn(&str, &str, &str, &str) -> Reply + Send + Sync + 'static,
+    ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let route = Arc::new(route);

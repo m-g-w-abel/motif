@@ -507,8 +507,9 @@ impl Library {
             }
             LibraryQuery::AddStreamed { songs } => {
                 drop(conn);
-                self.add_streamed(&songs)?;
-                QueryResult::Done
+                QueryResult::Added {
+                    paths: self.add_streamed(&songs)?,
+                }
             }
             LibraryQuery::RemoveStreamed { paths } => {
                 drop(conn);

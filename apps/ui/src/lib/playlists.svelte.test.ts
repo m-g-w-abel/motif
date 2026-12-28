@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EngineClient } from './engine.svelte';
 import { moveCommand, Playlists } from './playlists.svelte';
 import type { Playlist } from './protocol/Playlist';
+import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
+import { toasts } from './toast.svelte';
 
 describe('playlists', () => {
   const items = ['a', 'b', 'c'];
@@ -21,15 +23,15 @@ describe('playlist choices', () => {
   it('offers a new playlist, then each playlist', () => {
     const playlists = new Playlists(engine());
     playlists.list = list;
-    expect(playlists.choices([track]).map((c) => c.label)).toEqual(['New playlist…', 'Road']);
+    expect(playlists.choices({ tracks: () => [track] }).map((c) => c.label)).toEqual(['New playlist…', 'Road']);
   });
 
-  it('runs `then` once the songs are added, not when a new playlist is cancelled', async () => {
+  it('runs `then` once a playlist is decided on, not when a new playlist is cancelled', async () => {
     const e = engine();
     const playlists = new Playlists(e);
     playlists.list = list;
     const then = vi.fn();
-    const [make, road] = playlists.choices([track], then);
+    const [make, road] = playlists.choices({ tracks: () => [track] }, then);
     make.run();
     playlists.answer(null);
     await vi.waitFor(() => expect(playlists.asking).toBeNull());
@@ -41,5 +43,91 @@ describe('playlist choices', () => {
     playlists.answer('Night');
     await vi.waitFor(() => expect(then).toHaveBeenCalledTimes(2));
     expect(e.query).toHaveBeenCalledWith(expect.objectContaining({ type: 'create_playlist', name: 'Night', paths: ['/a.flac'] }));
+  });
+});
+
+describe('adding streamed songs to a playlist', () => {
+  const local = (id: string) => ({ source: 'local', id }) as TrackRef;
+  const online = (id: string) => ({ source: 'yt', id, title: id }) as TrackRef;
+  const list = [{ id: 'p1', name: 'Road' }] as Playlist[];
+  /** An engine that has `held` in the library, and what it was asked. */
+  function setup(held: Record<string, string> = {}, over: (q: { type: string }) => unknown = () => null) {
+    const query = vi.fn(async (q: { type: string; songs?: StreamedSong[] }) => {
+      const other = over(q);
+      if (other instanceof Error) throw other;
+      if (other) return other;
+      return q.type === 'add_streamed' ? { type: 'added', paths: q.songs!.map((s) => held[s.track.id] ?? `stream:yt:${s.track.id}`) } : { type: 'done' };
+    });
+    const playlists = new Playlists({ query, can: () => true } as unknown as EngineClient);
+    playlists.list = list;
+    const show = vi.spyOn(toasts, 'show');
+    show.mockClear();
+    return { playlists, query, show, said: () => show.mock.calls.map((c) => c[0]) };
+  }
+
+  it('adds them to the library first, then all of them in the picked order', async () => {
+    const { playlists, query, said } = setup({ b: '/b.flac' });
+    const details = { track: online('a'), album_artist: 'Band', track_no: 3 } as StreamedSong;
+    const tracks = [online('a'), local('/x.flac'), online('b')];
+    playlists.choices({ tracks: () => tracks, adds: () => [details] })[1].run();
+    await vi.waitFor(() => expect(said()).toEqual(['Added to Road and your library']));
+    expect(query.mock.calls.map(([q]) => q)).toEqual([
+      { type: 'add_streamed', songs: [details, { track: online('b'), album_artist: null, track_no: null }] },
+      { type: 'add_to_playlist', id: 'p1', op: expect.any(String), paths: ['stream:yt:a', '/x.flac', '/b.flac'] },
+    ]);
+  });
+
+  it('asks nothing of the engine or the sources when naming a new playlist is cancelled', async () => {
+    const { playlists, query } = setup();
+    const tracks = vi.fn(async () => [online('a')]);
+    const then = vi.fn();
+    const making = playlists.create({ tracks }, then);
+    playlists.answer(null);
+    await making;
+    expect(tracks).not.toHaveBeenCalled();
+    expect(then).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('says it is adding while albums are looked up, and leaves select mode so a second tap adds nothing twice', async () => {
+    const { playlists, said } = setup();
+    let found = (_: TrackRef[]) => {};
+    const then = vi.fn();
+    playlists.choices({ tracks: () => new Promise((done) => (found = done)) }, then)[1].run();
+    expect(said()).toEqual(['Adding to Road…']);
+    expect(then).toHaveBeenCalledOnce();
+    found([online('a')]);
+    await vi.waitFor(() => expect(said()).toContain('Added to Road and your library'));
+  });
+
+  it('says why it failed, and puts nothing in the playlist then', async () => {
+    const { playlists, query, said } = setup({}, (q) => (q.type === 'add_streamed' ? new Error('no room') : null));
+    await playlists.add(list[0], { tracks: () => [online('a'), local('/x.flac')] });
+    expect(said()).toEqual(['Couldn’t add to Road: no room']);
+    expect(query).toHaveBeenCalledTimes(1);
+    const looked = setup();
+    await looked.playlists.add(list[0], { tracks: async () => Promise.reject(new Error('No source plays these albums now')) });
+    expect(looked.said()).toContain('Couldn’t add to Road: No source plays these albums now');
+    // An older engine doesn't say where the songs are.
+    const old = setup({}, () => ({ type: 'done' }));
+    await old.playlists.add(list[0], { tracks: () => [online('a')] });
+    expect(old.said()[0]).toMatch(/^Couldn’t add to Road: .*needs an update/);
+  });
+
+  it('says so when nothing can be added, and how many were left out', async () => {
+    const nowhere = { source: 'none', id: 'nowhere:1' } as TrackRef;
+    const { playlists, query, said } = setup();
+    await playlists.add(list[0], { tracks: () => [nowhere] });
+    expect(said()).toEqual(['No source has these songs, so they can’t go in a playlist']);
+    expect(query).not.toHaveBeenCalled();
+    await playlists.add(list[0], { tracks: () => [nowhere, local('/x.flac')] });
+    expect(said()).toContain('Added to Road; 1 isn’t on any source');
+  });
+
+  it('is offered for songs the library has or can add, where it may be changed', () => {
+    const { playlists } = setup();
+    expect(playlists.canAdd([online('a')])).toBe(true);
+    expect(playlists.canAdd([{ source: 'none', id: 'nowhere:1' } as TrackRef])).toBe(false);
+    expect(new Playlists({ can: () => false } as unknown as EngineClient).canAdd([online('a')])).toBe(false);
   });
 });

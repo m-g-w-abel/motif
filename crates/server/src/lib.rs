@@ -20,6 +20,7 @@ mod links;
 mod listen;
 mod live;
 mod mpd;
+mod online_art;
 mod pairing;
 pub mod playback;
 mod resolver;
@@ -94,6 +95,8 @@ struct AppState {
     art_slots: Arc<Semaphore>,
     /// Covers and waveforms of linked engines' tracks.
     remote: Arc<art::Remote>,
+    /// Pictures search online showed.
+    online_art: Arc<online_art::OnlineArt>,
     /// Held while a jam add finds out which queue entries are new.
     jam_turn: Arc<tokio::sync::Mutex<()>>,
 }
@@ -191,6 +194,7 @@ fn app(live: live::Live, config: Config) -> Router {
             sources: config.sources,
             pairing: config.pairing,
             art_slots: Arc::new(Semaphore::new(ART_SLOTS)),
+            online_art: online_art::OnlineArt::new(),
             remote: Arc::new(art::Remote::new()),
             jam_turn: Arc::default(),
         });
@@ -405,7 +409,8 @@ struct ArtParams {
 }
 
 /// Artwork by id. Ids are content hashes, so responses never change and the
-/// browser may cache them forever.
+/// browser may cache them forever. 404 if there is none, 503 if it may come
+/// (a picture found online, on its way or not to be had now).
 async fn art(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -433,6 +438,7 @@ async fn art(
     // This engine's own copy first, so asking a linked engine (seconds, when
     // it doesn't answer) never holds up a cover that is here.
     let mut image = read(library.clone(), key.clone(), slot).await;
+    let mut lacking = StatusCode::NOT_FOUND;
     if let Ok((Err(_), slot)) = image {
         // Not held while a linked engine is asked: slots bound the resizing,
         // and covers that are here mustn't queue behind one that doesn't answer.
@@ -454,7 +460,12 @@ async fn art(
                 if state.sources.server_art(&key)
                     || (online && state.sources.online_art(&key).is_some())
                 {
-                    online_art(&state.sources, &library, &key).await;
+                    let (sources, library, of) =
+                        (state.sources.clone(), library.clone(), key.clone());
+                    let fetch = move || online_art::fetch(&sources, &library, &of);
+                    if state.online_art.get(&key, fetch).await == online_art::Got::Later {
+                        lacking = StatusCode::SERVICE_UNAVAILABLE;
+                    }
                 } else if let Err(err) = state.remote.cover(&state.pairing, &library, &key).await {
                     tracing::debug!(key, %err, "can't fetch cover");
                 }
@@ -466,7 +477,7 @@ async fn art(
         };
         image = read(library, key, slot).await;
     }
-    match image {
+    let mut response = match image {
         Ok((Ok((bytes, media_type)), slot)) => {
             let length = bytes.len().to_string();
             let headers = [
@@ -486,19 +497,19 @@ async fn art(
                     chunk
                 },
             );
-            let mut response = (headers, axum::body::Body::from_stream(body)).into_response();
-            // The desktop window's page has another origin than this server,
-            // and it reads the cover's pixels for art colours. `authorise`
-            // has already refused local pages from other origins.
-            if let Some(origin) = origin {
-                response
-                    .headers_mut()
-                    .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-            }
-            response
+            (headers, axum::body::Body::from_stream(body)).into_response()
         }
-        _ => StatusCode::NOT_FOUND.into_response(),
+        _ => lacking.into_response(),
+    };
+    // The desktop window's page has another origin than this server, and it
+    // reads the cover's pixels for art colours, and whether to ask again.
+    // `authorise` has already refused local pages from other origins.
+    if let Some(origin) = origin {
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
     }
+    response
 }
 
 /// Answers a library query. Play queries set the engine's context and follow its source.
@@ -606,8 +617,9 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         && state.integrations.borrow().online_search
     {
         for key in songs.iter().filter_map(|s| s.track.art.clone()) {
-            let (sources, library) = (state.sources.clone(), library.clone());
-            tokio::spawn(async move { online_art(&sources, &library, &key).await });
+            let (sources, library, of) = (state.sources.clone(), library.clone(), key.clone());
+            let fetch = move || online_art::fetch(&sources, &library, &of);
+            state.online_art.start(&key, fetch);
         }
     }
     // The song played along to (listen.rs) is the host's: its details came with it.
@@ -1329,26 +1341,6 @@ fn spawn_online_search(
             }
         }
     })
-}
-
-/// Fetches a picture search online showed and stores it like a linked
-/// engine's cover, so the art route sizes and serves it from then on.
-async fn online_art(sources: &sources::Sources, library: &Library, key: &str) {
-    let (sources, library, key) = (sources.clone(), library.clone(), key.to_owned());
-    let saved = tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let Some(fetched) = sources.fetch_online_art(&key) else {
-            return Ok(());
-        };
-        library
-            .save_remote_art(&key, &fetched?)
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())
-    .flatten();
-    if let Err(err) = saved {
-        tracing::debug!(%err, "can't fetch a picture found online");
-    }
 }
 
 /// Whether `peer` came over the LAN (not this machine, not a tunnel).

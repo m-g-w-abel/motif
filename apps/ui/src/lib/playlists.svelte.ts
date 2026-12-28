@@ -1,11 +1,17 @@
 import { contextMenu, type MenuItem } from './contextMenu.svelte';
 import type { EngineClient } from './engine.svelte';
+import type { Picking } from './picking';
 import type { LibraryQuery } from './protocol/LibraryQuery';
 import type { Playlist } from './protocol/Playlist';
 import type { PlaylistEntry } from './protocol/PlaylistEntry';
+import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
 import { moveItem } from './reorder';
+import { addedPaths, canAddStreamed, streamedSong } from './streamed';
 import { toasts } from './toast.svelte';
+
+/** Songs to put in a playlist, asked for once one is chosen; `adds`: the streamed of them, as Add to library takes them. */
+export type Songs = Pick<Picking, 'tracks' | 'adds'>;
 
 /** An id for a playlist or an addition, made here so a retried command finds its earlier self. */
 // crypto.randomUUID needs a secure context, which a phone browsing an engine over http isn't.
@@ -84,20 +90,46 @@ export class Playlists {
     );
   }
 
-  /** Whether it was made (not if the name was cancelled). */
-  async create(tracks: TrackRef[] | Promise<TrackRef[]> = []): Promise<boolean> {
+  /** Makes a playlist, of `songs` if given, once it is named; `then` as for {@link choices}. */
+  async create(songs?: Songs, then?: () => void) {
     const name = await this.askName('New playlist');
-    if (!name) return false;
-    const paths = local(await tracks);
-    const made = await this.#run({ type: 'create_playlist', id: newId(), name, paths });
-    if (made) toasts.show(paths.length ? `Added to ${name}` : `Made ${name}`);
-    return made;
+    if (!name) return;
+    const id = newId();
+    if (songs) return this.#fill(name, songs, (paths) => ({ type: 'create_playlist', id, name, paths }), then);
+    if (await this.#run({ type: 'create_playlist', id, name, paths: [] })) toasts.show(`Made ${name}`);
   }
 
-  async add(playlist: Playlist, tracks: TrackRef[] | Promise<TrackRef[]>): Promise<boolean> {
-    const added = await this.#run({ type: 'add_to_playlist', id: playlist.id, op: newId(), paths: local(await tracks) });
-    if (added) toasts.show(`Added to ${playlist.name}`);
-    return added;
+  async add(playlist: Playlist, songs: Songs, then?: () => void) {
+    const op = newId();
+    await this.#fill(playlist.name, songs, (paths) => ({ type: 'add_to_playlist', id: playlist.id, op, paths }), then);
+  }
+
+  /** Puts `songs` in the playlist called `name` with `query`. Playlists hold the library's songs, so streamed ones join it first. */
+  async #fill(name: string, songs: Songs, query: (paths: string[]) => LibraryQuery, then?: () => void) {
+    try {
+      const [tracks, adds] = [songs.tracks(), songs.adds?.() ?? []];
+      then?.();
+      if (tracks instanceof Promise || adds instanceof Promise) toasts.show(`Adding to ${name}…`);
+      const [list, details] = await Promise.all([tracks, adds]);
+      const { paths, streamed } = await this.#paths(list, details);
+      if (!paths.length) return void toasts.show('No source has these songs, so they can’t go in a playlist');
+      await this.engine.query(query(paths));
+      const left = list.length - paths.length;
+      const without = left ? `; ${left} ${left === 1 ? 'isn’t' : 'aren’t'} on any source` : '';
+      toasts.show(`Added to ${name}${streamed ? ' and your library' : ''}${without}`);
+    } catch (e) {
+      toasts.show(`Couldn’t add to ${name}: ${(e as Error).message}`, 'error');
+    }
+  }
+
+  /** The library paths of `tracks`, in order, once the `streamed` of them are in it; those nothing plays are left out. */
+  async #paths(tracks: TrackRef[], adds: StreamedSong[]) {
+    const key = (t: TrackRef) => `${t.source}\n${t.id}`;
+    const details = new Map(adds.map((s) => [key(s.track), s]));
+    const lacking = tracks.filter(canAddStreamed);
+    const added = lacking.length ? await addedPaths(this.engine, lacking.map((t) => details.get(key(t)) ?? streamedSong(t))) : [];
+    const paths = tracks.flatMap((t) => (t.source === 'local' ? t.id : canAddStreamed(t) ? added[lacking.indexOf(t)] : []));
+    return { paths, streamed: lacking.length };
   }
 
   async rename(playlist: Playlist) {
@@ -125,26 +157,26 @@ export class Playlists {
     void this.#run({ type: 'move_playlist_item', id, ...moveCommand(items, from, to) });
   }
 
-  /** Whether this device may add `tracks` to a playlist: it may edit them and some track is a library file. */
+  /** Whether this device may add `tracks` to a playlist: it may edit them, and the library has or can add some track. */
   canAdd(tracks: TrackRef[]): boolean {
-    return this.engine.can('library') && local(tracks).length > 0;
+    return this.engine.can('library') && tracks.some((t) => t.source === 'local' || canAddStreamed(t));
   }
 
-  /** Where `tracks` (or those still being fetched) can go: a new playlist, then each one; `then` runs once they are in one. */
-  choices(tracks: TrackRef[] | Promise<TrackRef[]>, then?: () => void): MenuItem[] {
-    const after = (added: Promise<boolean>) => void added.then((ok) => ok && then?.());
-    return [{ label: 'New playlist…', run: () => after(this.create(tracks)) }, ...this.list.map((p) => ({ label: p.name, run: () => after(this.add(p, tracks)) }))];
+  /** Where `songs` can go: a new playlist, then each one. `then` runs once one is decided on and the songs are read, so select mode can end. */
+  choices(songs: Songs, then?: () => void): MenuItem[] {
+    return [{ label: 'New playlist…', run: () => void this.create(songs, then) }, ...this.list.map((p) => ({ label: p.name, run: () => void this.add(p, songs, then) }))];
   }
 
-  /** Opens the menu of playlists to add `tracks` to, at `x`, `y`. */
-  pick(tracks: TrackRef[] | Promise<TrackRef[]>, x: number, y: number, origin: HTMLElement | null) {
-    contextMenu.show(this.choices(tracks), x, y, origin);
+  /** Opens the menu of playlists to add `songs` to, at `x`, `y`. */
+  pick(songs: Songs, x: number, y: number, origin: HTMLElement | null) {
+    contextMenu.show(this.choices(songs), x, y, origin);
   }
 
-  /** "Add to playlist…", opening a menu of playlists; nothing unless {@link canAdd}. */
-  addItems(tracks: TrackRef[]): MenuItem[] {
+  /** "Add to playlist…", opening a menu of playlists; nothing unless {@link canAdd}. `adds` as in {@link Songs}. */
+  addItems(tracks: TrackRef[], adds: StreamedSong[] = []): MenuItem[] {
     if (!this.canAdd(tracks)) return [];
-    const choose = () => this.pick(tracks, contextMenu.x, contextMenu.y, document.activeElement as HTMLElement | null);
+    const songs = { tracks: () => tracks, adds: () => adds };
+    const choose = () => this.pick(songs, contextMenu.x, contextMenu.y, document.activeElement as HTMLElement | null);
     return [{ label: 'Add to playlist…', run: choose }];
   }
 
@@ -158,6 +190,3 @@ export class Playlists {
     return items;
   }
 }
-
-/** Playlists hold library files only. */
-const local = (tracks: TrackRef[]) => tracks.filter((t) => t.source === 'local').map((t) => t.id);
