@@ -14,6 +14,14 @@ export interface Release {
   url: string;
 }
 
+/** The yt-dlp add-on on this phone: its APK holds only a runtime (youtubedl-android), as yt-dlp updates itself. */
+export interface AddOnVersions {
+  /** The installed APK's version name, `0.8.0 (youtubedl-android 0.18.1)`; null if there is none. */
+  installed: string | null;
+  /** The runtime of the add-on released with this Motif. */
+  runtime: string;
+}
+
 /** What is remembered between runs. */
 interface Saved {
   checkedAt: number;
@@ -21,13 +29,15 @@ interface Saved {
   found: Release | null;
   /** The version whose notice was dismissed. */
   dismissed: string | null;
+  /** The add-on runtime whose notice was dismissed. */
+  dismissedAddOn: string | null;
 }
 
-/** Whether version `a` comes after `b` (both `X.Y.Z`), number by number. */
+/** Whether version `a` comes after `b` (both dotted numbers), number by number. */
 export function isNewer(a: string, b: string): boolean {
   const [x, y] = [a, b].map((v) => v.split('.').map(Number));
-  const i = x.findIndex((n, i) => n !== y[i]);
-  return i >= 0 && x[i] > y[i];
+  const i = x.findIndex((n, i) => n !== (y[i] ?? 0));
+  return i >= 0 && x[i] > (y[i] ?? 0);
 }
 
 /** The release in GitHub's answer; null if it isn't one of Motif's (`vX.Y.Z`). */
@@ -45,7 +55,8 @@ export function releaseFrom(body: unknown): Release | null {
 
 /** Tells the Android release app's user about newer releases, once they agree to it asking GitHub. */
 export class Updates {
-  #saved = $state.raw<Saved>({ checkedAt: 0, found: null, dismissed: null });
+  #saved = $state.raw<Saved>({ checkedAt: 0, found: null, dismissed: null, dismissedAddOn: null });
+  #addOn = $state.raw<AddOnVersions | null>(null);
   /** How the last Check now went; null before one. */
   manual = $state<'checking' | 'done' | 'failed' | null>(null);
 
@@ -54,6 +65,7 @@ export class Updates {
     private settings: SettingsStore,
     readonly version: string | null,
     private request: typeof fetch = (...args) => fetch(...args),
+    private addOn: () => AddOnVersions | null = () => null,
   ) {
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}');
@@ -82,6 +94,20 @@ export class Updates {
     return dismissed && !isNewer(newer.version, dismissed) ? null : newer;
   }
 
+  /**
+   * The add-on APK to show a notice for: this version's, if its runtime is newer than the installed one. The APK's
+   * own version rises with every Motif release, changed or not, so it says nothing.
+   */
+  get addOnNotice(): string | null {
+    const { installed, runtime } = this.#addOn ?? {};
+    const has = /\(youtubedl-android (\d+(?:\.\d+)*)\)$/.exec(installed ?? '')?.[1];
+    if (!this.version || !runtime || !has || !isNewer(runtime, has)) return null;
+    const { dismissedAddOn } = this.#saved;
+    if (dismissedAddOn && !isNewer(runtime, dismissedAddOn)) return null;
+    // `.github/workflows/release.yml` puts it in every release, under this name.
+    return `${REPO}releases/download/v${this.version}/motif-ytdlp-addon-${this.version}.apk`;
+  }
+
   async allow(yes: boolean) {
     this.settings.set('updateCheck', yes ? 'on' : 'off');
     await this.checkIfDue();
@@ -89,6 +115,16 @@ export class Updates {
 
   dismiss() {
     this.#save({ dismissed: this.newer?.version ?? null });
+  }
+
+  dismissAddOn() {
+    this.#save({ dismissedAddOn: this.#addOn?.runtime ?? null });
+  }
+
+  /** The app opened or came back to the front: the add-on may have changed meanwhile. */
+  async inFront() {
+    this.#addOn = this.addOn();
+    await this.checkIfDue();
   }
 
   /** Checks if the user agreed and the last check was a day ago; quiet about what goes wrong. */

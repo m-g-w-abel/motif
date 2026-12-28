@@ -267,6 +267,14 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun releaseVersion(): String? = if (BuildConfig.DEBUG) null else BuildConfig.VERSION_NAME
 
+    /** The installed yt-dlp add-on's version name, which ends in its runtime's version; null without one. */
+    @JavascriptInterface
+    fun addOnVersion(): String? = YtDlpAddOn.installed(this@MainActivity)?.versionName
+
+    /** The version of the add-on's runtime (youtubedl-android) this Motif was built with. */
+    @JavascriptInterface
+    fun addOnRuntime(): String = BuildConfig.YOUTUBEDL_ANDROID
+
     /** What back does on the root screen since Android 12: the task goes behind, the page and playback stay. */
     @JavascriptInterface
     fun moveToBack() = runOnUiThread { moveTaskToBack(true) }

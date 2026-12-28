@@ -14,6 +14,11 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// The yt-dlp add-on's runtime at this version of Motif, from the add-on's own build.
+val addOnProperties = Properties().apply {
+    file("../../../../ytdlp-addon/gradle.properties").inputStream().use { load(it) }
+}
+
 android {
     compileSdk = 37
     namespace = "io.github.mgwabel.motif"
@@ -27,6 +32,7 @@ android {
         // reachable: ask for it before raising this.
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
+        buildConfigField("String", "YOUTUBEDL_ANDROID", "\"${addOnProperties.getProperty("youtubedlAndroid")!!}\"")
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
     // The release key (#431) comes from the environment (CI's secrets); without it release builds stay unsigned.

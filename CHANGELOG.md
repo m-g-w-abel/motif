@@ -9,7 +9,8 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   releases, installable next to a development build.
 - **Update notice on Android**: if you say yes when Motif asks, it checks
   GitHub once a day and tells you when a newer version is out, with a
-  Download button. Change it or check at once in Settings → About.
+  Download button. Change it or check at once in Settings → About. It also
+  tells you when the yt-dlp add-on needs a new version.
 - **Media servers**: add your own self-hosted music server in Settings →
   Sources, and its songs join your library, marked with the server, with
   their covers. They play from the server unless you have the song nearer

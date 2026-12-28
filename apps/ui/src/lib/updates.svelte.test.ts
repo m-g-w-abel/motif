@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsStore } from './settings.svelte';
-import { isNewer, releaseFrom, Updates } from './updates.svelte';
+import { isNewer, releaseFrom, Updates, type AddOnVersions } from './updates.svelte';
 
 const storage = new Map<string, string>();
 vi.stubGlobal('localStorage', {
@@ -27,7 +27,9 @@ const ask = vi.fn(async () => {
   return typeof github === 'number' ? new Response('{"message":"no"}', { status: github }) : Response.json(github);
 });
 /** The app opened anew, with what the last run stored. */
-const open = (version: string | null = '0.8.0') => new Updates(new SettingsStore(), version, ask as typeof fetch);
+const open = (version: string | null = '0.8.0') => new Updates(new SettingsStore(), version, ask as typeof fetch, () => addOn);
+/** The add-on on this phone, and the runtime this Motif was built with. */
+let addOn: AddOnVersions;
 
 beforeEach(() => {
   storage.clear();
@@ -36,6 +38,7 @@ beforeEach(() => {
   now = 1_800_000_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   github = answer('0.8.1');
+  addOn = { installed: null, runtime: '0.18.1' };
 });
 
 describe('comparing versions', () => {
@@ -45,6 +48,8 @@ describe('comparing versions', () => {
     expect(isNewer('1.0.0', '0.99.99')).toBe(true);
     expect(isNewer('0.8.9', '0.8.10')).toBe(false);
     expect(isNewer('0.8.0', '0.8.0')).toBe(false);
+    expect(isNewer('0.18.1.1', '0.18.1')).toBe(true);
+    expect(isNewer('0.18.1', '0.18.1.1')).toBe(false);
   });
 });
 
@@ -219,4 +224,54 @@ it('ignores damaged storage', () => {
     storage.set('updates', damaged);
     expect(open().newer).toBeNull();
   }
+});
+
+describe("the yt-dlp add-on's notice", () => {
+  /** The add-on's notice in a Motif `version`, opened with `installed` as the add-on's version name. */
+  const notice = (installed: string | null, version: string | null = '0.8.1') => {
+    addOn = { installed, runtime: '0.18.1' };
+    const updates = open(version);
+    void updates.inFront();
+    return updates.addOnNotice;
+  };
+
+  it("offers the running version's add-on when its runtime is older, without asking GitHub or for consent", () => {
+    expect(notice('0.8.0 (youtubedl-android 0.17.9)')).toBe(`${DOWNLOADS}/v0.8.1/motif-ytdlp-addon-0.8.1.apk`);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an older add-on with the same runtime', '0.7.0 (youtubedl-android 0.18.1)'],
+    ['a newer runtime', '0.9.0 (youtubedl-android 0.18.10)'],
+    ['no add-on', null],
+    ['an unreadable version', '0.8.0'],
+    ['an unreadable runtime', '0.8.0 (youtubedl-android next)'],
+  ])('is not shown for %s', (_, installed) => expect(notice(installed)).toBeNull());
+
+  it('is not shown outside the Android release app', () => {
+    expect(notice('0.8.0 (youtubedl-android 0.17.9)', null)).toBeNull();
+  });
+
+  it('goes once the add-on is updated and the app is back in front', () => {
+    addOn = { installed: '0.8.0 (youtubedl-android 0.17.9)', runtime: '0.18.1' };
+    const updates = open();
+    void updates.inFront();
+    expect(updates.addOnNotice).not.toBeNull();
+    addOn = { installed: '0.8.1 (youtubedl-android 0.18.1)', runtime: '0.18.1' };
+    void updates.inFront();
+    expect(updates.addOnNotice).toBeNull();
+  });
+
+  it('stays dismissed until the runtime changes again', () => {
+    addOn = { installed: '0.8.0 (youtubedl-android 0.17.9)', runtime: '0.18.1' };
+    const updates = open();
+    void updates.inFront();
+    updates.dismissAddOn();
+    expect(updates.addOnNotice).toBeNull();
+    expect(notice('0.8.0 (youtubedl-android 0.17.9)', '0.8.2')).toBeNull();
+    addOn = { ...addOn, runtime: '0.19.0' };
+    const later = open('0.9.0');
+    void later.inFront();
+    expect(later.addOnNotice).not.toBeNull();
+  });
 });

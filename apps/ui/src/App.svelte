@@ -69,15 +69,22 @@
   const views = new Views();
   const playlists = new Playlists(engine);
   const downloads = new Downloads(engine, (title, detail, action) => playlists.confirm(title, detail, action));
-  // `?dev-update=0.9.0` acts as the Android release app at 0.8.0, with that release on GitHub (faked).
-  const devUpdate = import.meta.env.DEV ? new URLSearchParams(location.search).get('dev-update') : null;
+  // `?dev-update=0.9.0` acts as the Android release app at 0.8.0, with that release on GitHub (faked); add
+  // `&dev-addon=0.17.0` for a yt-dlp add-on with that runtime, where 0.18.1 is the newest.
+  const devParam = (name: string) => (import.meta.env.DEV ? new URLSearchParams(location.search).get(name) : null);
+  const devUpdate = devParam('dev-update');
+  const devAddOn = devParam('dev-addon');
   // Always this app's own version, whichever engine it controls; a jam guest isn't bothered with it.
   const updates = new Updates(
     settings,
     engines.guest ? null : devUpdate ? '0.8.0' : (android?.releaseVersion() ?? null),
     devUpdate ? devGitHub(devUpdate) : undefined,
+    () => {
+      if (devAddOn) return { installed: `0.7.0 (youtubedl-android ${devAddOn})`, runtime: '0.18.1' };
+      return android ? { installed: android.addOnVersion(), runtime: android.addOnRuntime() } : null;
+    },
   );
-  void updates.checkIfDue();
+  void updates.inFront();
   setApp({ engine, library, position, layout, themes, settings, sheet, settingsView, views, playlists, downloads, updates });
   // The lists are wanted everywhere: Add to playlist and Download menus, the Playlists and Downloaded views.
   $effect(() => playlists.sync());
@@ -501,8 +508,16 @@
   }
 </script>
 
-<svelte:document oncontextmenu={onContextMenu} onvisibilitychange={() => document.visibilityState === 'visible' && updates.checkIfDue()} />
+<svelte:document oncontextmenu={onContextMenu} onvisibilitychange={() => document.visibilityState === 'visible' && updates.inFront()} />
 <svelte:window onkeydown={onShortcut} ondragenter={onDragEnter} ondragleave={onDragLeave} ondragover={onDragOver} ondrop={onDrop} />
+
+{#snippet update(text: string, url: string, dismiss: () => void)}
+  <div class="update" role="status">
+    <span>{text}</span>
+    <button class="button primary" onclick={() => openUrl(url)}>Download</button>
+    <button class="icon-button" aria-label="Dismiss" onclick={dismiss}>×</button>
+  </div>
+{/snippet}
 
 <!-- A jam's link in a browser the page's host doesn't know: join it here (its dialog also offers the app). -->
 {#if engine.unpaired && !remote && !jamTicket}
@@ -545,11 +560,9 @@
       </div>
     {:else if updates.notice}
       {@const { version, url } = updates.notice}
-      <div class="update" role="status">
-        <span>Motif {version} is available</span>
-        <button class="button primary" onclick={() => openUrl(url)}>Download</button>
-        <button class="icon-button" aria-label="Dismiss" onclick={() => updates.dismiss()}>×</button>
-      </div>
+      {@render update(`Motif ${version} is available`, url, () => updates.dismiss())}
+    {:else if updates.addOnNotice}
+      {@render update('The yt-dlp add-on has an update', updates.addOnNotice, () => updates.dismissAddOn())}
     {/if}
 
     <main onpointerdown={swipeBack} ontouchmove={hideKeyboard} bind:this={stageEl}>

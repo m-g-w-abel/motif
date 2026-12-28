@@ -29,7 +29,8 @@ control isn't an add-on: it's the normal code path.
    and settings stay). Settings → About changes the choice or checks at once.
    Or let [Obtainium](https://github.com/ImranR98/Obtainium) watch
    `https://github.com/m-g-w-abel/motif` and offer each new release.
-   The notice is about Motif itself; the add-on's new APK is on the release page.
+   The add-on's Python and QuickJS seldom change (yt-dlp updates by itself);
+   Motif says when they have and downloads the new APK the same way.
 
 Desktop builds aren't released yet; build them from source (below).
 
@@ -470,7 +471,9 @@ release build signs only if `MOTIF_KEYSTORE` and those three are set. Installed
 apps look for updates in the latest published release (not a pre-release), so
 keep the repository's name, the `vX.Y.Z` tags and the APK's name
 `motif-X.Y.Z-arm64.apk` as they are (`apps/ui/src/lib/updates.svelte.ts`);
-without that APK the notice opens the release page. Debug
+without that APK the notice opens the release page. The add-on's notice opens
+`motif-ytdlp-addon-X.Y.Z.apk` of the running version's release, and shows only
+when `youtubedlAndroid` in `apps/ytdlp-addon/gradle.properties` rose. Debug
 builds install as `io.github.mgwabel.motif.dev`, next to the release app.
 
 ### The Android yt-dlp add-on
