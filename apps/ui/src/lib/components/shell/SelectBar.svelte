@@ -2,26 +2,23 @@
   import { getApp } from '../../context';
   import { surface } from '../../motion/surface';
   import { pickActions, runPick, type Picking } from '../../picking';
+  import { toasts } from '../../toast.svelte';
   import Icon from '../Icon.svelte';
 
   // Phones: select mode's bar, over the player bar (`NowPlayingBar`), whose contents fade out under it: Done and
   // the count where the track is, the actions where the view buttons are. Its ⋮ opens the bar's menu (`PhoneMenu`).
   let { picking }: { picking: Picking } = $props();
-  const { engine, playlists, views } = getApp();
+  const { engine, views } = getApp();
 
   const actions = $derived(pickActions(picking, { playback: engine.can('playback'), queue: engine.canAdd, playlist: engine.can('library'), guest: engine.guest }));
   const open = $derived(views.menu === 'select');
   const choosing = $derived(views.menu === 'playlist');
-  // Add to playlist asks which in the bar's menu, as ⋮ does; with nothing it can add, a tap does nothing.
-  async function addToPlaylist() {
-    if (choosing) return (views.menu = null);
-    const shown = picking;
-    if (!shown.count) return;
-    try {
-      if (playlists.canAdd(await shown.tracks()) && views.picking === shown) views.menu = 'playlist';
-    } catch (e) {
-      engine.error = (e as Error).message;
-    }
+  // Add to playlist asks which in the bar's menu, as ⋮ does. At once: albums' songs, which can take seconds to look
+  // up, are asked for when one is chosen (`Playlists.choices`), which also says if none of them can be added.
+  function addToPlaylist() {
+    if (choosing) views.menu = null;
+    else if (picking.count) views.menu = 'playlist';
+    else toasts.show('Pick some songs first');
   }
 </script>
 

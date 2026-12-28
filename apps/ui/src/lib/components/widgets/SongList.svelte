@@ -16,7 +16,7 @@
   import { playTracks, queueTracks, trackMenu } from '../../menus';
   import { starsLabel, starsOf } from '../../ratings';
   import { joinPicking, type AlsoPicked, type Picking } from '../../picking';
-  import { addPicked } from '../../streamed';
+  import { addPicked, pickedStreams } from '../../streamed';
   import type { StreamedSong } from '../../protocol/StreamedSong';
   import type { TrackRef } from '../../protocol/TrackRef';
   import { ordered, span, toggle, type ItemAt } from '../../selection';
@@ -163,7 +163,7 @@
   const chosen = () => ordered(picked);
   const toggleAll = () => (picked.size === count ? (view.browse.picked = new Map()) : selectAll());
   /** The picked songs that stream, for Add to library. */
-  const streams = $derived([...picked.values()].flatMap(({ index }) => data.streamed?.(index) ?? []));
+  const streams = $derived(pickedStreams(data.streamed, picked));
   const picking = $derived.by(() => {
     const own: Picking = {
       count: picked.size,
@@ -269,7 +269,7 @@
 
   function addToPlaylist(e: MouseEvent) {
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    playlists.pick(picking.tracks(), box.left, box.top - 8, e.currentTarget as HTMLElement);
+    playlists.pick(picking, box.left, box.top - 8, e.currentTarget as HTMLElement);
   }
 </script>
 

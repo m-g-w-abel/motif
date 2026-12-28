@@ -15,7 +15,7 @@ import type { Playlists } from './playlists.svelte';
 import type { RatingStyle } from './ratings';
 import type { SongListData } from './sources.svelte';
 import { sourcesItem } from './songSources';
-import { addStreamed, removeItems, streamedFrom } from './streamed';
+import { addStreamed, pickedStreams, removeItems, streamedFrom } from './streamed';
 import { toasts } from './toast.svelte';
 
 async function copy(text: string) {
@@ -139,7 +139,7 @@ export function trackMenu(
     return [
       ...playItem(engine, () => playTracks(engine, tracks)),
       ...queueItems(engine, tracks),
-      ...playlists.addItems(tracks),
+      ...playlists.addItems(tracks, pickedStreams(data.streamed, view.browse.picked)),
       ...downloads.songItems(tracks),
       ...markItems(engine, library, style, tracks),
       ...removeItems(engine, tracks),
@@ -149,7 +149,7 @@ export function trackMenu(
   const online = data.streamed?.(i);
   if (online) {
     const add = engine.can('library') ? [{ label: 'Add to library', run: () => addStreamed(engine, [online]) }] : [];
-    return [...playItem(engine, () => data.play(i)), ...queueItems(engine, [track]), ...add, ...copyItems(track)];
+    return [...playItem(engine, () => data.play(i)), ...queueItems(engine, [track]), ...add, ...playlists.addItems([track], [online]), ...copyItems(track)];
   }
   // A song nothing plays (an album page online's): only its name to copy.
   if (data.error?.(i) && !data.details?.(i)) return copyItems(track);

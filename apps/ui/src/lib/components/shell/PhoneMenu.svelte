@@ -72,7 +72,7 @@
     on?.done();
   }
 
-  const choices = $derived(shown?.mode === 'playlist' ? playlists.choices(shown.picking.tracks(), shown.picking.done) : null);
+  const choices = $derived(shown?.mode === 'playlist' ? playlists.choices(shown.picking, shown.picking.done) : null);
 
   function pick(id: Exclude<PickAction['id'], 'playlist'>) {
     const on = shown?.picking;

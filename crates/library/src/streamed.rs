@@ -181,14 +181,15 @@ pub(crate) fn retire(conn: &Connection, shared: &crate::Shared) -> Result<()> {
 
 impl Library {
     /// Adds `songs` to the library as streamed songs, each with its source
-    /// as a match; how many were added. Songs the library has (a file, a
-    /// linked engine's or one added before) are left out.
-    pub fn add_streamed(&self, songs: &[StreamedSong]) -> Result<u32> {
+    /// as a match. Songs the library has (a file, a linked engine's or one
+    /// added before) are left out. The library's path of each, in order.
+    pub fn add_streamed(&self, songs: &[StreamedSong]) -> Result<Vec<String>> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let device = self.device();
-        let mut added = 0;
+        let mut added = false;
+        let mut paths = Vec::with_capacity(songs.len());
         {
             let conn = self.db();
             let tx = crate::db::write_tx(&conn)?;
@@ -209,9 +210,11 @@ impl Library {
                 if !crate::matches::knowable(&found) {
                     return Err(crate::matches::unknowable());
                 }
-                if sync::locate(&tx, &found).is_some() {
+                if let Some(held) = sync::locate(&tx, &found) {
+                    paths.push(held);
                     continue;
                 }
+                paths.push(path(&at));
                 let track = CatalogTrack {
                     title: t.title.clone(),
                     artist: t.artist.clone(),
@@ -245,17 +248,17 @@ impl Library {
                     },
                     None,
                 )?;
-                added += 1;
+                added = true;
             }
             tx.commit()?;
         }
-        if added > 0 {
+        if added {
             self.shared.update(|s| {
                 s.revision += 1;
                 s.sources += 1;
             });
         }
-        Ok(added)
+        Ok(paths)
     }
 
     /// Retires every streamed song that a file here or a linked engine's copy
@@ -374,7 +377,7 @@ mod tests {
             .library
             .add_streamed(&[song("v2", "Second", 2), song("v1", "First", 1)])
             .unwrap();
-        assert_eq!(added, 2);
+        assert_eq!(added, ["stream:youtube:v2", "stream:youtube:v1"]);
         let tracks = tracks(&a);
         assert_eq!(
             tracks
@@ -434,25 +437,55 @@ mod tests {
     }
 
     #[test]
-    fn adding_again_or_a_song_already_held_adds_nothing() {
+    fn adding_again_or_a_song_already_held_adds_nothing_and_says_where_it_is() {
         let a = engine("a");
         a.library.add_streamed(&[song("v1", "First", 1)]).unwrap();
         assert_eq!(
             a.library.add_streamed(&[song("v1", "First", 1)]).unwrap(),
-            0
+            ["stream:youtube:v1"]
         );
         // The same recording on another source.
         let mut again = song("other", "First", 1);
         again.track.source = "soundcloud".into();
         again.track.keys.musicbrainz_recording = Some("mb-v1".into());
-        assert_eq!(a.library.add_streamed(&[again]).unwrap(), 0);
+        assert_eq!(
+            a.library.add_streamed(&[again]).unwrap(),
+            ["stream:youtube:v1"]
+        );
         // A file here, found by its tags (sync.rs's engines hold Band's "A").
         let mut held = song("a", "A", 1);
         held.track.artist = Some("Band".into());
         held.track.keys = TrackKeys::default();
         held.track.duration_ms = Some(1000);
-        assert_eq!(a.library.add_streamed(&[held]).unwrap(), 0);
+        let at = a.library.add_streamed(&[held]).unwrap();
+        assert!(at.len() == 1 && at[0].ends_with(".flac"), "{at:?}");
         assert_eq!(ids(&a), ["stream:youtube:v1"]);
+    }
+
+    #[test]
+    fn added_songs_go_in_a_playlist_by_the_paths_answered() {
+        let a = engine("a");
+        let songs = vec![song("v2", "Second", 2), song("v1", "First", 1)];
+        // Sent again, as a client that lost the answer does.
+        for _ in 0..2 {
+            let added = LibraryQuery::AddStreamed {
+                songs: songs.clone(),
+            };
+            let QueryResult::Added { paths } = a.library.query(added).unwrap() else {
+                panic!()
+            };
+            let (id, name) = ("p".into(), "Mix".into());
+            let made = LibraryQuery::CreatePlaylist { id, name, paths };
+            a.library.query(made).unwrap();
+        }
+        let of = LibraryQuery::PlaylistTracks { id: "p".into() };
+        let QueryResult::PlaylistTracks { entries } = a.library.query(of).unwrap() else {
+            panic!()
+        };
+        let titles: Vec<_> = (entries.iter())
+            .map(|e| e.track.track.title.as_deref().unwrap())
+            .collect();
+        assert_eq!(titles, ["Second", "First"]);
     }
 
     #[test]

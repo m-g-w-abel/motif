@@ -1444,7 +1444,7 @@ pub enum LibraryQuery {
     /// Adds songs a source streams to the library (#376): each becomes a
     /// library song without a file (path `stream:<source>:<id>`), synced
     /// to linked engines. Songs the library has already are left out, so
-    /// it is safe to repeat.
+    /// it is safe to repeat. Answered by [`QueryResult::Added`].
     AddStreamed {
         songs: Vec<StreamedSong>,
     },
@@ -1726,6 +1726,12 @@ pub enum QueryResult {
     /// yet: ask which, then [`LibraryQuery::SetArtistId`].
     ArtistChoices {
         choices: Vec<OnlineArtist>,
+    },
+    /// Where the library has each of the songs of
+    /// [`LibraryQuery::AddStreamed`], in their order: added now, or there
+    /// before. Older engines answer `Done`.
+    Added {
+        paths: Vec<String>,
     },
     Done,
 }
