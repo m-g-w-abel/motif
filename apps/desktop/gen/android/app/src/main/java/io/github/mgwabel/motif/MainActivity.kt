@@ -263,6 +263,10 @@ class MainActivity : TauriActivity() {
       }
     }
 
+    /** The version the update check compares (`apps/ui/src/lib/updates.svelte.ts`); null in the debug build, which isn't released. */
+    @JavascriptInterface
+    fun releaseVersion(): String? = if (BuildConfig.DEBUG) null else BuildConfig.VERSION_NAME
+
     /** What back does on the root screen since Android 12: the task goes behind, the page and playback stay. */
     @JavascriptInterface
     fun moveToBack() = runOnUiThread { moveTaskToBack(true) }

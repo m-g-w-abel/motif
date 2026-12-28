@@ -24,6 +24,8 @@ export interface AndroidBridge {
   setRemoteMedia(json: string | null): void;
   /** Opens YouTube's sign-in page; its cookies (a cookies.txt) or null arrive at `window.motifYouTubeSignedIn`. */
   signInToYouTube(): void;
+  /** The app's version; null in the debug (`.dev`) build, which isn't released. */
+  releaseVersion(): string | null;
   /** Puts the app behind, as back on the root screen does. */
   moveToBack(): void;
 }

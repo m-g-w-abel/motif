@@ -44,6 +44,8 @@ export interface Settings {
   jamPage: string;
   /** An album page also shows the songs the library lacks, as a source streams them (#376). */
   missingSongs: boolean;
+  /** Android release app: whether it may ask GitHub for newer versions (`updates.svelte.ts`); `ask` until the user says. */
+  updateCheck: 'ask' | 'on' | 'off';
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -66,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
   outputDelay: 0,
   jamPage: '',
   missingSongs: false,
+  updateCheck: 'ask',
 };
 
 const KEY = 'settings';
