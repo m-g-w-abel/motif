@@ -42,6 +42,7 @@
     selecting = $bindable(false),
     shownColumns = $bindable(),
     header,
+    footer,
     openAlbum,
     onremove,
     memory,
@@ -61,6 +62,8 @@
     shownColumns?: number;
     /** Scrolls with the songs, above them (an album page's cover and toolbar). */
     header?: Snippet;
+    /** Scrolls with the songs, below them: the songs are then one part of a page (an artist's), which may have none. */
+    footer?: Snippet;
     openAlbum?: (key: string, title: string) => void;
     /** Select mode's Delete: takes the picked rows' keys out of the list (a playlist's entries). */
     onremove?: (keys: string[]) => void;
@@ -91,6 +94,7 @@
   let cardHeight = $state(0);
   /** Where the songs start in the scroller, below the header. */
   let listTop = $state(0);
+  let headerHeight = $state(0);
   let scroller = $state<HTMLElement>();
   let list = $state<HTMLElement>();
 
@@ -102,8 +106,9 @@
   const rowHeight = $derived((cardHeight || (grid ? cardSize + 48 : 52)) + GAP);
   const count = $derived(data.count);
   const rowCount = $derived(Math.ceil(count / columns));
-  const firstRow = $derived(Math.max(0, Math.floor((scrollTop - listTop) / rowHeight) - 2));
-  const lastRow = $derived(Math.min(rowCount, Math.ceil((scrollTop - listTop + viewHeight) / rowHeight) + 2));
+  // Kept within the list: above and below it there may be a header and footer taller than the view.
+  const firstRow = $derived(Math.min(rowCount, Math.max(0, Math.floor((scrollTop - listTop) / rowHeight) - 2)));
+  const lastRow = $derived(Math.max(firstRow, Math.min(rowCount, Math.ceil((scrollTop - listTop + viewHeight) / rowHeight) + 2)));
   const visible = $derived.by(() => {
     const indices = [];
     for (let i = firstRow * columns; i < Math.min(count, lastRow * columns); i++) indices.push(i);
@@ -127,8 +132,10 @@
     void titles;
     void artists;
     void settings.current.density;
+    void headerHeight;
     const frame = requestAnimationFrame(() => {
-      cardHeight = list?.querySelector('li')?.offsetHeight ?? 0;
+      // Scrolled out of view, no row is drawn: the last measure stands, or the page would change height.
+      cardHeight = list?.querySelector('li')?.offsetHeight ?? cardHeight;
       // In CSS pixels like scrollTop (the scroller is its offset parent); a rect would carry the root's zoom and any move.
       listTop = list?.offsetTop ?? 0;
     });
@@ -187,7 +194,7 @@
   // Back where it was left (`scrollMemory`), once the songs are counted.
   let arrived = false;
   $effect(() => {
-    if (arrived || !scroller || !count) return;
+    if (arrived || !scroller || (!count && !footer)) return;
     arrived = true;
     const saved = memory ? scrollMemory.get(memory) : undefined;
     if (saved !== undefined) void tick().then(() => scroller && (scroller.scrollTop = scrollTop = saved));
@@ -253,7 +260,7 @@
       if (memory && arrived) scrollMemory.set(memory, scrollTop);
     }}
   >
-    {@render header?.()}
+    <div bind:clientHeight={headerHeight}>{@render header?.()}</div>
     <ul
       class:rows={!grid}
       class:covers={mode === 'covers'}
@@ -336,7 +343,7 @@
       <div class="empty" role="status">
         <p>Loading…</p>
       </div>
-    {:else if count === 0}
+    {:else if count === 0 && !footer}
       <div class="empty">
         <p>{data.empty.message}</p>
         {#if data.empty.hint}<p class="hint">{data.empty.hint}</p>{/if}
@@ -345,6 +352,7 @@
         {/if}
       </div>
     {/if}
+    {@render footer?.()}
   </div>
   <Scrollbar target={scroller} />
   {#if selecting && !views.phone}

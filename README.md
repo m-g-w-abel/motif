@@ -207,9 +207,10 @@ Desktop builds aren't released yet; build them from source (below).
   Playing, search) opens their page: their music in the library, then, with
   search online on, a picture and description from Wikidata, their
   discography from MusicBrainz release groups (albums, singles and EPs,
-  compilations, live, appears on; bootlegs, remixes and demos behind "Show
-  all"), each cover marked owned, partly owned (3/12), streamable or nowhere
-  to play, and their popular songs on a source. The artist is the one their
+  compilations, live, appears on; bootlegs, remixes and demos behind a
+  button), each cover marked owned, partly owned (3/12), streamable or nowhere
+  to play, and their popular songs on a source. Each section shows its first
+  few, and its heading opens the rest. The artist is the one their
   songs' MusicBrainz tags name, else the one of that name; a name several
   artists share is asked once, and the pick syncs to linked engines. Artists
   MusicBrainz lacks get the sources' pages. A page seen before shows at once,

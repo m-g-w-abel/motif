@@ -22,6 +22,7 @@
   import type { AlbumPage } from '../../protocol/AlbumPage';
   import type { LibraryTrack } from '../../protocol/LibraryTrack';
   import type { StreamedSong } from '../../protocol/StreamedSong';
+  import { scrollKey } from '../../scrollMemory';
   import { DEFAULT_RULES, sortRules, viewSort } from '../../sort.svelte';
   import { fixedData, playedData, trackListData } from '../../sources.svelte';
   import { viewOptions, type OptionsKey } from '../../viewOptions';
@@ -536,7 +537,9 @@
     {:else if view.kind === 'search'}
       <SearchView />
     {:else if view.kind === 'artist'}
-      <ArtistView name={view.name} />
+      <ArtistView name={view.name} memory={scrollKey(view)} />
+    {:else if view.kind === 'artist-section'}
+      <ArtistView name={view.name} section={view.section} memory={scrollKey(view)} />
     {:else if view.kind === 'downloaded'}
       {@render head()}
       <DownloadedView />
@@ -559,7 +562,7 @@
         header={page ? hero : category ? head : undefined}
         openAlbum={view.kind === 'album' || view.kind === 'release' ? undefined : openAlbum}
         onremove={removeEntries}
-        memory={page ? undefined : `view:${JSON.stringify(view)}`}
+        memory={page ? undefined : scrollKey(view)}
       />
     {:else}
       <p class="placeholder">{viewTitle(view)} shows here soon.</p>

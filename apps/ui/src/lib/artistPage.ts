@@ -1,6 +1,10 @@
 import type { LibraryAlbum } from './protocol/LibraryAlbum';
+import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { OnlineRelease } from './protocol/OnlineRelease';
+import type { OnlineSong } from './protocol/OnlineSong';
 import type { ReleaseSection } from './protocol/ReleaseSection';
+import type { TrackRef } from './protocol/TrackRef';
+import { streamedSong, type AlbumRow } from './streamed';
 import type { View } from './views.svelte';
 
 /** How much of a release the library has, else whether a source plays it (#377). */
@@ -30,6 +34,17 @@ export const SECTIONS: { section: ReleaseSection; label: string }[] = [
   { section: 'appears_on', label: 'Appears on' },
 ];
 
+/** A section of an artist's page, each with a view of its own holding all of it. */
+export type ArtistSection = 'mine' | 'popular' | ReleaseSection;
+const SECTION_LABELS = new Map<string, string>([['mine', 'Your music'], ['popular', 'Popular songs'], ...SECTIONS.map((s) => [s.section, s.label] as const)]);
+export const sectionLabel = (section: ArtistSection) => SECTION_LABELS.get(section)!;
+export const isSection = (text: string | null): text is ArtistSection => text !== null && SECTION_LABELS.has(text);
+
+/** How many popular songs an artist's page shows; their own view has the rest. */
+export const POPULAR_SHOWN = 5;
+/** How many covers a section of an artist's page shows: one whole row, or two where fewer than four fit (phones). */
+export const coversShown = (columns: number) => (columns < 4 ? columns * 2 : columns);
+
 /** A title as releases and albums are matched by: letters and digits, brackets ("(Remastered)") dropped. */
 export const plain = (title: string) =>
   title
@@ -44,13 +59,33 @@ export function markOf(release: OnlineRelease, albums: LibraryAlbum[]): Mark {
   return release.on.length ? { kind: 'streamable' } : { kind: 'nowhere' };
 }
 
-/** The sections with releases to show, bootlegs, remixes and demos only with `all`, and how many those hide. */
+/** The sections with releases to show, bootlegs, remixes and demos only with `all`, and how many those hide (in each, and in all). */
 export function sectionsOf(releases: OnlineRelease[], all: boolean) {
   const shown = releases.filter((r) => all || !r.extra);
-  const sections = SECTIONS.map((s) => ({ ...s, releases: shown.filter((r) => r.section === s.section) })).filter((s) => s.releases.length);
+  const sections = SECTIONS.map((s) => {
+    const own = shown.filter((r) => r.section === s.section);
+    return { ...s, releases: own, hidden: releases.filter((r) => r.section === s.section).length - own.length };
+  }).filter((s) => s.releases.length);
   return { sections, hidden: releases.length - shown.length };
 }
 
-/** A popular song is owned when the library's songs of the artist have one of its title. */
-export const popularMark = (song: { title: string }, owned: { title: string | null }[]): 'owned' | 'streamable' =>
-  owned.some((t) => plain(t.title ?? '') === plain(song.title)) ? 'owned' : 'streamable';
+const onlineTrack = (song: OnlineSong): TrackRef => ({
+  source: song.plays[0].source,
+  id: song.plays[0].id,
+  keys: { musicbrainz_recording: song.musicbrainz, isrc: song.isrc, audio_hash: null },
+  title: song.title,
+  artist: song.artist,
+  album: song.album,
+  duration_ms: song.duration_ms,
+  art: song.art ?? undefined,
+});
+
+/** Popular songs as rows: the library's own (`owned`, theirs) where it has one of that title, else streamed. */
+export const popularRows = (songs: OnlineSong[], owned: LibraryTrack[]): AlbumRow[] =>
+  songs.map((song, i) => {
+    const mine = owned.find((t) => plain(t.track.title ?? '') === plain(song.title));
+    // Keyed by place: two of them can be the same song of the library's.
+    if (mine) return { track: mine.track, details: mine, item: `${i}` };
+    const track = onlineTrack(song);
+    return { track, streamed: streamedSong(track), item: `${i}` };
+  });

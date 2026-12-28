@@ -387,6 +387,12 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   second (artist, two pages of releases, the releases they appear on);
   the page is then kept on disk and shows at once on later visits, looked
   up anew in the background once it is three days old.
+  Since 2026-12-28 each section shows its first few (5 popular songs; one
+  row of covers, or two where fewer than four fit) and its heading, with a
+  chevron where there is more, opens all of it as a view of its own. The
+  popular songs are the shared song list (select, swipe to queue, menus),
+  whose header and footer are the rest of the page. "Show all" became "Show
+  bootlegs, remixes and demos", on the page and in a section's view.
 - **Album page:** albums you don't own show the MusicBrainz track list with
   what would play each row; default edition is the one matching your files,
   else the most common, with a switch.
