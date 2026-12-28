@@ -234,6 +234,12 @@
   @media (pointer: coarse) {
     .scrollbar {
       --width: 14px;
+      /* Only the thumb, while it shows: the strip beside it is where a finger scrolls the list. */
+      pointer-events: none;
+    }
+
+    .scrollbar.shown .thumb {
+      pointer-events: auto;
     }
   }
 </style>

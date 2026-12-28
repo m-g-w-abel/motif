@@ -27,7 +27,7 @@
 
 <div class="select-bar" role="toolbar" aria-label="Selected songs" transition:surface={{ enter: 'fade' }}>
   <div class="top">
-    <button class="done" onclick={() => (views.selecting = false)}>Done</button>
+    <button class="done" onclick={() => picking.done()}>Done</button>
     <span class="count" aria-live="polite">{picking.count} selected</span>
   </div>
   <div class="actions">
