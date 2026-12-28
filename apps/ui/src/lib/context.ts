@@ -7,6 +7,7 @@ import type { Playlists } from './playlists.svelte';
 import type { SettingsStore } from './settings.svelte';
 import type { SettingsView } from './settingsView.svelte';
 import type { PlayerSheet } from './sheet.svelte';
+import type { Updates } from './updates.svelte';
 import type { UserThemes } from './userThemes.svelte';
 import type { Views } from './views.svelte';
 
@@ -23,6 +24,7 @@ export interface AppContext {
   views: Views;
   playlists: Playlists;
   downloads: Downloads;
+  updates: Updates;
 }
 
 /** State shared by the widgets of one music area. */

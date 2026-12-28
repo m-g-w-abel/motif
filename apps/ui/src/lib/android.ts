@@ -24,6 +24,12 @@ export interface AndroidBridge {
   setRemoteMedia(json: string | null): void;
   /** Opens YouTube's sign-in page; its cookies (a cookies.txt) or null arrive at `window.motifYouTubeSignedIn`. */
   signInToYouTube(): void;
+  /** The app's version; null in the debug (`.dev`) build, which isn't released. */
+  releaseVersion(): string | null;
+  /** The installed yt-dlp add-on's version name, `0.8.0 (youtubedl-android 0.18.1)`; null without one signed like Motif. */
+  addOnVersion(): string | null;
+  /** The youtubedl-android version this Motif was built with. */
+  addOnRuntime(): string;
   /** Puts the app behind, as back on the root screen does. */
   moveToBack(): void;
 }

@@ -23,9 +23,14 @@ control isn't an add-on: it's the normal code path.
    `motif-ytdlp-addon-….apk`, which lets the phone play YouTube songs without a
    desktop.
 2. Open each file; Android asks once to allow installs from your browser.
-3. Updates: install a newer release the same way (your library and settings
-   stay), or let [Obtainium](https://github.com/ImranR98/Obtainium) watch
+3. Updates: Motif asks once whether it may check for new versions. If you say
+   yes, it asks GitHub once a day and shows a notice whose Download button
+   fetches the new APK in your browser; install it the same way (your library
+   and settings stay). Settings → About changes the choice or checks at once.
+   Or let [Obtainium](https://github.com/ImranR98/Obtainium) watch
    `https://github.com/m-g-w-abel/motif` and offer each new release.
+   The add-on's Python and QuickJS seldom change (yt-dlp updates by itself);
+   Motif says when they have and downloads the new APK the same way.
 
 Desktop builds aren't released yet; build them from source (below).
 
@@ -343,7 +348,8 @@ behaves like a good Android audio app: calls and alarms
 pause it until they end, another player pauses it for good, unplugging
 headphones pauses it, and navigation prompts duck it without touching the
 user's volume. System back closes the topmost menu, dialog or screen, steps the sheet back,
-then goes back through the views, before it leaves the app. Any view (an album, a playlist, a
+then goes back through the views, before it leaves the app. It says when a newer
+release is out, if you let it check (GitHub, once a day, nothing about you sent). Any view (an album, a playlist, a
 category) can be pinned to the home screen as a shortcut that opens it.
 
 ## Engineering notes
@@ -461,7 +467,13 @@ the add-on into a draft GitHub release, which you then publish. Run by hand
 the APKs with the run for a week, to try them before tagging. It signs with
 the repository secrets `MOTIF_KEYSTORE_BASE64` (`base64 -w0` of the keystore),
 `MOTIF_KEYSTORE_PASSWORD`, `MOTIF_KEY_ALIAS` and `MOTIF_KEY_PASSWORD`. A local
-release build signs only if `MOTIF_KEYSTORE` and those three are set. Debug
+release build signs only if `MOTIF_KEYSTORE` and those three are set. Installed
+apps look for updates in the latest published release (not a pre-release), so
+keep the repository's name, the `vX.Y.Z` tags and the APK's name
+`motif-X.Y.Z-arm64.apk` as they are (`apps/ui/src/lib/updates.svelte.ts`);
+without that APK the notice opens the release page. The add-on's notice opens
+`motif-ytdlp-addon-X.Y.Z.apk` of the running version's release, and shows only
+when `youtubedlAndroid` in `apps/ytdlp-addon/gradle.properties` rose. Debug
 builds install as `io.github.mgwabel.motif.dev`, next to the release app.
 
 ### The Android yt-dlp add-on

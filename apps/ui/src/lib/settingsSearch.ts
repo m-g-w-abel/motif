@@ -51,6 +51,7 @@ const SETTINGS: { group: SettingsGroup; label: string }[] = [
   { group: 'devices', label: 'MPD clients' },
   { group: 'devices', label: 'Pairing log' },
   { group: 'technical', label: 'Engine connection' },
+  { group: 'about', label: 'Check for updates' },
 ];
 
 /** Groups the phone's list shows: Keyboard needs a keyboard. */

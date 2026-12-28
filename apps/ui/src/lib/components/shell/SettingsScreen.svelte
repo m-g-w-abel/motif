@@ -44,7 +44,7 @@
 
   // `page`: phones show the list and each group as screens of their own, each fixed to its page; desktop's follows the group.
   const { page }: { page?: 'list' | SettingsGroup } = $props();
-  const { settings, themes, engine, library, settingsView } = getApp();
+  const { settings, themes, engine, library, settingsView, updates } = getApp();
   /** The page showing now (not one leaving, or one beneath a swipe back), which owns the dialogs and Esc. */
   const active = $derived(page === undefined || page === (settingsView.list ? 'list' : settingsView.group));
   let panel = $state<HTMLElement>();
@@ -1402,6 +1402,31 @@
           <span class="label">Motif</span>
           <p class="status">A music player for collectors.</p>
         </div>
+        {#if updates.version}
+          <div class="row">
+            <span class="label">Check for updates</span>
+            <div class="segmented" role="radiogroup" aria-label="Check for updates">
+              {#each [['on', 'On'], ['off', 'Off']] as const as [value, text] (value)}
+                <button role="radio" aria-checked={settings.current.updateCheck === value} class:active={settings.current.updateCheck === value} onclick={() => updates.allow(value === 'on')}>{text}</button>
+              {/each}
+            </div>
+            <p class="status">Asks GitHub once a day whether a newer Motif is out. Nothing about you or your library is sent.</p>
+            <div class="actions">
+              <button class="button" disabled={updates.manual === 'checking'} onclick={() => updates.checkNow()}>Check now</button>
+              {#if updates.newer}
+                {@const { version, url } = updates.newer}
+                <button class="button primary" onclick={() => openUrl(url)}>Download {version}</button>
+              {/if}
+            </div>
+            <p class="status" role="status">
+              {#if updates.manual === 'checking'}Checking…
+              {:else if updates.manual === 'failed'}Couldn't check now. Try again later.
+              {:else if updates.newer}Motif {updates.newer.version} is available; you have {updates.version}.
+              {:else if updates.manual === 'done'}You have the newest version, {updates.version}.
+              {:else}You have version {updates.version}.{/if}
+            </p>
+          </div>
+        {/if}
       {/if}
     </div>
     <Scrollbar target={panel} />

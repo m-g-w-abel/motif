@@ -7,8 +7,8 @@ plugins {
 }
 
 // youtubedl-android's Python 3.12 and QuickJS, built for Android (Termux packages). Pinned, and
-// checked against this SHA-256 before anything of it is packed.
-val youtubedlAndroid = "0.18.1"
+// checked against this SHA-256 before anything of it is packed. The version is in gradle.properties.
+val youtubedlAndroid = providers.gradleProperty("youtubedlAndroid").get()
 val aarUrl = "https://repo1.maven.org/maven2/io/github/junkfood02/youtubedl-android/library/" +
     "$youtubedlAndroid/library-$youtubedlAndroid.aar"
 val aarSha256 = "579b5fb480892b1abc2b218c2089699d52759cc8d7ba256bf876453f0365faef"
@@ -55,6 +55,7 @@ android {
         // Motif's version, coded as Tauri codes Motif's (major * 1000000 + minor * 1000 + patch), so each
         // release's add-on is newer than the last.
         versionCode = motifVersion.split(".").map(String::toInt).let { (a, b, c) -> a * 1_000_000 + b * 1000 + c }
+        // Motif reads the runtime's version out of this (apps/ui/src/lib/updates.svelte.ts).
         versionName = "$motifVersion (youtubedl-android $youtubedlAndroid)"
         ndk { abiFilters += abis }
     }

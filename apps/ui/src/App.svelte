@@ -21,6 +21,8 @@
   import { MediaQuery } from 'svelte/reactivity';
   import { PlayerSheet } from './lib/sheet.svelte';
   import CopyButton from './lib/components/CopyButton.svelte';
+  import { openUrl } from './lib/openUrl';
+  import { devGitHub, Updates } from './lib/updates.svelte';
   import { toasts } from './lib/toast.svelte';
   import { skippedLabel } from './lib/format';
   import { routeVolumeKeys } from './lib/volumeKeys';
@@ -67,7 +69,23 @@
   const views = new Views();
   const playlists = new Playlists(engine);
   const downloads = new Downloads(engine, (title, detail, action) => playlists.confirm(title, detail, action));
-  setApp({ engine, library, position, layout, themes, settings, sheet, settingsView, views, playlists, downloads });
+  // `?dev-update=0.9.0` acts as the Android release app at 0.8.0, with that release on GitHub (faked); add
+  // `&dev-addon=0.17.0` for a yt-dlp add-on with that runtime, where 0.18.1 is the newest.
+  const devParam = (name: string) => (import.meta.env.DEV ? new URLSearchParams(location.search).get(name) : null);
+  const devUpdate = devParam('dev-update');
+  const devAddOn = devParam('dev-addon');
+  // Always this app's own version, whichever engine it controls; a jam guest isn't bothered with it.
+  const updates = new Updates(
+    settings,
+    engines.guest ? null : devUpdate ? '0.8.0' : (android?.releaseVersion() ?? null),
+    devUpdate ? devGitHub(devUpdate) : undefined,
+    () => {
+      if (devAddOn) return { installed: `0.7.0 (youtubedl-android ${devAddOn})`, runtime: '0.18.1' };
+      return android ? { installed: android.addOnVersion(), runtime: android.addOnRuntime() } : null;
+    },
+  );
+  void updates.inFront();
+  setApp({ engine, library, position, layout, themes, settings, sheet, settingsView, views, playlists, downloads, updates });
   // The lists are wanted everywhere: Add to playlist and Download menus, the Playlists and Downloaded views.
   $effect(() => playlists.sync());
   $effect(() => downloads.sync());
@@ -490,8 +508,16 @@
   }
 </script>
 
-<svelte:document oncontextmenu={onContextMenu} />
+<svelte:document oncontextmenu={onContextMenu} onvisibilitychange={() => document.visibilityState === 'visible' && updates.inFront()} />
 <svelte:window onkeydown={onShortcut} ondragenter={onDragEnter} ondragleave={onDragLeave} ondragover={onDragOver} ondrop={onDrop} />
+
+{#snippet update(text: string, url: string, dismiss: () => void)}
+  <div class="update" role="status">
+    <span>{text}</span>
+    <button class="button primary" onclick={() => openUrl(url)}>Download</button>
+    <button class="icon-button" aria-label="Dismiss" onclick={dismiss}>×</button>
+  </div>
+{/snippet}
 
 <!-- A jam's link in a browser the page's host doesn't know: join it here (its dialog also offers the app). -->
 {#if engine.unpaired && !remote && !jamTicket}
@@ -525,6 +551,18 @@
         <CopyButton text={engine.error} />
         <button class="icon-button" aria-label="Dismiss" onclick={() => (engine.error = null)}>×</button>
       </div>
+    {/if}
+    {#if updates.asking}
+      <div class="update" role="status">
+        <span>Check for new versions? Motif asks GitHub once a day.</span>
+        <button class="button primary" onclick={() => updates.allow(true)}>Yes</button>
+        <button class="button" onclick={() => updates.allow(false)}>No</button>
+      </div>
+    {:else if updates.notice}
+      {@const { version, url } = updates.notice}
+      {@render update(`Motif ${version} is available`, url, () => updates.dismiss())}
+    {:else if updates.addOnNotice}
+      {@render update('The yt-dlp add-on has an update', updates.addOnNotice, () => updates.dismissAddOn())}
     {/if}
 
     <main onpointerdown={swipeBack} ontouchmove={hideKeyboard} bind:this={stageEl}>
@@ -641,7 +679,8 @@
     z-index: 30;
   }
 
-  .error {
+  .error,
+  .update {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -651,7 +690,14 @@
     flex: none;
   }
 
-  .error span {
+  .update {
+    gap: var(--space-2);
+    background: var(--surface);
+    border-color: var(--border);
+  }
+
+  .error span,
+  .update span {
     flex: 1;
   }
 
