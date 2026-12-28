@@ -7,12 +7,10 @@
   import { demoLibrary, isDemo } from '../../demo';
   import { addFolder } from '../../folders';
   import { formatTime } from '../../format';
-  import { gesture, mapped, swipeRow } from '../../gestures';
   import { hold, type LibraryAlbums, type Shown } from '../../library.svelte';
   import type { TrackRef } from '../../protocol/TrackRef';
   import type { Downloadable } from '../../protocol/Downloadable';
   import { navTarget, scrollInto, vimTarget } from '../../keynav';
-  import { menu } from '../../contextMenu.svelte';
   import type { MenuItem } from '../../contextMenu.svelte';
   import { albumMenu, playTracks, queueTracks } from '../../menus';
   import { keyPicking } from '../../picking';
@@ -24,7 +22,7 @@
   import Icon from '../Icon.svelte';
   import DownloadMark from '../DownloadMark.svelte';
   import { albumMark } from '../../devices';
-  import Artwork from '../player/Artwork.svelte';
+  import AlbumCard from './AlbumCard.svelte';
   import { gridRows } from '../../gridRows';
   import Scrollbar from '../Scrollbar.svelte';
   import { scrollMemory } from '../../scrollMemory';
@@ -214,13 +212,6 @@
   // As in the track list: a press inside a selection waits for the click,
   // so a right-click acts on all of it.
   function press(e: PointerEvent, i: number, album: Card) {
-    if (selecting) return;
-    gesture(
-      e,
-      mapped(settings.current.gestures, 'row'),
-      { queue: () => queueAlbum(i, album), 'play-next': () => queueAlbum(i, album, true), select: () => startSelecting(i) },
-      swipeRow(e.currentTarget as HTMLElement, 'queue'),
-    );
     // A touch may be the start of a scroll: selecting on the way down would mark every card a scroll starts on (#208).
     if (e.pointerType !== 'mouse') return;
     if (e.button === 2) {
@@ -576,62 +567,46 @@
         {@const cloud = album && albumMark(album, engine.linked, engine.sources?.servers)}
         <li>
           {#if album}
-            <button
-              class="card"
+            <AlbumCard
+              title={album.title || 'Unknown album'}
+              line={album.artist || 'Unknown artist'}
+              art={album.art}
+              track={album.track}
+              {mode}
+              {titles}
+              {artists}
+              move={`${kind}:${album.key}`}
+              {selecting}
+              picked={picked.has(album.key)}
+              playing={album.key === playingKey}
+              away={cloud?.away}
+              focused={album.key === view.browse.focusAlbum}
+              items={() => menuFor(album)}
+              hint={items === 'playlists'
+                ? `${album.title} · ${album.artist} · ${formatTime(album.duration_ms)}`
+                : `${album.title} — ${album.artist} · ${album.tracks} tracks · ${formatTime(album.duration_ms)}`}
               data-index={i}
               tabindex={i === tabStop ? 0 : -1}
               onfocus={() => (cursor = i)}
               onkeydown={(e) => onKey(e, i, album)}
-              use:menu={() => menuFor(album)}
-              class:playing={album.key === playingKey}
-              class:away={cloud?.away}
-              class:focused={picked.has(album.key) || album.key === view.browse.focusAlbum}
-              aria-pressed={picked.has(album.key)}
-              title={items === 'playlists'
-                ? `${album.title} · ${album.artist} · ${formatTime(album.duration_ms)}`
-                : `${album.title} — ${album.artist} · ${album.tracks} tracks · ${formatTime(album.duration_ms)}`}
-              onpointerdown={(e) => press(e, i, album)}
+              onqueue={(next) => queueAlbum(i, album, next)}
+              onselect={() => startSelecting(i)}
+              onpress={(e) => press(e, i, album)}
               onclick={(e) => release(e, i)}
               onauxclick={(e) => e.button === 1 && queueAlbum(i, album)}
               ondblclick={() => selecting || play(album)}
             >
-              {#if mode !== 'list'}
-                <span class="cover" data-move={`cover:${kind}:${album.key}`}>
-                  <Artwork track={album.track} art={album.art} title={album.title} size={grid ? undefined : 40} />
-                </span>
-              {/if}
               <!-- Albums show only the cloud mark; playlists have none, so they keep the download mark. -->
-              {#if items === 'playlists' && downloads.has(memberOf(album.key))}
-                <span class="downloaded" title="Downloaded" aria-label="Downloaded"><DownloadMark member={memberOf(album.key)} size={14} /></span>
-              {:else if cloud}
-                <span class="cloud" title={cloud.title} aria-label={cloud.title}><Icon name="cloud" size={14} /></span>
-              {/if}
-              {#if selecting}
-                <span class="check" class:on={picked.has(album.key)} aria-hidden="true">
-                  {#if picked.has(album.key)}<Icon name="check" size={14} />{/if}
-                </span>
-              {/if}
-              {#if grid}
-                {#if titles}<span class="title" data-move={`title:${kind}:${album.key}`}>{album.title || 'Unknown album'}</span>{/if}
-                {#if artists}<span class="artist" data-move={`artist:${kind}:${album.key}`}>{album.artist || 'Unknown artist'}</span>{/if}
-              {:else}
-                <span class="text">
-                  <span class="title" data-move={`title:${kind}:${album.key}`}>{album.title || 'Unknown album'}</span>
-                  <span class="artist" data-move={`artist:${kind}:${album.key}`}>{album.artist || 'Unknown artist'}</span>
-                </span>
-              {/if}
-            </button>
+              {#snippet mark()}
+                {#if items === 'playlists' && downloads.has(memberOf(album.key))}
+                  <span class="downloaded" title="Downloaded" aria-label="Downloaded"><DownloadMark member={memberOf(album.key)} size={14} /></span>
+                {:else if cloud}
+                  <span class="cloud" title={cloud.title} aria-label={cloud.title}><Icon name="cloud" size={14} /></span>
+                {/if}
+              {/snippet}
+            </AlbumCard>
           {:else}
-            <!-- Built as a card is, with empty lines, so it is exactly as tall: the rows are measured from cards. -->
-            <div class="card loading" aria-hidden="true">
-              {#if mode !== 'list'}<span class="cover"><Artwork track={undefined} art={null} size={grid ? undefined : 40} /></span>{/if}
-              {#if grid}
-                {#if titles}<span class="title">&nbsp;</span>{/if}
-                {#if artists}<span class="artist">&nbsp;</span>{/if}
-              {:else}
-                <span class="text"><span class="title">&nbsp;</span><span class="artist">&nbsp;</span></span>
-              {/if}
-            </div>
+            <AlbumCard loading title="" line="" {mode} {titles} {artists} />
           {/if}
         </li>
       {/each}
@@ -680,38 +655,7 @@
     list-style: none;
   }
 
-  .card {
-    display: flex;
-    flex-direction: column;
-    width: 100%;
-    padding: 0;
-    border: 0;
-    background: none;
-    text-align: left;
-    cursor: pointer;
-    position: relative;
-  }
-
-  /* Select mode: a check in the cover's corner, or at a row's end. */
-  .check {
-    position: absolute;
-    top: 6px;
-    right: 6px;
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border: 1px solid var(--text-muted);
-    border-radius: 50%;
-    background: var(--bg);
-    color: var(--accent-contrast);
-  }
-
   /* In the Downloaded group: a mark in the cover's other corner, or before a row's end. */
-  .away > :not(.cloud) {
-    opacity: 0.45;
-  }
-
   .downloaded,
   .cloud {
     position: absolute;
@@ -735,127 +679,13 @@
     flex: none;
   }
 
-  .rows .downloaded:has(+ .check),
-  .rows .cloud:has(+ .check) {
+  .rows .downloaded:has(+ :global(.check)),
+  .rows .cloud:has(+ :global(.check)) {
     margin-right: 28px;
-  }
-
-  .check.on {
-    border-color: var(--accent);
-    background: var(--accent);
-  }
-
-  .rows .check {
-    top: 50%;
-    right: var(--space-3);
-    margin-top: -11px;
-  }
-
-  /* Hover, focus and playing show on the cover, as an outline (not a blurred
-     box-shadow: those are slow to repaint when WebKitGTK draws on the CPU). */
-  .cover {
-    display: block;
-    flex: none;
-    border-radius: var(--radius-sm);
-    outline: 2px solid transparent;
-    outline-offset: 1px;
-  }
-
-  .card :global(.art) {
-    width: 100%;
-    border-radius: var(--radius-sm);
   }
 
   .rows {
     padding: 0;
-  }
-
-  .rows .card {
-    flex-direction: row;
-    align-items: center;
-    gap: var(--space-3);
-    height: 48px;
-    padding: 0 var(--space-3);
-    border-radius: 0;
-    outline: 2px solid transparent;
-    outline-offset: -2px;
-  }
-
-  .covers .card {
-    height: 56px;
-  }
-
-  .rows .card :global(.art) {
-    width: 40px;
-    border-radius: var(--radius-sm);
-    flex: none;
-  }
-
-  .rows .card:hover {
-    background: var(--hover);
-  }
-
-  .text {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .rows .title,
-  .rows .artist {
-    padding: 0;
-  }
-
-  .rows .title {
-    margin: 0;
-  }
-
-
-  .card:hover .cover,
-  .rows .card:hover {
-    outline-color: var(--border);
-  }
-
-  .card.focused .cover,
-  .rows .card.focused {
-    outline-color: var(--text-muted);
-  }
-
-  .card.playing .cover,
-  .rows .card.playing {
-    outline-color: var(--accent);
-  }
-
-  .card:focus-visible {
-    outline: none;
-  }
-
-  .card:focus-visible .cover,
-  .rows .card:focus-visible {
-    outline: 2px solid var(--text);
-  }
-
-  .title,
-  .artist {
-    padding: 0 var(--space-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .title {
-    margin-top: var(--space-2);
-    font-weight: 500;
-  }
-
-  .artist {
-    margin-top: var(--space-2);
-    font-size: 0.88em;
-    color: var(--text-muted);
-  }
-
-  .title + .artist {
-    margin-top: 0;
   }
 
   .count {
@@ -869,10 +699,6 @@
     background: var(--surface);
     font-size: 0.88em;
     pointer-events: none;
-  }
-
-  .loading {
-    cursor: default;
   }
 
   .empty {

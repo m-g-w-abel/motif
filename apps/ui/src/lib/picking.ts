@@ -2,8 +2,10 @@ import type { IconName } from './components/Icon.svelte';
 import type { EngineClient } from './engine.svelte';
 import { playTracks, queueTracks } from './menus';
 import type { Downloadable } from './protocol/Downloadable';
+import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
 import { ordered, type Selection } from './selection';
+import { addPicked } from './streamed';
 
 /**
  * What select mode acts on, for the phone's select bar (`SelectBar.svelte`),
@@ -19,25 +21,28 @@ export interface Picking {
   toggleAll: () => void;
   /** The picks as members of the Downloaded group, when they aren't songs (picked albums or playlists). */
   members?: () => Downloadable[];
+  /** Add to library: the picks' songs the library lacks, which a source streams; absent when it has them all. */
+  adds?: () => StreamedSong[] | Promise<StreamedSong[]>;
   /** Delete: takes the picks out of the list (a playlist's entries). */
   remove?: () => void;
   /** Leaves select mode, as every action but Select all does once it has run. */
   done: () => void;
 }
 
-export type PickAction = { id: 'play' | 'queue' | 'playlist' | 'next' | 'all' | 'delete'; label: string };
+export type PickAction = { id: 'play' | 'queue' | 'add' | 'playlist' | 'next' | 'all' | 'delete'; label: string };
 
 /**
- * The select bar's actions: Play, Add to queue and Add to playlist as icons
+ * The select bar's actions: Play, Add to queue, Add to library (for songs that stream) and Add to playlist as icons
  * on the bar, the rest in its ⋮ menu, each only where this device may run it.
  * All of them show from the start, picks or not (`runPick`).
  */
-/** `can.queue`: may add songs, which a jam guest (`can.guest`) does only to the end of the jam's queue. */
+/** `can.playlist`: may change the library. `can.queue`: may add songs, which a jam guest (`can.guest`) does only to the end of the jam's queue. */
 export function pickActions(p: Picking, can: { playback: boolean; queue: boolean; playlist: boolean; guest?: boolean }) {
   const bar: (PickAction & { icon: IconName })[] = [];
   const more: (PickAction & { id: Exclude<PickAction['id'], 'playlist'> })[] = [];
   if (can.playback) bar.push({ id: 'play', label: 'Play', icon: 'play' });
   if (can.queue) bar.push({ id: 'queue', label: can.guest ? 'Add to jam' : 'Add to queue', icon: 'queue-add' });
+  if (can.playlist && p.adds) bar.push({ id: 'add', label: 'Add to library', icon: 'plus' });
   if (can.playlist) bar.push({ id: 'playlist', label: 'Add to playlist…', icon: 'playlist-add' });
   if (can.queue && !can.guest) more.push({ id: 'next', label: 'Queue next' });
   more.push({ id: 'all', label: p.all ? 'Select none' : 'Select all' });
@@ -53,6 +58,10 @@ export function pickActions(p: Picking, can: { playback: boolean; queue: boolean
 export function runPick(id: Exclude<PickAction['id'], 'playlist'>, p: Picking, engine: EngineClient) {
   if (id === 'all') return p.toggleAll();
   if (!p.count) return;
+  if (id === 'add') {
+    if (p.adds) void addPicked(engine, p.adds());
+    return p.done();
+  }
   const tracks = p.tracks();
   if (id === 'play')
     void Promise.resolve(tracks)
@@ -72,4 +81,35 @@ export function keyPicking(
   rest: Pick<Picking, 'toggleAll' | 'done' | 'members'>,
 ): Picking {
   return { count: picked.size, all: !!count && picked.size === count, tracks: () => songs(ordered(picked)), ...rest };
+}
+
+/** Albums picked beside a list's songs, on a page that holds both (an artist's). */
+export interface AlsoPicked {
+  count: number;
+  /** How many there are to pick. */
+  total: number;
+  tracks: () => Promise<TrackRef[]>;
+  adds?: Picking['adds'];
+  /** Picks all of them, or none. */
+  pickAll: (on: boolean) => void;
+}
+
+/** The picked of a list's `total` songs and the albums picked beside them, as one: the songs first, none twice. */
+export function joinPicking(songs: Picking, total: number, also: AlsoPicked): Picking {
+  const all = total + also.total > 0 && (songs.all || !total) && also.count === also.total;
+  const adds = [songs.adds, also.adds].filter((f) => f !== undefined);
+  return {
+    ...songs,
+    count: songs.count + also.count,
+    all,
+    tracks: async () => {
+      const list = [...(await songs.tracks()), ...(also.count ? await also.tracks() : [])];
+      return [...new Map(list.map((t) => [`${t.source}\n${t.id}`, t])).values()];
+    },
+    adds: adds.length ? async () => (await Promise.all(adds.map((f) => f()))).flat() : undefined,
+    toggleAll: () => {
+      if (total && songs.all === all) songs.toggleAll();
+      also.pickAll(!all);
+    },
+  };
 }

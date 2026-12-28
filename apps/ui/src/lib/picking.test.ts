@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EngineClient } from './engine.svelte';
-import { keyPicking, pickActions, runPick, type Picking } from './picking';
+import { joinPicking, keyPicking, pickActions, runPick, type Picking } from './picking';
+import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
 import { toggle, type ItemAt } from './selection';
 
@@ -31,6 +32,12 @@ describe('pickActions', () => {
     expect([...bar, ...more].map((a) => a.id)).toEqual(['play', 'queue', 'playlist', 'next', 'all', 'delete']);
   });
 
+  it('offers Add to library on the bar for picks that stream, where the library may be changed', () => {
+    const p = picking({ adds: () => [] });
+    expect(pickActions(p, every).bar.map((a) => a.id)).toEqual(['play', 'queue', 'add', 'playlist']);
+    expect(pickActions(p, { ...every, playlist: false }).bar.map((a) => a.id)).toEqual(['play', 'queue']);
+  });
+
   it('selects all, or none once everything is picked', () => {
     expect(pickActions(picking(), every).more.find((a) => a.id === 'all')?.label).toBe('Select all');
     expect(pickActions(picking({ all: true }), every).more.find((a) => a.id === 'all')?.label).toBe('Select none');
@@ -58,6 +65,56 @@ describe('runPick', () => {
     for (const id of ['play', 'queue', 'next', 'delete'] as const) runPick(id, p, engine);
     expect(p.remove).toHaveBeenCalledOnce();
     expect(p.done).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('Add to library', () => {
+  it('adds the picked songs once they have come, and leaves select mode', async () => {
+    const query = vi.fn(async () => ({ type: 'ok' }));
+    const song = { track: { source: 'yt', id: 'a', title: 'A' }, album_artist: null, track_no: null } as unknown as StreamedSong;
+    const done = vi.fn();
+    runPick('add', picking({ adds: async () => [song], done }), { query } as unknown as EngineClient);
+    await vi.waitFor(() => expect(query).toHaveBeenCalledWith({ type: 'add_streamed', songs: [song] }));
+    expect(done).toHaveBeenCalledOnce();
+  });
+});
+
+describe('joinPicking', () => {
+  const song = (id: string) => ({ source: 'local', id }) as TrackRef;
+  const streamed = (id: string) => ({ track: song(id) }) as StreamedSong;
+  const songs = (over: Partial<Picking> = {}) => picking({ count: 1, tracks: () => [song('s')], ...over });
+
+  it('counts both, and is all only when both are', () => {
+    const also = { count: 2, total: 2, tracks: async () => [], pickAll: () => {} };
+    expect(joinPicking(songs({ all: true }), 1, also)).toMatchObject({ count: 3, all: true });
+    expect(joinPicking(songs(), 5, also)).toMatchObject({ count: 3, all: false });
+    // A page without songs: its albums are all of it.
+    expect(joinPicking(songs({ count: 0 }), 0, also)).toMatchObject({ count: 2, all: true });
+  });
+
+  it('hands over the songs, then the albums’, each once', async () => {
+    const also = { count: 1, total: 2, tracks: async () => [song('s'), song('a')], pickAll: () => {} };
+    expect((await joinPicking(songs(), 5, also).tracks()).map((t) => t.id)).toEqual(['s', 'a']);
+  });
+
+  it('adds what streams of either, and offers nothing when neither does', async () => {
+    const also = { count: 1, total: 2, tracks: async () => [], pickAll: () => {} };
+    expect(joinPicking(songs(), 5, also).adds).toBeUndefined();
+    const both = joinPicking(songs({ adds: () => [streamed('s')] }), 5, { ...also, adds: async () => [streamed('a')] });
+    expect((await both.adds!()).map((s) => s.track.id)).toEqual(['s', 'a']);
+  });
+
+  it('Select all picks both, and none only when everything is picked', () => {
+    const toggleAll = vi.fn();
+    const pickAll = vi.fn();
+    const also = { count: 0, total: 2, tracks: async () => [], pickAll };
+    // The songs are all picked already: only the albums change.
+    joinPicking(songs({ all: true, toggleAll }), 1, also).toggleAll();
+    expect(toggleAll).not.toHaveBeenCalled();
+    expect(pickAll).toHaveBeenLastCalledWith(true);
+    joinPicking(songs({ all: true, toggleAll }), 1, { ...also, count: 2 }).toggleAll();
+    expect(toggleAll).toHaveBeenCalledOnce();
+    expect(pickAll).toHaveBeenLastCalledWith(false);
   });
 });
 

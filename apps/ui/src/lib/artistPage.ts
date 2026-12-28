@@ -25,6 +25,24 @@ export function recordView(release: OnlineRelease, mark: Mark, artist: string): 
   return { kind: 'release', title: release.title, artist, musicbrainz: release.musicbrainz, art };
 }
 
+/** An album to pick on an artist's page: the library's `album`, then the songs it lacks, as sources stream `release`. */
+export interface AlbumPick {
+  key: string;
+  title: string;
+  album?: LibraryAlbum;
+  release?: OnlineRelease;
+}
+
+export const albumCard = (album: LibraryAlbum): AlbumPick => ({ key: `album:${album.key}`, title: album.title, album });
+
+/** A release as a pick: one the library has all of is that album, so it is one pick wherever it shows; null when nothing plays it. */
+export function releaseCard(release: OnlineRelease, mark: Mark): AlbumPick | null {
+  if (mark.kind === 'nowhere') return null;
+  if (mark.kind === 'owned') return albumCard(mark.album);
+  const key = `release:${release.musicbrainz ?? `${release.section}:${release.title}`}`;
+  return { key, title: release.title, album: mark.kind === 'partly' ? mark.album : undefined, release };
+}
+
 /** The discography's sections, in order. */
 export const SECTIONS: { section: ReleaseSection; label: string }[] = [
   { section: 'albums', label: 'Albums' },

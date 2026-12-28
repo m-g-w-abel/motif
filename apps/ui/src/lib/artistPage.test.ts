@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coversShown, markOf, popularRows, recordView, sectionsOf } from './artistPage';
+import { albumCard, coversShown, markOf, popularRows, recordView, releaseCard, sectionsOf } from './artistPage';
 import type { LibraryAlbum } from './protocol/LibraryAlbum';
 import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { OnlineRelease } from './protocol/OnlineRelease';
@@ -84,6 +84,27 @@ describe('an artist page', () => {
     // Two of them can be the same song of the library's: the list still needs a key for each.
     expect(rows[2].track).toBe(mine.track);
     expect(new Set(rows.map((r) => r.item)).size).toBe(3);
+  });
+});
+
+describe('cards to pick', () => {
+  const mine = album('Bleach', 5);
+  it('are the library’s album alone when owned, so it is one pick wherever it shows', () => {
+    expect(releaseCard(release('Bleach'), { kind: 'owned', album: mine })).toEqual(albumCard(mine));
+  });
+  it('stream the songs an album lacks, or all of one the library has none of', () => {
+    const r = release('Bleach', { musicbrainz: 'mb', on });
+    expect(releaseCard(r, { kind: 'partly', album: mine, have: 5, of: 13 })).toMatchObject({ album: mine, release: r });
+    const streams = releaseCard(r, { kind: 'streamable' });
+    expect(streams).toMatchObject({ release: r });
+    expect(streams?.album).toBeUndefined();
+  });
+  it('leave out what nothing plays', () => {
+    expect(releaseCard(release('Demo'), { kind: 'nowhere' })).toBeNull();
+  });
+  it('differ for two releases of one title', () => {
+    const [a, b] = [release('Live', { on }), release('Live', { on, section: 'live' })].map((r) => releaseCard(r, { kind: 'streamable' })!.key);
+    expect(a).not.toBe(b);
   });
 });
 
