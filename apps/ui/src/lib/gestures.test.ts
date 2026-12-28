@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { CHOICES, GESTURES, HOLD, Press, SLOP, SWIPE, dragValue, gesture, mapped, viewMap, type Swipe } from './gestures';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CHOICES, GESTURES, HOLD, Press, SLOP, SWIPE, dragValue, gesture, hideKeyboard, mapped, viewMap, type Swipe } from './gestures';
 
 describe('Press', () => {
   it('picks no axis for small movements', () => {
@@ -180,5 +180,36 @@ describe('gesture swipes', () => {
 
   it('draws nothing the way that does nothing (a row swiped right)', () => {
     expect(swipe({ 'swipe-left': 'queue' }, [SLOP, 80]).log).toEqual([]);
+  });
+});
+
+describe('hideKeyboard', () => {
+  class Input {
+    blurred = false;
+    constructor(readonly type: string) {}
+    blur() {
+      this.blurred = true;
+    }
+  }
+  const dragWith = (focused: unknown, target: unknown = {}) => {
+    vi.stubGlobal('HTMLInputElement', Input);
+    vi.stubGlobal('document', { activeElement: focused });
+    hideKeyboard({ target } as unknown as TouchEvent);
+    vi.unstubAllGlobals();
+  };
+
+  it('leaves the search field when a finger drags elsewhere', () => {
+    const field = new Input('search');
+    dragWith(field);
+    expect(field.blurred).toBe(true);
+  });
+
+  it('keeps a drag within the field (moving its cursor) and other fields as they are', () => {
+    const field = new Input('search');
+    dragWith(field, field);
+    expect(field.blurred).toBe(false);
+    const name = new Input('text');
+    dragWith(name);
+    expect(name.blurred).toBe(false);
   });
 });

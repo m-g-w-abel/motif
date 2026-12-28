@@ -14,7 +14,7 @@
   import { installLayoutFiles } from './lib/layout/install';
   import { LayoutStore } from './lib/layout/store.svelte';
   import { SettingsStore } from './lib/settings.svelte';
-  import { gesture, mapped, viewMap } from './lib/gestures';
+  import { gesture, hideKeyboard, mapped, viewMap } from './lib/gestures';
   import { SYSTEM_THEMES, themeById } from './lib/themes';
   import { FONT_LIST } from './lib/themeFile';
   import { UserThemes } from './lib/userThemes.svelte';
@@ -527,7 +527,7 @@
       </div>
     {/if}
 
-    <main onpointerdown={swipeBack} bind:this={stageEl}>
+    <main onpointerdown={swipeBack} ontouchmove={hideKeyboard} bind:this={stageEl}>
       {#each stage.shown as s (s.key)}
         <div class="screen" class:over={s.over} data-screen={s.key} inert={s.key !== current.key}>
           {#if s.kind === 'settings'}

@@ -154,6 +154,11 @@
   // A pasted link is looked up online (#382): it can't be in the library by its address.
   const pastedLink = $derived(/^https?:\/\/\S+$/.test(searched?.trim() ?? ''));
   const showOnline = $derived((online || pastedLink) && onlineAllowed);
+  // Picks belong to the list they were made in, the library's or the online one.
+  $effect(() => {
+    void showOnline;
+    views.selecting = false;
+  });
   $effect(() => {
     const text = showOnline && searched ? searched : null;
     // Waits longer than the library: each search asks the sites again.
@@ -355,7 +360,7 @@
     {#if !searched}
       <p class="empty">{showOnline ? 'Search for songs, albums and artists that aren’t in your library.' : 'Search songs, albums, artists, folders and playlists.'}</p>
     {:else if showOnline}
-      <SongList data={onlineSongs} mode="covers" header={onlineHeader} />
+      <SongList bind:selecting={views.selecting} data={onlineSongs} mode="covers" header={onlineHeader} />
     {:else if songsHere}
       {#key filter}
         <SongList

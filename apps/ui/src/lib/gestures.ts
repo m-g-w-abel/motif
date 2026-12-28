@@ -242,6 +242,15 @@ export function swipeRow(el: HTMLElement, does: 'queue' | 'remove'): Swipe {
 }
 
 /**
+ * On a finger's drag: leaves the search field, so the phone's keyboard goes. Phones lay it over
+ * the page without making it shorter, so a list's own scrolling can't bring its end out from under it.
+ */
+export function hideKeyboard(e: TouchEvent) {
+  const field = document.activeElement;
+  if (field instanceof HTMLInputElement && field.type === 'search' && field !== e.target) field.blur();
+}
+
+/**
  * Makes the touch under way ours alone until the returned function is
  * called: the browser's own handling of a drag ends in a fling, and
  * Chromium drops the next tap while one runs (nothing could be tapped for
