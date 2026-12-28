@@ -20,6 +20,10 @@ For whoever reviews a branch or PR (a fresh session, `/code-review`,
 - **WebKitGTK performance rules** (CLAUDE.md, Testing the UI): work every frame
   while idle, long-running CSS/Web Animations, blurred shadows or filters on or
   over scrolling content, rendering rows out of view.
+- **A second copy of a shared component.** Markup, gestures or selection written
+  again instead of reusing the shared one (CLAUDE.md, Reuse the shared
+  components), or a song or album that can't be selected, swiped or added
+  where others can. Name the component it should use.
 
 ## Evidence
 
