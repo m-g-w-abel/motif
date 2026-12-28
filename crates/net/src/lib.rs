@@ -305,9 +305,15 @@ pub fn key(conn: &Connection) -> String {
     conn.remote_id().to_string()
 }
 
-/// How `conn` reaches its peer now.
+/// How `conn` reaches its peer now: over the selected path, else a direct
+/// one, else the relay. iroh selects one path per peer, so a connection that
+/// came in over another may have none selected for seconds, or ever.
 pub fn reach(conn: &Connection) -> Reach {
-    match conn.paths().iter().find(|p| p.is_selected()) {
+    let paths = conn.paths();
+    match paths
+        .iter()
+        .max_by_key(|p| (p.is_selected(), !p.is_relay()))
+    {
         Some(path) if path.is_relay() => Reach::Relayed,
         Some(_) => Reach::Direct,
         None => Reach::Unreachable,
@@ -598,6 +604,34 @@ mod tests {
         assert_eq!(heard_by_b.unwrap(), at_a);
         assert_eq!(reach(&dialled), Reach::Direct);
         assert!(lan(&dialled));
+    }
+
+    /// Both dial at once, over different addresses: iroh selects one path per
+    /// peer, not per connection, so one of the two has none selected.
+    #[tokio::test]
+    async fn an_open_connection_is_reached_even_with_no_path_selected() {
+        let (a, b) = (net(1, Some(2)).await, net(2, Some(1)).await);
+        let (a_key, b_key) = (a.key(), b.key());
+        let v6 = a.endpoint.bound_sockets();
+        let v6 = v6.iter().find(|s| s.is_ipv6()).expect("no IPv6 here");
+        let at_a = PeerAddr {
+            direct: vec![SocketAddr::new(Ipv6Addr::LOCALHOST.into(), v6.port())],
+            relay: None,
+        };
+        let at_b = loopback(&b);
+        let (from_a, at_b, from_b, at_a) = tokio::join!(
+            a.connect(&b_key, &at_b, Alpn::Link),
+            b.accept(),
+            b.connect(&a_key, &at_a, Alpn::Link),
+            a.accept(),
+        );
+        let ends = [
+            from_a.unwrap(),
+            at_b.unwrap().1,
+            from_b.unwrap(),
+            at_a.unwrap().1,
+        ];
+        assert_eq!(ends.each_ref().map(reach), [Reach::Direct; 4]);
     }
 
     #[test]
