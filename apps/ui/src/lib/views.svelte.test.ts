@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { scrollKey, scrollMemory } from './scrollMemory';
 import { categoriesFor, devViews, parseViewLink, viewLink, Views, viewTitle } from './views.svelte';
 
 const album = { kind: 'album', key: 'a1', title: 'Amnesiac' } as const;
@@ -207,5 +208,46 @@ describe('the artist view', () => {
     expect(views.stack.length).toBe(3);
     expect(devViews('artist:Nirvana')?.at(-1)).toEqual(artist);
     expect(parseViewLink(viewLink(artist))).toEqual(artist);
+  });
+});
+
+describe("an artist page's section", () => {
+  const section = { kind: 'artist-section', name: 'AC|DC', section: 'singles' } as const;
+
+  it('is titled by artist and section, and opens above its page, once per section', () => {
+    expect(viewTitle(section)).toBe('AC|DC · Singles & EPs');
+    expect(viewTitle({ ...section, section: 'mine' })).toBe('AC|DC · Your music');
+    const views = new Views();
+    views.open({ kind: 'artist', name: 'AC|DC' });
+    views.open(section);
+    views.open({ ...section });
+    expect(views.stack.length).toBe(3);
+    views.open({ ...section, section: 'popular' });
+    views.open({ ...section, section: 'popular', name: 'Hole' });
+    expect(views.stack.length).toBe(5);
+    views.back();
+    views.back();
+    views.back();
+    expect(views.top).toEqual({ kind: 'artist', name: 'AC|DC' });
+  });
+
+  it('opens from a link or ?dev-view=, but not with an unknown section', () => {
+    expect(devViews('artist-section:singles|AC|DC')?.at(-1)).toEqual(section);
+    expect(devViews('artist-section:nope|Hole')).toBeNull();
+    expect(devViews('artist-section:singles')).toBeNull();
+    expect(parseViewLink(viewLink(section))).toEqual(section);
+    expect(parseViewLink('motif://view/artist-section?name=Hole&section=nope')).toBeNull();
+  });
+
+  it('starts at its top when opened afresh, as its artist does, and where it was left on back', () => {
+    const views = new Views();
+    const artist = { kind: 'artist', name: 'Hole' } as const;
+    scrollMemory.set(scrollKey(artist), 500);
+    views.open(artist);
+    expect(scrollMemory.has(scrollKey(artist))).toBe(false);
+    scrollMemory.set(scrollKey(artist), 300);
+    views.open(section);
+    views.back();
+    expect(scrollMemory.get(scrollKey(artist))).toBe(300);
   });
 });

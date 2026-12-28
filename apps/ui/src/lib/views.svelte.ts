@@ -1,8 +1,10 @@
 import { MediaQuery } from 'svelte/reactivity';
 import type { IconName } from './components/Icon.svelte';
+import { isSection, sectionLabel, type ArtistSection } from './artistPage';
 import type { Picking } from './picking';
 import type { RatingStyle } from './ratings';
 import type { JamTicket } from './protocol/JamTicket';
+import { scrollKey, scrollMemory } from './scrollMemory';
 
 /**
  * What the music area shows. All Songs (`songs`) is the library view that
@@ -21,6 +23,8 @@ export type View =
   | { kind: 'album'; key: string; title: string; art?: string | null; artist?: string }
   | { kind: 'playlist'; id: string; name: string }
   | { kind: 'artist'; name: string }
+  /** All of one section of an artist's page. */
+  | { kind: 'artist-section'; name: string; section: ArtistSection }
   /** An album online (#378): `musicbrainz` its release group, if known. */
   | { kind: 'release'; title: string; artist: string; musicbrainz?: string | null; art?: string | null }
   | { kind: 'search' };
@@ -54,6 +58,7 @@ export function viewTitle(view: View): string {
   if (view.kind === 'album') return view.title || 'Unknown album';
   if (view.kind === 'playlist') return view.name;
   if (view.kind === 'artist') return view.name || 'Unknown artist';
+  if (view.kind === 'artist-section') return `${view.name || 'Unknown artist'} · ${sectionLabel(view.section)}`;
   if (view.kind === 'release') return view.title || 'Unknown album';
   return CATEGORIES.find((c) => c.kind === view.kind)!.label;
 }
@@ -65,6 +70,7 @@ function same(a: View, b: View): boolean {
   if (a.kind === 'album') return b.kind === 'album' && a.key === b.key;
   if (a.kind === 'playlist') return b.kind === 'playlist' && a.id === b.id;
   if (a.kind === 'artist') return b.kind === 'artist' && a.name === b.name;
+  if (a.kind === 'artist-section') return b.kind === 'artist-section' && a.name === b.name && a.section === b.section;
   if (a.kind === 'release') return b.kind === 'release' && releaseKey(a) === releaseKey(b);
   return a.kind === b.kind;
 }
@@ -119,6 +125,8 @@ export class Views {
   /** Opens `view` above the current one; safe to repeat. */
   open(view: View) {
     if (!same(view, this.top)) {
+      // An artist opened afresh starts at the top; back finds it where it was left.
+      if (view.kind === 'artist' || view.kind === 'artist-section') scrollMemory.delete(scrollKey(view));
       this.stack = [...this.stack, view];
       this.#ahead = [];
     }
@@ -168,13 +176,18 @@ function stackOf(view: View): View[] {
 }
 
 /**
- * The stack `?dev-view=` opens: a category (`albums`), `search`, `album:<key>`, `playlist:<id>`, `artist:<name>` or
- * `release:<artist>|<title>` (an album online).
+ * The stack `?dev-view=` opens: a category (`albums`), `search`, `album:<key>`, `playlist:<id>`, `artist:<name>`,
+ * `artist-section:<section>|<name>` or `release:<artist>|<title>` (an album online).
  */
 export function devViews(param: string): View[] | null {
   if (param.startsWith('release:')) {
     const [artist, title] = param.slice('release:'.length).split('|');
     return artist && title ? stackOf({ kind: 'release', artist, title }) : null;
+  }
+  if (param.startsWith('artist-section:')) {
+    const [section, ...rest] = param.slice('artist-section:'.length).split('|');
+    const name = rest.join('|');
+    return name && isSection(section) ? stackOf({ kind: 'artist-section', name, section }) : null;
   }
   if (param.startsWith('artist:')) {
     const name = param.slice('artist:'.length);
@@ -199,6 +212,8 @@ export function viewLink(view: View): string {
       ? { key: view.key, title: view.title }
       : view.kind === 'release'
         ? { artist: view.artist, title: view.title, ...(view.musicbrainz && { musicbrainz: view.musicbrainz }) }
+        : view.kind === 'artist-section'
+        ? { name: view.name, section: view.section }
         : view.kind === 'playlist' || view.kind === 'artist'
         ? { ...(view.kind === 'playlist' && { id: view.id }), name: view.name }
         : {};
@@ -217,6 +232,10 @@ export function parseViewLink(text: string): View | null {
   if (kind === 'album') return key ? { kind, key, title: get('title') ?? '' } : null;
   if (kind === 'playlist') return id ? { kind, id, name: get('name') ?? '' } : null;
   if (kind === 'artist') return get('name') ? { kind, name: get('name')! } : null;
+  if (kind === 'artist-section') {
+    const [name, section] = [get('name'), get('section')];
+    return name && isSection(section) ? { kind, name, section } : null;
+  }
   if (kind === 'release') {
     const [artist, title, musicbrainz] = [get('artist'), get('title'), get('musicbrainz')];
     return artist && title ? { kind, artist, title, ...(musicbrainz && { musicbrainz }) } : null;

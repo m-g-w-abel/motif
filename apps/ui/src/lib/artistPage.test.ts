@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { markOf, popularMark, recordView, sectionsOf } from './artistPage';
+import { coversShown, markOf, popularRows, recordView, sectionsOf } from './artistPage';
 import type { LibraryAlbum } from './protocol/LibraryAlbum';
+import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { OnlineRelease } from './protocol/OnlineRelease';
+import type { OnlineSong } from './protocol/OnlineSong';
 
 const release = (title: string, more: Partial<OnlineRelease> = {}): OnlineRelease => ({
   title,
@@ -59,9 +61,29 @@ describe('an artist page', () => {
     expect(all.hidden).toBe(0);
   });
 
-  it('marks a popular song owned when the library has a song of that title', () => {
-    expect(popularMark({ title: 'Lithium' }, [{ title: 'lithium' }])).toBe('owned');
-    expect(popularMark({ title: 'Lithium' }, [{ title: 'Polly' }])).toBe('streamable');
+  it('says of each section how many extras it hides', () => {
+    const releases = [release('Unplugged', { section: 'live' }), release('Boot', { section: 'live', extra: true }), release('Nevermind')];
+    expect(sectionsOf(releases, false).sections.map((s) => [s.section, s.hidden])).toEqual([['albums', 0], ['live', 1]]);
+    expect(sectionsOf(releases, true).sections.map((s) => [s.section, s.hidden])).toEqual([['albums', 0], ['live', 0]]);
+  });
+
+  it('shows one whole row of covers, or two where fewer than four fit', () => {
+    expect([1, 2, 3, 4, 9].map(coversShown)).toEqual([2, 4, 6, 4, 9]);
+  });
+
+  it("lists popular songs as the library's own where it has the title, else streamed", () => {
+    const song = (title: string, id: string): OnlineSong => ({
+      title, artist: 'Nirvana', album: null, duration_ms: 1000, musicbrainz: null, isrc: null, plays: [{ source: 'yt', name: 'YouTube Music', id }], art: 'pic',
+    });
+    const mine = { track: { source: 'local', id: '/l.flac', title: 'lithium' }, favourite: true } as LibraryTrack;
+    const rows = popularRows([song('Lithium', 'a'), song('Polly', 'b'), song('Lithium (Live)', 'c')], [mine]);
+    expect(rows[0]).toMatchObject({ track: mine.track, details: mine });
+    expect(rows[0].streamed).toBeUndefined();
+    expect(rows[1]).toMatchObject({ track: { source: 'yt', id: 'b', title: 'Polly', art: 'pic' }, streamed: { track: { id: 'b' } } });
+    expect(rows[1].details).toBeUndefined();
+    // Two of them can be the same song of the library's: the list still needs a key for each.
+    expect(rows[2].track).toBe(mine.track);
+    expect(new Set(rows.map((r) => r.item)).size).toBe(3);
   });
 });
 
