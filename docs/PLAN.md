@@ -459,8 +459,9 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
 
     The first song with each player still takes the "before" time: YouTube
     serves a few at once (two within 15 minutes here) and new ones every day
-    or two. Not yet timed on the phone. Asking as another
-    client (`visionos`) needs no JS, but got 403 in two of three tries.
+    or two. On the phone (2026-12-29, release build) songs were ready in 9 to
+    11 s, also after a restart; two took 34 to 35 s, the first fetched and
+    one later (probably a second player). Asking as another client (`visionos`) needs no JS, but got 403 in two of three tries.
 - **Internet radio (#380, 2026-12-18):**
   - A station is a song of source `radio` whose id is the directory's
     station id; a favourite station is a streamed library song (path
