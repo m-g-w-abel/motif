@@ -48,8 +48,7 @@ class MainActivity : TauriActivity() {
    * ([Storage.pinShortcut]) or a host's pairing page.
    */
   @Volatile private var link: String? = null
-  /** Shows the system back swipe in the page; see [Storage.followBack]. */
-  private var backSwipe: BackSwipe? = null
+  private val backSwipe = BackSwipe()
 
   /**
    * Tells the page when the phone's default network changes (Wi-Fi to mobile data and back):
@@ -77,17 +76,19 @@ class MainActivity : TauriActivity() {
 
   /**
    * Predictive back: tells the page how far the system back swipe has come, so its screen
-   * follows it (`window.motifBack`, `apps/ui/src/lib/back.ts`). Letting go passes the press on
-   * to Tauri's own back handler, which the page answers as it does a back button.
+   * follows it (`window.motifBack`, `apps/ui/src/lib/back.ts`). Letting go is a press, like the
+   * back button: the page closes its top layer, and with none open (or no page) the task goes
+   * behind, as back on the root screen does since Android 12, so the page and playback stay.
+   * Each activity has its own: Tauri's back handler stays with the first activity and dies with it.
    */
   private inner class BackSwipe : OnBackPressedCallback(true) {
     override fun handleOnBackStarted(backEvent: BackEventCompat) = page("start()")
     override fun handleOnBackProgressed(backEvent: BackEventCompat) = page("progress(${backEvent.progress})")
     override fun handleOnBackCancelled() = page("cancel()")
     override fun handleOnBackPressed() {
-      isEnabled = false
-      onBackPressedDispatcher.onBackPressed()
-      isEnabled = true
+      val view = webView
+      if (view == null) moveTaskToBack(true)
+      else view.evaluateJavascript("window.motifBack?.press()") { closed -> if (closed != "true") moveTaskToBack(true) }
     }
 
     private fun page(call: String) {
@@ -100,6 +101,7 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     // Not when recreated: that intent was taken already.
     if (savedInstanceState == null) keepLink(intent)
+    onBackPressedDispatcher.addCallback(this, backSwipe)
     getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
     Activities.created()
     // Without it Android 13+ hides the playback and download notifications (the services still run).
@@ -222,10 +224,11 @@ class MainActivity : TauriActivity() {
       return true
     }
 
-    /** Added when the page asks: Tauri's back handler is in place by then, and the last added gets the swipe first. */
+    /** Added again when the page asks: Tauri's back handler is in place by then, and the last added gets back first. */
     @JavascriptInterface
     fun followBack() = runOnUiThread {
-      if (backSwipe == null) backSwipe = BackSwipe().also { onBackPressedDispatcher.addCallback(this@MainActivity, it) }
+      backSwipe.remove()
+      onBackPressedDispatcher.addCallback(this@MainActivity, backSwipe)
     }
 
     /** Android's font size setting (1 is the default), which the page's zoom includes. */
@@ -274,10 +277,6 @@ class MainActivity : TauriActivity() {
     /** The version of the add-on's runtime (youtubedl-android) this Motif was built with. */
     @JavascriptInterface
     fun addOnRuntime(): String = BuildConfig.YOUTUBEDL_ANDROID
-
-    /** What back does on the root screen since Android 12: the task goes behind, the page and playback stay. */
-    @JavascriptInterface
-    fun moveToBack() = runOnUiThread { moveTaskToBack(true) }
 
     @JavascriptInterface
     fun setBarIconsDark(dark: Boolean) = runOnUiThread {
