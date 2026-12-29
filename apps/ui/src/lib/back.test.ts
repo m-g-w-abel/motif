@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { backSwipe, closeTop } from './back';
 
 describe('closeTop', () => {
@@ -27,5 +27,22 @@ describe('backSwipe', () => {
     swipe.progress(0.5);
     swipe.cancel();
     expect(shown).toEqual([0.25, 0.5, 'release false']);
+  });
+});
+
+describe('routeBack', () => {
+  it("answers MainActivity's back press: true once a layer closed, false when back should leave the app", async () => {
+    vi.stubGlobal('MotifAndroid', { followBack() {} });
+    vi.resetModules();
+    const { routeBack } = await import('./back');
+    const page = globalThis as { motifBack?: { press(): boolean } };
+    let open = true;
+    const undo = routeBack(() => [{ open, close: () => (open = false) }]);
+    expect(page.motifBack?.press()).toBe(true);
+    expect(open).toBe(false);
+    expect(page.motifBack?.press()).toBe(false);
+    undo();
+    expect(page.motifBack).toBeUndefined();
+    vi.unstubAllGlobals();
   });
 });

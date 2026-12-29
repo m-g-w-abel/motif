@@ -14,7 +14,7 @@ export interface AndroidBridge {
   takeLink(): string | null;
   /** Asks the launcher to pin a shortcut; false if it can't pin any. */
   pinShortcut(link: string, label: string, cover: string | null): boolean;
-  /** Reports the system back swipe to `window.motifBack`. */
+  /** Sends system back (swipe and press) to `window.motifBack` ahead of Tauri's own handler. */
   followBack(): void;
   /** Android's font size setting (1 is the default). */
   fontScale(): number;
@@ -30,8 +30,6 @@ export interface AndroidBridge {
   addOnVersion(): string | null;
   /** The youtubedl-android version this Motif was built with. */
   addOnRuntime(): string;
-  /** Puts the app behind, as back on the root screen does. */
-  moveToBack(): void;
 }
 
 /** The Android app's bridge; undefined anywhere else. */
