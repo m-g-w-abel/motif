@@ -534,13 +534,13 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         });
         return Ok(QueryResult::Heard { heard });
     }
-    if let LibraryQuery::AlbumOnline { artist, title } = query {
+    if let LibraryQuery::AlbumOnline { artist, title, on } = query {
         if !state.integrations.borrow().online_search {
             return Err("Search online is off in Settings".into());
         }
         let sources = state.sources.clone();
-        let songs = tokio::task::spawn_blocking(move || sources.album_online(&artist, &title));
-        let songs = songs.await.map_err(|e| e.to_string())?;
+        let songs = tokio::task::spawn_blocking(move || sources.album_online(&artist, &title, &on));
+        let songs = songs.await.map_err(|e| e.to_string())??;
         return Ok(QueryResult::AlbumOnline { songs });
     }
     if let LibraryQuery::AlbumPage {
@@ -548,6 +548,7 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         title,
         musicbrainz,
         edition,
+        on,
     } = query
     {
         if !state.integrations.borrow().online_search {
@@ -565,6 +566,7 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
                 musicbrainz.as_deref(),
                 edition.as_deref(),
                 &owned,
+                &on,
             )
         });
         let page = page.await.map_err(|e| e.to_string())?;

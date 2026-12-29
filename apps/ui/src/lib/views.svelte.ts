@@ -4,6 +4,7 @@ import { isSection, sectionLabel, type ArtistSection } from './artistPage';
 import type { Picking } from './picking';
 import type { RatingStyle } from './ratings';
 import type { JamTicket } from './protocol/JamTicket';
+import type { SourceRef } from './protocol/SourceRef';
 import { scrollKey, scrollMemory } from './scrollMemory';
 
 /**
@@ -25,8 +26,8 @@ export type View =
   | { kind: 'artist'; name: string }
   /** All of one section of an artist's page. */
   | { kind: 'artist-section'; name: string; section: ArtistSection }
-  /** An album online (#378): `musicbrainz` its release group, if known. */
-  | { kind: 'release'; title: string; artist: string; musicbrainz?: string | null; art?: string | null }
+  /** An album online (#378): `musicbrainz` its release group, if known, `on` where sources are known to have it. */
+  | { kind: 'release'; title: string; artist: string; musicbrainz?: string | null; art?: string | null; on?: SourceRef[] }
   | { kind: 'search' };
 
 export type Category = Extract<View['kind'], 'songs' | 'albums' | 'playlists' | 'played' | 'added' | 'favourites' | 'downloaded' | 'radio'>;
@@ -211,7 +212,7 @@ export function viewLink(view: View): string {
     view.kind === 'album'
       ? { key: view.key, title: view.title }
       : view.kind === 'release'
-        ? { artist: view.artist, title: view.title, ...(view.musicbrainz && { musicbrainz: view.musicbrainz }) }
+        ? { artist: view.artist, title: view.title, ...(view.musicbrainz && { musicbrainz: view.musicbrainz }), ...(view.on?.length && { on: view.on.map((at) => `${at.source}:${at.id}`).join(' ') }) }
         : view.kind === 'artist-section'
         ? { name: view.name, section: view.section }
         : view.kind === 'playlist' || view.kind === 'artist'
@@ -238,7 +239,9 @@ export function parseViewLink(text: string): View | null {
   }
   if (kind === 'release') {
     const [artist, title, musicbrainz] = [get('artist'), get('title'), get('musicbrainz')];
-    return artist && title ? { kind, artist, title, ...(musicbrainz && { musicbrainz }) } : null;
+    // Each `source:id`; an id may have colons itself (a page's address).
+    const on = get('on')?.split(' ').map((at) => ({ source: at.split(':')[0], id: at.slice(at.indexOf(':') + 1) }));
+    return artist && title ? { kind, artist, title, ...(musicbrainz && { musicbrainz }), ...(on && { on }) } : null;
   }
   if (kind === 'home') return HOME;
   return devViews(kind)?.at(-1) ?? null;

@@ -15,11 +15,11 @@ use std::{
 
 use protocol::{
     MusicBrainzStatus, OnlineAlbum, OnlineArtist, OnlineAt, OnlineResults, OnlineSong, SourceKind,
-    StreamedSong, TrackRef,
+    SourceRef, StreamedSong, TrackRef,
 };
 use serde_json::Value;
 
-use crate::{Item, Sources, Track};
+use crate::{Item, Source, Sources, Track};
 
 const API: &str = "https://musicbrainz.org/ws/2/";
 /// Covers of MusicBrainz releases; not MusicBrainz's host, so not paced.
@@ -367,21 +367,43 @@ impl Sources {
 
     /// The songs of album `title` by `artist` as the first source that has
     /// it streams them, in album order, named as asked (so added to the
-    /// library they join that album); empty if none has it. Blocks on the
-    /// network.
-    pub fn album_online(&self, artist: &str, title: &str) -> Vec<StreamedSong> {
-        let wanted = [artist.to_owned()];
-        for source in self
-            .0
-            .sources
-            .iter()
+    /// library they join that album): one of `on`, where it is known to be,
+    /// else one whose search finds it. Empty if none has it, an error if a
+    /// source that might couldn't be asked. Blocks on the network.
+    pub fn album_online(
+        &self,
+        artist: &str,
+        title: &str,
+        on: &[SourceRef],
+    ) -> Result<Vec<StreamedSong>, String> {
+        let sources: Vec<_> = (self.0.sources.iter())
             .filter(|s| self.ready(s.as_ref()).is_ok())
-        {
-            let id = source.id();
-            let Ok(items) = self.call(id, |s, secret| {
-                s.search(&format!("{artist} {title}"), secret)
-            }) else {
+            .collect();
+        let mut failed = None;
+        let mut failing = |source: &dyn Source, why| {
+            failed = Some(format!("{}: {why}", source.name()));
+        };
+        for source in &sources {
+            let Some(at) = on.iter().find(|at| at.source == source.id()) else {
                 continue;
+            };
+            match self.album_songs(source.id(), &at.id, artist, title) {
+                Ok(songs) if songs.is_empty() => {}
+                Ok(songs) => return Ok(songs),
+                Err(why) => failing(source.as_ref(), why),
+            }
+        }
+        let wanted = [artist.to_owned()];
+        for source in &sources {
+            let id = source.id();
+            let items = match self.call(id, |s, secret| {
+                s.search(&format!("{artist} {title}"), secret)
+            }) {
+                Ok(items) => items,
+                Err(why) => {
+                    failing(source.as_ref(), why);
+                    continue;
+                }
             };
             // How close each album's title is: the same title, then the same but
             // for brackets, then one only containing it ("Hits" in "Hits Live").
@@ -405,31 +427,44 @@ impl Sources {
             // Stable: the source's own order among albums as close.
             albums.sort_by_key(|(close, _)| *close);
             for (_, found) in albums {
-                let Ok(found) = self.call(id, |s, secret| s.album(&found.id, secret)) else {
-                    continue;
-                };
-                if found.tracks.is_empty() {
-                    continue;
+                match self.album_songs(id, &found.id, artist, title) {
+                    Ok(songs) if songs.is_empty() => {}
+                    Ok(songs) => return Ok(songs),
+                    Err(why) => failing(source.as_ref(), why),
                 }
-                return (found.tracks.into_iter().enumerate())
-                    .map(|(i, t)| StreamedSong {
-                        track: TrackRef {
-                            source: id.into(),
-                            id: t.id,
-                            title: Some(t.title),
-                            artist: Some(t.artist),
-                            album: Some(title.to_owned()),
-                            duration_ms: t.duration_ms,
-                            art: t.art.map(|url| self.art_key(url)),
-                            ..Default::default()
-                        },
-                        album_artist: Some(artist.to_owned()),
-                        track_no: Some(i as u32 + 1),
-                    })
-                    .collect();
             }
         }
-        Vec::new()
+        failed.map_or(Ok(Vec::new()), Err)
+    }
+
+    /// The songs of source `source`'s album `id`, as [`Sources::album_online`]
+    /// has them.
+    fn album_songs(
+        &self,
+        source: &str,
+        id: &str,
+        artist: &str,
+        title: &str,
+    ) -> Result<Vec<StreamedSong>, String> {
+        let found = self.call(source, |s, secret| s.album(id, secret))?;
+        // An album's songs on a source may have no picture of their own.
+        let cover = found.art.map(|url| self.art_key(url));
+        Ok((found.tracks.into_iter().enumerate())
+            .map(|(i, t)| StreamedSong {
+                track: TrackRef {
+                    source: source.into(),
+                    id: t.id,
+                    title: Some(t.title),
+                    artist: Some(t.artist),
+                    album: Some(title.to_owned()),
+                    duration_ms: t.duration_ms,
+                    art: t.art.map(|url| self.art_key(url)).or_else(|| cover.clone()),
+                    ..Default::default()
+                },
+                album_artist: Some(artist.to_owned()),
+                track_no: Some(i as u32 + 1),
+            })
+            .collect())
     }
 
     /// The URL of picture `key` from a search online, if one showed it.
@@ -1123,9 +1158,10 @@ pub(crate) mod tests {
     };
 
     use engine::Opened;
+    use protocol::SourceStatus;
 
     use super::*;
-    use crate::{Album, Artist, Source};
+    use crate::{Album, Artist};
 
     type Log = Arc<Mutex<Vec<(Instant, String)>>>;
 
@@ -1170,6 +1206,10 @@ pub(crate) mod tests {
         pub(crate) artists: HashMap<String, Artist>,
         pub(crate) tracks: HashMap<String, Track>,
         pub(crate) asked: Mutex<Vec<String>>,
+        /// Its site can't be reached.
+        pub(crate) down: bool,
+        /// It can't play now.
+        pub(crate) broken: bool,
     }
 
     impl Source for Fake {
@@ -1182,6 +1222,14 @@ pub(crate) mod tests {
         fn kind(&self) -> SourceKind {
             self.kind.unwrap_or(SourceKind::OtherWeb)
         }
+        fn status(&self) -> SourceStatus {
+            match self.broken {
+                true => SourceStatus::Broken {
+                    reason: "broken".into(),
+                },
+                false => SourceStatus::Working,
+            }
+        }
         fn searches_isrc(&self) -> bool {
             self.isrc
         }
@@ -1190,9 +1238,13 @@ pub(crate) mod tests {
         }
         fn search(&self, query: &str, _: Option<&str>) -> Result<Vec<Item>, String> {
             self.asked.lock().unwrap().push(query.to_owned());
+            if self.down {
+                return Err("offline".into());
+            }
             Ok(self.answers.get(query).cloned().unwrap_or_default())
         }
         fn album(&self, id: &str, _: Option<&str>) -> Result<Album, String> {
+            self.asked.lock().unwrap().push(format!("album {id}"));
             self.albums.get(id).cloned().ok_or("no album".into())
         }
         fn artist(&self, id: &str, _: Option<&str>) -> Result<Artist, String> {
@@ -1295,7 +1347,7 @@ pub(crate) mod tests {
         });
         let (musicbrainz, _) = musicbrainz(&[], 0, 1);
         let sources = host(&[fake], musicbrainz);
-        let songs = sources.album_online("Band", "Hits");
+        let songs = sources.album_online("Band", "Hits", &[]).unwrap();
         let got: Vec<_> = songs
             .iter()
             .map(|s| {
@@ -1321,7 +1373,10 @@ pub(crate) mod tests {
                 .all(|s| s.track.album.as_deref() == Some("Hits")
                     && s.album_artist.as_deref() == Some("Band"))
         );
-        assert!(sources.album_online("Band", "Nothing Like It").is_empty());
+        assert_eq!(
+            sources.album_online("Band", "Nothing Like It", &[]),
+            Ok(vec![])
+        );
     }
 
     #[test]
@@ -1373,13 +1428,123 @@ pub(crate) mod tests {
         let sources = host(&[fake], musicbrainz);
         let ids = |artist, title| -> Vec<String> {
             sources
-                .album_online(artist, title)
+                .album_online(artist, title, &[])
+                .unwrap()
                 .into_iter()
                 .map(|s| s.track.id)
                 .collect()
         };
         assert_eq!(ids("Band", "Hits"), ["t1"]);
         assert_eq!(ids("Band", "Hits (Deluxe)"), ["b1"]);
+    }
+
+    pub(crate) fn at(source: &str, id: &str) -> SourceRef {
+        SourceRef {
+            source: source.into(),
+            id: id.into(),
+        }
+    }
+
+    /// A source whose search finds `found` for "Band Hits" and which has
+    /// Band's album "Hits" as `al`, of song `t1`.
+    fn with_hits(id: &'static str, found: &[&str]) -> Fake {
+        let found = found
+            .iter()
+            .map(|id| Item::Album(album(id, "Hits", "Band", vec![])));
+        let songs = vec![song("t1", "One", "Band", 100.0)];
+        Fake {
+            id,
+            answers: HashMap::from([answer("Band Hits", found.collect())]),
+            albums: HashMap::from([("al".to_owned(), album("al", "Hits - Single", "Band", songs))]),
+            ..Default::default()
+        }
+    }
+
+    fn found(fakes: &[Arc<Fake>], on: &[SourceRef]) -> Result<Vec<String>, String> {
+        let sources = host(fakes, musicbrainz(&[], 0, 1).0);
+        let songs = sources.album_online("Band", "Hits", on)?;
+        Ok((songs.into_iter())
+            .map(|s| format!("{}:{}", s.track.source, s.track.id))
+            .collect())
+    }
+
+    #[test]
+    fn an_album_known_to_be_on_a_source_is_opened_there_though_its_search_misses_it() {
+        let fake = Arc::new(with_hits("direct", &[]));
+        assert_eq!(found(std::slice::from_ref(&fake), &[]), Ok(vec![]));
+        let got = found(std::slice::from_ref(&fake), &[at("direct", "al")]);
+        assert_eq!(got, Ok(vec!["direct:t1".into()]));
+        // Before a source the search would have asked first.
+        let other = Arc::new(with_hits("other", &["al"]));
+        let got = found(&[other.clone(), fake], &[at("direct", "al")]);
+        assert_eq!(got, Ok(vec!["direct:t1".into()]));
+        assert!(other.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_album_no_longer_where_it_was_known_to_be_is_searched_for() {
+        let mut fake = with_hits("direct", &["al"]);
+        fake.albums
+            .insert("empty".into(), album("empty", "Hits", "Band", vec![]));
+        let fake = Arc::new(fake);
+        for id in ["gone", "empty"] {
+            let got = found(std::slice::from_ref(&fake), &[at("direct", id)]);
+            assert_eq!(got, Ok(vec!["direct:t1".into()]), "{id}");
+        }
+    }
+
+    #[test]
+    fn only_a_source_here_that_can_play_is_asked_for_an_album() {
+        let broken = Arc::new(Fake {
+            broken: true,
+            ..with_hits("broken", &["al"])
+        });
+        let works = Arc::new(with_hits("direct", &["al"]));
+        let on = [at("nobody", "al"), at("broken", "al")];
+        let got = found(&[broken.clone(), works], &on);
+        assert_eq!(got, Ok(vec!["direct:t1".into()]));
+        assert!(broken.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_source_that_cant_be_reached_isnt_one_without_the_album() {
+        let down = Arc::new(Fake {
+            down: true,
+            ..with_hits("down", &[])
+        });
+        let lacks = Arc::new(with_hits("direct", &[]));
+        let got = found(&[down.clone(), lacks], &[]);
+        assert_eq!(got, Err("Fake: offline".into()));
+        // Media servers have no search to fail.
+        let servers = Arc::new(crate::servers::Servers::open(None));
+        let sources = Sources::build(None, vec![servers], musicbrainz(&[], 0, 1).0, None);
+        assert_eq!(sources.album_online("Band", "Hits", &[]), Ok(vec![]));
+        // Another that has it is enough.
+        let has = Arc::new(with_hits("direct", &["al"]));
+        assert_eq!(found(&[down, has], &[]), Ok(vec!["direct:t1".into()]));
+    }
+
+    #[test]
+    fn an_albums_songs_have_its_cover_but_for_a_picture_of_their_own() {
+        let mut fake = with_hits("direct", &["al"]);
+        let hits = fake.albums.get_mut("al").unwrap();
+        hits.art = Some("https://pics/album".into());
+        hits.tracks.push(Track {
+            art: Some("https://pics/song".into()),
+            ..song("t2", "Two", "Band", 90.0)
+        });
+        let sources = host(&[Arc::new(fake)], musicbrainz(&[], 0, 1).0);
+        let songs = sources.album_online("Band", "Hits", &[]).unwrap();
+        let urls: Vec<_> = (songs.iter())
+            .map(|s| sources.online_art(s.track.art.as_ref()?))
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                Some("https://pics/album".to_owned()),
+                Some("https://pics/song".to_owned())
+            ]
+        );
     }
 
     #[test]

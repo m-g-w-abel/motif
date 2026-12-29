@@ -235,6 +235,11 @@ impl Source for Servers {
         let _ = self.host.set(std::sync::Arc::downgrade(&host.0));
     }
 
+    /// Nothing: a server's songs are in the library, found there.
+    fn search(&self, _: &str, _: Option<&str>) -> Result<Vec<crate::Item>, String> {
+        Ok(Vec::new())
+    }
+
     fn open(&self, id: &str, _: Option<&str>) -> io::Result<Opened> {
         let missing = |why: &str| io::Error::new(io::ErrorKind::NotFound, why.to_owned());
         let (server, song) = id

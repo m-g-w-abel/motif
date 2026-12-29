@@ -259,7 +259,7 @@
       {#each found.albums as album, i (i)}
         {@const card = `release:${releaseKey(album)}`}
         <li>
-          <button class="album" onclick={() => views.open({ kind: 'release', title: album.title, artist: album.artist, musicbrainz: album.musicbrainz, art: album.art })}>
+          <button class="album" onclick={() => views.open({ kind: 'release', title: album.title, artist: album.artist, musicbrainz: album.musicbrainz, art: album.art, on: album.on })}>
             <span class="cover" data-move={`cover:${card}`}><Artwork track={undefined} art={album.art} title={album.title} /></span>
             <span class="lines">
               <span class="title" data-move={`title:${card}`}>{album.title}</span>

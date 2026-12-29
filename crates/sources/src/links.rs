@@ -28,6 +28,10 @@ impl Links {
     }
 
     fn look_up(&self, url: &str, secret: Option<&str>) -> Result<Item, String> {
+        // Remote clients send ids, and yt-dlp takes more than links ("ytsearch:").
+        if !is_link(url) {
+            return Err("that isn't a link".into());
+        }
         let jar = self.fetches.scratch().map_err(|e| e.to_string())?;
         ytdlp(url, secret)?.look_up(url, &jar)
     }
@@ -106,6 +110,15 @@ impl Source for Links {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn an_id_that_isnt_a_link_never_reaches_yt_dlp() {
+        let dir = std::env::temp_dir().join(format!("motif-links-id-{}", std::process::id()));
+        let links = Links::new(dir);
+        for id in ["ytsearch:band", "file:///etc/passwd", "--version"] {
+            assert_eq!(links.album(id, None).unwrap_err(), "that isn't a link");
+        }
+    }
 
     /// Plays links for real, through yt-dlp on PATH:
     /// `cargo test -p sources -- --ignored`.

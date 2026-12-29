@@ -464,6 +464,9 @@ pub struct AlbumPage {
     pub tracks: Vec<AlbumPageTrack>,
     /// Why MusicBrainz couldn't be asked, if it couldn't.
     pub failed: Option<String>,
+    /// Nothing plays it, and this source couldn't be asked, and why.
+    #[serde(default)]
+    pub source_failed: Option<String>,
 }
 
 /// A MusicBrainz release of an album: one edition of it.
@@ -1454,16 +1457,21 @@ pub enum LibraryQuery {
         paths: Vec<String>,
     },
     /// The songs of album `title` by `artist` as a source streams them, in
-    /// album order; empty if no source has it. Refused while
-    /// [`IntegrationSettings::online_search`] is off.
+    /// album order; empty if no source has it, an error if none was found and
+    /// a source couldn't be asked. `on` is where it is known to be
+    /// ([`OnlineRelease::on`]): opened there first, then searched for by
+    /// name. Refused while [`IntegrationSettings::online_search`] is off.
     AlbumOnline {
         artist: String,
         title: String,
+        #[serde(default)]
+        #[ts(as = "Option<Vec<SourceRef>>", optional)]
+        on: Vec<SourceRef>,
     },
     /// Album `title` by `artist`'s page online (#378): MusicBrainz release
     /// group `musicbrainz` if given, else the one of that title and artist;
-    /// its release `edition` if given ([`AlbumPage::edition`] otherwise).
-    /// Refused while [`IntegrationSettings::online_search`] is off.
+    /// its release `edition` if given ([`AlbumPage::edition`] otherwise);
+    /// `on` as in [`LibraryQuery::AlbumOnline`]. Refused while [`IntegrationSettings::online_search`] is off.
     AlbumPage {
         artist: String,
         title: String,
@@ -1473,6 +1481,9 @@ pub enum LibraryQuery {
         #[serde(default)]
         #[ts(optional)]
         edition: Option<String>,
+        #[serde(default)]
+        #[ts(as = "Option<Vec<SourceRef>>", optional)]
+        on: Vec<SourceRef>,
     },
     /// Internet radio stations whose name has `search` (the popular ones if
     /// empty), and the favourite stations (streamed library songs of source
@@ -2755,6 +2766,19 @@ mod tests {
             },
             "an empty playlist needs no paths"
         );
+    }
+
+    #[test]
+    fn an_album_asked_for_by_an_older_client_is_known_to_be_nowhere() {
+        for query in ["album_online", "album_page"] {
+            let json = format!(r#"{{"type":"{query}","artist":"A","title":"B"}}"#);
+            let (LibraryQuery::AlbumOnline { on, .. } | LibraryQuery::AlbumPage { on, .. }) =
+                serde_json::from_str(&json).unwrap()
+            else {
+                panic!("{query}")
+            };
+            assert!(on.is_empty());
+        }
     }
 
     #[test]

@@ -167,7 +167,7 @@
     if (!release) return Promise.resolve([]);
     let songs = streams.get(key);
     if (!songs) {
-      songs = engine.query({ type: 'album_online', artist: artistName, title }).then((r) => (r.type === 'album_online' ? r.songs : []));
+      songs = engine.query({ type: 'album_online', artist: artistName, title, on: release.on }).then((r) => (r.type === 'album_online' ? r.songs : []));
       streams.set(key, songs);
       songs.catch(() => streams.delete(key));
     }
@@ -176,18 +176,22 @@
   /** The songs of `picks`, album by album: the library's, and those it lacks as sources stream them. */
   async function songsOf(picks: AlbumPick[]): Promise<TrackRef[]> {
     const songs: TrackRef[] = [];
+    // One that can't be looked up doesn't lose the others, or the songs the library has.
+    const failed: Error[] = [];
     // One at a time: each online one asks the sources.
     for (const card of picks) {
       const mine = card.album && (await engine.query({ type: 'album_tracks', albums: [card.album.key], sort: [], filter: library.scope() }));
       const rows = mine?.type === 'tracks' ? mine.tracks.map((details) => ({ track: details.track, details })) : [];
-      songs.push(...withMissing(rows, await streamsOf(card)).map((r) => r.track));
+      songs.push(...withMissing(rows, await streamsOf(card).catch((e: Error) => (failed.push(e), []))).map((r) => r.track));
     }
-    if (!songs.length) throw new Error(picks.length === 1 ? `No source plays “${picks[0].title}” now` : 'No source plays these albums now');
+    if (!songs.length) throw failed[0] ?? new Error(picks.length === 1 ? `No source plays “${picks[0].title}” now` : 'No source plays these albums now');
     return songs;
   }
   async function addsOf(picks: AlbumPick[]) {
     const songs: StreamedSong[] = [];
-    for (const card of picks) songs.push(...(await streamsOf(card)));
+    const failed: Error[] = [];
+    for (const card of picks) songs.push(...(await streamsOf(card).catch((e: Error) => (failed.push(e), []))));
+    if (!songs.length && failed.length) throw failed[0];
     return songs;
   }
   const also = $derived.by((): AlsoPicked => {
