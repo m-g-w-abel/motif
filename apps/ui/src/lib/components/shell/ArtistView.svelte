@@ -27,7 +27,7 @@
   import type { TrackRef } from '../../protocol/TrackRef';
   import { ordered, span, toggle, type ItemAt, type Selection } from '../../selection';
   import { fixedData } from '../../sources.svelte';
-  import { addPicked, addStreamed, withMissing } from '../../streamed';
+  import { addPicked, addStreamed, removeItems, withMissing } from '../../streamed';
   import { viewOptions } from '../../viewOptions';
   import { releaseKey } from '../../views.svelte';
   import Icon from '../Icon.svelte';
@@ -40,7 +40,7 @@
   // Each section shows its first few; its heading opens all of it, this component again with `section`.
   // The popular songs are the shared song list, which scrolls the rest of the page as its header and footer.
   const { name, section, memory }: { name: string; section?: ArtistSection; memory: string } = $props();
-  const { engine, library, views } = getApp();
+  const { engine, library, views, downloads } = getApp();
   const GAP = 12;
   const ALBUM_SORT = viewOptions({}, 'albums').sort ?? [];
 
@@ -234,10 +234,12 @@
   function releaseMenu(release: OnlineRelease, mark: Mark): MenuItem[] {
     const open: MenuItem[] = recordView(release, mark, artistName) ? [{ label: 'Go to album', run: () => openRelease(release, mark) }] : [];
     const card = releaseCard(release, mark);
-    if (!card?.release) return open;
+    const mine = mark.kind === 'owned' || mark.kind === 'partly' ? mark.album : null;
+    const remove = mine ? removeItems(engine, () => songsOf([albumCard(mine)]), mine.streamed) : [];
+    if (!card?.release) return [...open, ...remove];
     const items: MenuItem[] = [{ label: 'Play', run: () => void playCard(card) }, ...open];
     if (engine.can('library')) items.push({ label: 'Add to library', run: () => void addPicked(engine, streamsOf(card)) });
-    return items;
+    return [...items, ...remove];
   }
   const markLabel = (mark: Mark) =>
     mark.kind === 'owned' ? 'In your library' : mark.kind === 'partly' ? `${mark.have}/${mark.of} in your library` : mark.kind === 'streamable' ? 'Streams' : 'Nowhere to play';
@@ -340,7 +342,7 @@
                   title: album.title || 'Unknown album',
                   line: `${album.tracks} ${album.tracks === 1 ? 'song' : 'songs'}${album.year ? ` · ${album.year}` : ''}`,
                   art: album.art,
-                  items: () => albumMenu(engine, album, () => void playCard(albumCard(album)), () => songsOf([albumCard(album)]), 1),
+                  items: () => albumMenu(engine, album, () => void playCard(albumCard(album)), () => songsOf([albumCard(album)]), 1, undefined, downloads.items([{ kind: 'album', album: album.key }])),
                   onclick: () => openMine(album),
                 })}
               </li>

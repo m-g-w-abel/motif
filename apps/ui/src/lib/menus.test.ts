@@ -45,4 +45,26 @@ describe('albumMenu', () => {
     expect(labels(albumMenu(engine(false), { title: 'X', artist: '' }, () => {}, async () => [], 1, open))).not.toContain('Go to artist');
     expect(labels(albumMenu(engine(false), { title: 'X', artist: 'Y' }, () => {}, async () => []))).not.toContain('Go to artist');
   });
+
+  it('removes the streamed songs of an album or of several, where there are some and this device may', async () => {
+    const query = vi.fn(async () => ({ type: 'done' }));
+    const remote = (library: boolean, guest = false) => ({ query, guest, can: (scope: string) => !guest && (scope !== 'library' || library) }) as unknown as EngineClient;
+    const songs = async () => [{ id: 'stream:youtube:1' }, { id: '/m/a.flac' }] as TrackRef[];
+    const menu = (e: EngineClient, streamed: boolean | undefined, count = 1) => albumMenu(e, { title: 'X', artist: 'Y', streamed }, () => {}, songs, count);
+    for (const count of [1, 2]) {
+      query.mockClear();
+      const item = menu(remote(true), true, count).find((i) => i.label === 'Remove from library');
+      await item!.run();
+      expect(query).toHaveBeenCalledWith({ type: 'remove_streamed', paths: ['stream:youtube:1'] });
+    }
+    for (const items of [menu(remote(true), false), menu(remote(true), undefined), menu(remote(false), true), menu(remote(false, true), true)]) {
+      expect(labels(items)).not.toContain('Remove from library');
+    }
+  });
+
+  it('has the downloads before Remove from library, and both before copying', () => {
+    const download = [{ label: 'Download', run: () => {} }];
+    const items = albumMenu(engine(), { title: 'X', artist: '', streamed: true }, () => {}, async () => [], 1, undefined, download);
+    expect(labels(items).slice(-3)).toEqual(['Download', 'Remove from library', 'Copy album title']);
+  });
 });
