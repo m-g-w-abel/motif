@@ -15,6 +15,7 @@
   import { dragValue, gesture, mapped, slide } from '../../gestures';
   import { albumMenu, playTracks, queueTracks } from '../../menus';
   import type { TrackRef } from '../../protocol/TrackRef';
+  import { streamedFrom } from '../../streamed';
   import { viewSort } from '../../sort.svelte';
   import type { LibraryTrack } from '../../protocol/LibraryTrack';
   import type { TrackImage } from '../../protocol/TrackImage';
@@ -36,28 +37,46 @@
     hidden?: boolean;
   } = $props();
 
-  const { engine, sheet, library, settings, position } = getApp();
+  const { engine, sheet, library, settings, position, downloads } = getApp();
   const app = getApp();
   const goToArtist = (name: string) => openArtist(app, name);
   const view = getViewState();
   const track = $derived(playing ? engine.current?.track : (view.browse.selectedTrack ?? undefined));
 
-  /** The shown track's album, in album order; the widget's menu is the album grid's. */
-  async function albumTracks(t: TrackRef): Promise<TrackRef[]> {
-    if (isDemo) return demoLibrary.filter((d) => albumKey(d) === albumKey(t));
-    const result = await engine.query({ type: 'album_tracks', albums: [albumKey(t)], sort: viewSort(view), filter: library.scope() });
+  /** The shown track's album as the library keys it: by album artist, where that differs from the track's. */
+  const shownKey = $derived(track?.album ? albumKey({ ...track, artist: library.details(track)?.album_artist ?? track.artist }) : null);
+  /** The album `key`, in album order; the widget's menu is the album grid's. */
+  async function albumTracks(key: string): Promise<TrackRef[]> {
+    if (isDemo) return demoLibrary.filter((d) => albumKey(d) === key);
+    const result = await engine.query({ type: 'album_tracks', albums: [key], sort: viewSort(view), filter: library.scope() });
     return result.type === 'tracks' ? result.tracks.map((x) => x.track) : [];
   }
+  /** The shown album if the library has it. Asked for ahead: a menu opens at once, and a file's album can hold streamed songs too. */
+  let held = $state.raw<{ key: string; streamed: boolean } | null>(null);
+  $effect(() => {
+    void engine.library?.revision;
+    const key = shownKey;
+    if (!key || engine.status !== 'open' || !engine.can('library')) return;
+    let current = true;
+    albumTracks(key).then(
+      (tracks) => current && (held = tracks.length ? { key, streamed: tracks.some((t) => streamedFrom(t) !== null) } : null),
+      () => {},
+    );
+    return () => (current = false);
+  });
   const items = () => {
     const t = track;
-    if (!t?.album) return [];
+    const key = shownKey;
+    if (!t?.album || !key) return [];
+    const mine = held?.key === key ? held : null;
     return albumMenu(
       engine,
-      { title: t.album, artist: t.artist ?? '' },
-      () => albumTracks(t).then((tracks) => playTracks(engine, tracks)).catch((e: Error) => (engine.error = e.message)),
-      () => albumTracks(t),
+      { title: t.album, artist: t.artist ?? '', streamed: mine?.streamed },
+      () => albumTracks(key).then((tracks) => playTracks(engine, tracks)).catch((e: Error) => (engine.error = e.message)),
+      () => albumTracks(key),
       1,
       goToArtist,
+      mine ? downloads.items([{ kind: 'album', album: key }]) : [],
     );
   };
 

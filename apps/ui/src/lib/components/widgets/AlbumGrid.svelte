@@ -17,7 +17,6 @@
   import type { SortRule } from '../../protocol/SortRule';
   import type { ViewMode } from '../../viewOptions';
   import { inSelection, ordered, span, toggle, type ItemAt } from '../../selection';
-  import { removeItems } from '../../streamed';
   import { sortLabel, viewSort } from '../../sort.svelte';
   import Icon from '../Icon.svelte';
   import DownloadMark from '../DownloadMark.svelte';
@@ -273,10 +272,7 @@
     const keys = keysFor(album);
     const download = downloads.items(keys.map(memberOf));
     if (items !== 'playlists') {
-      const menu = albumMenu(engine, album, () => playAll(album), () => albumTracks(keys), keys.length, goToArtist);
-      const at = menu.findIndex((item) => item.label.startsWith('Copy'));
-      menu.splice(at < 0 ? menu.length : at, 0, ...download, ...removeItems(engine, () => albumTracks(keys), streamedIn(album)));
-      return menu;
+      return albumMenu(engine, { ...album, streamed: streamedIn(album) }, () => playAll(album), () => albumTracks(keys), keys.length, goToArtist, download);
     }
     const label = keys.length > 1 ? `${keys.length} playlists` : album.title;
     const queue: MenuItem[] = engine.guest

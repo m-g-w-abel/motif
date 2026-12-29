@@ -191,15 +191,17 @@ export function queueMenu(engine: EngineClient, item: QueueItem, queued: boolean
 
 /**
  * The menu of an album card, or of `count` picked albums. `tracks` fetches
- * the tracks the menu acts on.
+ * the tracks the menu acts on, `streamed` says some of them are streamed, and
+ * `download` is the albums' items from `Downloads`.
  */
 export function albumMenu(
   engine: EngineClient,
-  album: { title: string; artist: string },
+  album: { title: string; artist: string; streamed?: boolean },
   play: () => void,
   tracks: () => Promise<TrackRef[]>,
   count = 1,
   openArtist?: (name: string) => void,
+  download: MenuItem[] = [],
 ): MenuItem[] {
   const label = count > 1 ? `${count} albums` : album.title || 'Unknown album';
   const items: MenuItem[] = [...playItem(engine, play)];
@@ -210,8 +212,9 @@ export function albumMenu(
       { label: 'Add to queue', run: () => queueTracks(engine, tracks(), false, label) },
     );
   }
+  if (count === 1) items.push(...artistItem(openArtist, album.artist));
+  items.push(...download, ...removeItems(engine, tracks, album.streamed));
   if (count > 1) return items;
-  items.push(...artistItem(openArtist, album.artist));
   if (album.title) items.push({ label: 'Copy album title', run: () => copy(album.title) });
   if (album.title && album.artist) items.push({ label: 'Copy artist – album', run: () => copy(`${album.artist} – ${album.title}`) });
   return items;
