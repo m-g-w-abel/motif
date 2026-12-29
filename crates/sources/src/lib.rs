@@ -669,7 +669,7 @@ impl Sources {
             let needs_companion = cfg!(target_os = "android") && addon::companion().is_none();
             protocol::AddOnState {
                 version: found.as_ref().map(|y| y.version.clone()),
-                own_copy: found.is_some_and(|y| y.own),
+                own_copy: found.is_some_and(|y| y.own.is_some()),
                 can_fetch: add_on.can_fetch(),
                 companion: needs_companion.then(|| addon::COMPANION_PAGE.into()),
                 updating,
