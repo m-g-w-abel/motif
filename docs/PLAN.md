@@ -438,6 +438,29 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
     45 s on desktop). Through a linked desktop, Niconico and Mixcloud
     started in 5.5 to 6.3 s; the phone now waits up to 3 minutes for the
     desktop to fetch a song, where 5 s had made every one fail.
+  - Why a YouTube song took about 35 s on the phone (2026-12-29, release
+    build, two songs): measured on desktop in the phone's setup (Python 3.12
+    running yt-dlp 2026.12.12's script) with QuickJS-NG 0.18 standing in for
+    the add-on's QuickJS 2025-04-26. yt-dlp prepares YouTube's 5 MB player
+    again for every song, and running from its zip it also compiles its
+    Python again. Motif's own copy now keeps the prepared players (a plugin
+    switches on yt-dlp's own cache for them; the newest four, per yt-dlp
+    version), and Android's script runs unpacked, so Python keeps its
+    bytecode. Seconds, three songs, before (6 runs) and after (5 runs):
+
+    | Phase | Before | After |
+    |---|---|---|
+    | Python and yt-dlp start | 1.1 to 1.3 | 0.4 to 0.6 |
+    | YouTube requests | 1.2 to 1.4 | 1.3 to 1.5 |
+    | QuickJS | 11.0 to 12.6 | 0.6 to 1.2 |
+    | Choosing the format | 0.1 to 0.3 | 0.1 to 0.2 |
+    | Wait YouTube asks for (an ad's 5 s) | 0, spent in QuickJS | 5 to 6 |
+    | First bytes at | 13.8 to 15.4 | 7.7 to 8.6 |
+
+    The first song with each player still takes the "before" time: YouTube
+    serves a few at once (two within 15 minutes here) and new ones every day
+    or two. Not yet timed on the phone. Asking as another
+    client (`visionos`) needs no JS, but got 403 in two of three tries.
 - **Internet radio (#380, 2026-12-18):**
   - A station is a song of source `radio` whose id is the directory's
     station id; a favourite station is a streamed library song (path

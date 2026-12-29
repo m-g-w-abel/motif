@@ -10,6 +10,7 @@
 //! before it is put in place.
 
 use std::{
+    ffi::OsString,
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
@@ -36,6 +37,23 @@ const MAX_FILE: u64 = 256 << 20;
 /// Touched when a check for an update ends well; holds when the release
 /// installed was signed (seconds since 1970), so an older one isn't put back.
 const STAMP: &str = "checked";
+/// Where Android's script is unpacked, with the SHA-256 of its zip.
+const UNPACKED: &str = "unpacked";
+const UNPACKED_FROM: &str = ".sha256";
+/// A yt-dlp plugin that keeps each YouTube player as its solver prepared it:
+/// preparing one takes QuickJS 11 to 18 s on a desktop, using a kept one
+/// about 1 s. yt-dlp has this switched off only because it never clears such
+/// large files (5 MB a player); [`keep_players`] does. A yt-dlp that no longer
+/// has it says so on stderr and goes on without.
+const PLUGIN: &str = "\
+from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
+
+EJSBaseJCP._ENABLE_PREPROCESSED_PLAYER_CACHE = True
+";
+/// Where yt-dlp keeps them, in its cache folder.
+const PLAYERS: &str = "challenge-solver";
+/// How many are kept: YouTube serves a few at once, new ones every day or two.
+const KEPT_PLAYERS: usize = 4;
 /// Where to get the Android companion app.
 pub const COMPANION_PAGE: &str = "https://github.com/m-g-w-abel/motif/releases/latest";
 
@@ -211,6 +229,63 @@ fn stays_inside(path: &Path) -> bool {
     true
 }
 
+/// Unpacks yt-dlp's Python script `zip`, whose SHA-256 is `sha`, into `dir`
+/// unless it is there: Python keeps its compiled modules only for files, and
+/// compiled all of them again for each song run from the zip.
+fn unpack_script(dir: &Path, zip: &Path, sha: &str) -> Result<(), String> {
+    let into = dir.join(UNPACKED);
+    if std::fs::read_to_string(into.join(UNPACKED_FROM)).is_ok_and(|from| from == sha) {
+        return Ok(());
+    }
+    let new = dir.join(".unpacked.new");
+    // Gone first: a release that won't unpack runs from its zip, never as the last one.
+    for old in [&into, &new] {
+        if old.exists() {
+            std::fs::remove_dir_all(old).map_err(|e| e.to_string())?;
+        }
+    }
+    unpack(zip, &new)?;
+    std::fs::write(new.join(UNPACKED_FROM), sha).map_err(|e| e.to_string())?;
+    std::fs::rename(&new, &into).map_err(|e| e.to_string())
+}
+
+/// The arguments that make yt-dlp `version` in `dir` keep the YouTube players
+/// it prepared, the oldest and other versions' (which may not fit) deleted.
+/// Only the players and what else yt-dlp caches go there, never cookies.
+pub(crate) fn keep_players(dir: &Path, version: &str) -> std::io::Result<[OsString; 6]> {
+    let plugins = dir.join("plugins");
+    let plugin = plugins.join("motif/yt_dlp_plugins/extractor/motif.py");
+    if std::fs::read(&plugin).ok().as_deref() != Some(PLUGIN.as_bytes()) {
+        install(&plugin, PLUGIN.as_bytes(), &sha256(PLUGIN.as_bytes()))
+            .map_err(std::io::Error::other)?;
+    }
+    let caches = dir.join("cache");
+    let cache = caches.join(version);
+    for other in std::fs::read_dir(&caches).into_iter().flatten().flatten() {
+        if other.path() != cache {
+            let _ = std::fs::remove_dir_all(other.path());
+        }
+    }
+    let mut players: Vec<_> = (std::fs::read_dir(cache.join(PLAYERS)).into_iter())
+        .flatten()
+        .flatten()
+        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
+        .collect();
+    players.sort();
+    for (_, old) in players.iter().rev().skip(KEPT_PLAYERS) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok([
+        "--cache-dir".into(),
+        cache.into(),
+        // The user's own plugins too, as without this.
+        "--plugin-dirs".into(),
+        "default".into(),
+        "--plugin-dirs".into(),
+        plugins.into(),
+    ])
+}
+
 type FindCompanion = Box<dyn Fn() -> Option<Companion> + Send + Sync>;
 static COMPANION: OnceLock<FindCompanion> = OnceLock::new();
 
@@ -228,7 +303,7 @@ type Fetch = Box<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 
 /// Motif's own copy, in `dir`.
 pub struct AddOn {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     fetch: Fetch,
     asset: Option<&'static str>,
     quickjs: Option<(&'static str, &'static str)>,
@@ -269,6 +344,12 @@ impl AddOn {
     /// The yt-dlp it fetched, if it has.
     pub(crate) fn program(&self) -> Option<PathBuf> {
         let path = self.dir.join(self.asset?);
+        path.is_file().then_some(path)
+    }
+
+    /// Android's script unpacked, if it is.
+    pub(crate) fn script(&self) -> Option<PathBuf> {
+        let path = self.dir.join(UNPACKED).join("__main__.py");
         path.is_file().then_some(path)
     }
 
@@ -392,6 +473,11 @@ impl AddOn {
         let want =
             hash_for(&sums, asset).ok_or(format!("yt-dlp's checksums don't list {asset}"))?;
         self.put(asset, &format!("{RELEASES}{asset}"), &want)?;
+        if cfg!(target_os = "android")
+            && let Err(err) = unpack_script(&self.dir, &self.dir.join(asset), &want)
+        {
+            tracing::warn!(%err, "can't unpack yt-dlp; run from its zip");
+        }
         if let Some((name, want)) = self.quickjs {
             self.put(name, &format!("{QUICKJS}{name}"), want)?;
         }
@@ -710,6 +796,48 @@ mod tests {
         );
         Companion::unpacked(&lib, "2", &files, Path::new("/tmp")).unwrap();
         assert!(files.join("ytdlp-python/usr/bin/python3").exists());
+    }
+
+    #[test]
+    fn the_script_unpacks_once_per_release_and_a_broken_one_runs_from_its_zip() {
+        let dir = scratch("script");
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join(UNPACKED).join("__main__.py");
+        let read = || std::fs::read_to_string(&main).ok();
+        let one = zipped("script-one", &[("__main__.py", "one", false)]);
+        unpack_script(&dir, &one, "1").unwrap();
+        assert_eq!(read().as_deref(), Some("one"));
+        std::fs::write(&main, "kept").unwrap();
+        unpack_script(&dir, &one, "1").unwrap();
+        assert_eq!(read().as_deref(), Some("kept"), "the same release");
+        let two = zipped("script-two", &[("__main__.py", "two", false)]);
+        unpack_script(&dir, &two, "2").unwrap();
+        assert_eq!(read().as_deref(), Some("two"));
+        std::fs::write(&two, "not a zip").unwrap();
+        assert!(unpack_script(&dir, &two, "3").is_err());
+        assert_eq!(read(), None, "never an older release than the zip");
+    }
+
+    #[test]
+    fn the_newest_players_are_kept_for_the_yt_dlp_that_runs() {
+        let dir = scratch("players");
+        let args = keep_players(&dir, "2026.12.12").unwrap();
+        let players = dir.join("cache/2026.12.12").join(PLAYERS);
+        assert!(args.contains(&dir.join("cache/2026.12.12").into_os_string()));
+        std::fs::create_dir_all(&players).unwrap();
+        for age in 0..KEPT_PLAYERS as u64 + 2 {
+            let file = std::fs::File::create(players.join(format!("{age}.json"))).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age * 60))
+                .unwrap();
+        }
+        keep_players(&dir, "2026.12.12").unwrap();
+        let mut left: Vec<_> = (std::fs::read_dir(&players).unwrap())
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["0.json", "1.json", "2.json", "3.json"]);
+        keep_players(&dir, "2026.12.30").unwrap();
+        assert!(!players.exists(), "another yt-dlp may read them otherwise");
     }
 
     /// Fetches the real release and QuickJS: `cargo test -p sources -- --ignored`.

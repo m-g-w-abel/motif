@@ -48,8 +48,9 @@ pub struct YtDlp {
     /// YouTube needs one; most other sites don't.
     js: Option<String>,
     pub(crate) version: String,
-    /// Motif's own copy ([`crate::addon`]), which updates itself.
-    pub(crate) own: bool,
+    /// The folder of Motif's own copy ([`crate::addon`]), which updates
+    /// itself; none for the system's.
+    pub(crate) own: Option<PathBuf>,
     /// How it signs in to YouTube, if it does (#404).
     sign_in: Option<SignIn>,
 }
@@ -308,7 +309,7 @@ impl YtDlp {
                 env: Vec::new(),
                 js: js.clone(),
                 version: String::new(),
-                own: false,
+                own: None,
                 sign_in: None,
             };
             match ytdlp.output("--version") {
@@ -426,6 +427,15 @@ impl YtDlp {
         if let Some(js) = &self.js {
             command.args(["--js-runtimes", js]);
         }
+        // Its version isn't known yet when it is asked for it.
+        if let Some(dir) = self.own.as_ref().filter(|_| !self.version.is_empty()) {
+            match crate::addon::keep_players(dir, &self.version) {
+                Ok(args) => {
+                    command.args(args);
+                }
+                Err(err) => tracing::warn!(%err, "YouTube songs will start slowly"),
+            }
+        }
         command
     }
 
@@ -462,8 +472,8 @@ impl YtDlp {
         if let Some(add_on) = crate::addon::add_on() {
             // Motif's own copy updates itself as it is used, and when it fails.
             match &fetched {
-                Ok(_) if self.own => add_on.played(),
-                Err(_) if self.own => add_on.failed(),
+                Ok(_) if self.own.is_some() => add_on.played(),
+                Err(_) if self.own.is_some() => add_on.failed(),
                 _ => {}
             }
             // What Settings shows may have changed (a copy replaced or broken).
@@ -865,13 +875,14 @@ fn system_js() -> Option<String> {
 fn own_copy() -> Option<YtDlp> {
     let add_on = crate::addon::add_on()?;
     let fetched = add_on.program()?;
+    let own = Some(add_on.dir.clone());
     let quickjs = |p: PathBuf| format!("quickjs:{}", p.display());
     if cfg!(target_os = "android") {
         let companion = crate::addon::companion()?;
         let certs = companion.home.join("etc/tls/cert.pem");
         return Some(YtDlp {
             program: companion.python,
-            script: Some(fetched),
+            script: Some(add_on.script().unwrap_or(fetched)),
             env: vec![
                 ("LD_LIBRARY_PATH", companion.home.join("lib")),
                 ("SSL_CERT_FILE", certs),
@@ -881,7 +892,7 @@ fn own_copy() -> Option<YtDlp> {
             ],
             js: Some(quickjs(companion.quickjs)),
             version: String::new(),
-            own: true,
+            own,
             sign_in: None,
         });
     }
@@ -891,7 +902,7 @@ fn own_copy() -> Option<YtDlp> {
         env: Vec::new(),
         js: add_on.quickjs().map(quickjs),
         version: String::new(),
-        own: true,
+        own,
         sign_in: None,
     })
 }
@@ -1085,9 +1096,27 @@ mod tests {
             env: Vec::new(),
             js: None,
             version: String::new(),
-            own: false,
+            own: None,
             sign_in: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_motifs_own_copy_keeps_players() {
+        let dir = scratch("own-dir");
+        let said = |dir| {
+            let mut ytdlp = script_ytdlp("args", "#!/bin/sh\necho \"ERROR: $*\" >&2\nexit 1\n");
+            (ytdlp.own, ytdlp.version) = (dir, "2026.12.12".into());
+            ytdlp.look_up("x", &scratch("args-jar")).unwrap_err()
+        };
+        let own = said(Some(dir.clone()));
+        let cache = format!("--cache-dir {}", dir.join("cache/2026.12.12").display());
+        assert!(own.contains(&cache), "{own}");
+        assert!(own.contains("--plugin-dirs default --plugin-dirs"), "{own}");
+        let system = said(None);
+        assert!(!system.contains("--cache-dir"), "{system}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
