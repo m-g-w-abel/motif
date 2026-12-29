@@ -25,4 +25,8 @@ edition: string | null, tracks: Array<AlbumPageTrack>,
 /**
  * Why MusicBrainz couldn't be asked, if it couldn't.
  */
-failed: string | null, };
+failed: string | null, 
+/**
+ * Nothing plays it, and this source couldn't be asked, and why.
+ */
+source_failed: string | null, };

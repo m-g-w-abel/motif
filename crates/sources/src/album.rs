@@ -2,7 +2,7 @@
 //! MusicBrainz, each song with the source that streams it; where
 //! MusicBrainz lacks the album, a source's track list.
 
-use protocol::{AlbumPage, AlbumPageTrack, Edition, StreamedSong};
+use protocol::{AlbumPage, AlbumPageTrack, Edition, SourceRef, StreamedSong};
 use serde_json::Value;
 
 use crate::{
@@ -14,7 +14,8 @@ impl Sources {
     /// Album `title` by `artist`: MusicBrainz release group `group` if
     /// given, else the one of that title and artist; its release `edition`
     /// if given, else the first of `owned` (the releases the library's songs
-    /// are tagged with) it has, else its most common. Blocks on the network.
+    /// are tagged with) it has, else its most common. Its songs play as
+    /// [`Sources::album_online`] finds them. Blocks on the network.
     pub fn album_page(
         &self,
         artist: &str,
@@ -22,6 +23,7 @@ impl Sources {
         group: Option<&str>,
         edition: Option<&str>,
         owned: &[String],
+        on: &[SourceRef],
     ) -> AlbumPage {
         let mut page = AlbumPage {
             title: title.to_owned(),
@@ -41,7 +43,10 @@ impl Sources {
             Ok(None) => {}
             Err(why) => page.failed = Some(why),
         }
-        let streamed = self.album_online(&page.artist, &page.title);
+        let streamed = (self.album_online(&page.artist, &page.title, on)).unwrap_or_else(|why| {
+            page.source_failed = Some(why);
+            Vec::new()
+        });
         if page.tracks.is_empty() {
             // MusicBrainz lacks it: the source's track list as it is.
             page.tracks = (streamed.into_iter())
@@ -249,7 +254,7 @@ mod tests {
     use super::*;
     use crate::{
         Item,
-        online::tests::{Fake, album, answer, host, musicbrainz, song},
+        online::tests::{Fake, album, answer, at, host, musicbrainz, song},
     };
 
     fn release(id: &str, date: &str, country: &str, media: Value) -> Value {
@@ -344,7 +349,7 @@ mod tests {
     fn an_album_shows_its_most_common_edition_earliest_with_what_streams_each_song() {
         let (musicbrainz, log) = musicbrainz(&hits(), 0, 1);
         let sources = host(&[source()], musicbrainz);
-        let page = sources.album_page("band", "hits", None, None, &[]);
+        let page = sources.album_page("band", "hits", None, None, &[], &[]);
         assert_eq!(page.musicbrainz.as_deref(), Some("rg-hits"));
         assert_eq!(
             (page.title.as_str(), page.artist.as_str(), page.year),
@@ -400,7 +405,7 @@ mod tests {
         let (musicbrainz, _) = musicbrainz(&hits(), 0, 1);
         let sources = host(&[source()], musicbrainz);
         let owned = ["rel-elsewhere".to_owned(), "rel-deluxe".to_owned()];
-        let page = sources.album_page("Band", "Hits", Some("rg-hits"), None, &owned);
+        let page = sources.album_page("Band", "Hits", Some("rg-hits"), None, &owned, &[]);
         assert_eq!(page.edition.as_deref(), Some("rel-deluxe"));
         assert_eq!(
             tracks(&page),
@@ -410,11 +415,11 @@ mod tests {
                 (1, 3, "Three (Demo)", None)
             ]
         );
-        let page = sources.album_page("Band", "Hits", Some("rg-hits"), Some("rel-uk"), &owned);
+        let page = sources.album_page("Band", "Hits", Some("rg-hits"), Some("rel-uk"), &owned, &[]);
         assert_eq!(page.edition.as_deref(), Some("rel-uk"));
         assert_eq!(page.tracks.len(), 2);
         // An edition it doesn't have is the default.
-        let page = sources.album_page("Band", "Hits", Some("rg-hits"), Some("rel-gone"), &[]);
+        let page = sources.album_page("Band", "Hits", Some("rg-hits"), Some("rel-gone"), &[], &[]);
         assert_eq!(page.edition.as_deref(), Some("rel-uk"));
     }
 
@@ -521,7 +526,7 @@ mod tests {
     fn a_streamed_song_without_a_picture_has_the_albums_cover() {
         let (musicbrainz, _) = musicbrainz(&hits(), 0, 1);
         let sources = host(&[source()], musicbrainz);
-        let page = sources.album_page("Band", "Hits", None, None, &[]);
+        let page = sources.album_page("Band", "Hits", None, None, &[], &[]);
         let art: Vec<_> = (page.tracks.iter())
             .map(|t| t.plays.as_ref().unwrap().track.art.clone())
             .collect();
@@ -529,10 +534,36 @@ mod tests {
     }
 
     #[test]
+    fn a_page_plays_from_where_the_album_is_known_to_be() {
+        let mut fake = Arc::into_inner(source()).unwrap();
+        fake.answers.clear();
+        let sources = host(&[Arc::new(fake)], musicbrainz(&hits(), 0, 1).0);
+        let page = |on: &[SourceRef]| sources.album_page("Band", "Hits", None, None, &[], on);
+        let nowhere = page(&[]);
+        assert_eq!(tracks(&nowhere), [(1, 1, "One", None), (1, 2, "Two", None)]);
+        assert!(nowhere.source_failed.is_none());
+        assert_eq!(
+            tracks(&page(&[at("direct", "al")])),
+            [(1, 1, "One", Some("t1")), (1, 2, "Two", Some("t2"))]
+        );
+    }
+
+    #[test]
+    fn a_page_says_a_source_couldnt_be_asked() {
+        let mut fake = Arc::into_inner(source()).unwrap();
+        fake.down = true;
+        let sources = host(&[Arc::new(fake)], musicbrainz(&hits(), 0, 1).0);
+        let page = sources.album_page("Band", "Hits", None, None, &[], &[]);
+        assert_eq!(page.tracks.len(), 2);
+        assert_eq!(page.source_failed.as_deref(), Some("Fake: offline"));
+        assert!(page.failed.is_none(), "MusicBrainz answered");
+    }
+
+    #[test]
     fn an_album_musicbrainz_lacks_is_the_sources_track_list() {
         let (musicbrainz, _) = musicbrainz(&[], 0, 1);
         let sources = host(&[source()], musicbrainz);
-        let page = sources.album_page("Band", "Hits", None, None, &[]);
+        let page = sources.album_page("Band", "Hits", None, None, &[], &[]);
         assert_eq!((page.musicbrainz.as_ref(), page.editions.len()), (None, 0));
         assert_eq!(
             tracks(&page),
@@ -548,7 +579,7 @@ mod tests {
     #[test]
     fn musicbrainz_unreachable_still_shows_the_source_and_says_why() {
         let sources = host(&[source()], crate::MusicBrainz::offline());
-        let page = sources.album_page("Band", "Hits", Some("rg-hits"), None, &[]);
+        let page = sources.album_page("Band", "Hits", Some("rg-hits"), None, &[], &[]);
         assert_eq!(page.failed.as_deref(), Some("offline"));
         assert_eq!(page.tracks.len(), 3);
     }

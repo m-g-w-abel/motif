@@ -22,7 +22,7 @@ export function recordView(release: OnlineRelease, mark: Mark, artist: string): 
   if (mark.kind === 'owned') return { kind: 'album', key: mark.album.key, title: mark.album.title, art: mark.album.art, artist: mark.album.artist };
   if (mark.kind === 'nowhere' && !release.musicbrainz) return null;
   const art = mark.kind === 'partly' ? (mark.album.art ?? release.art) : release.art;
-  return { kind: 'release', title: release.title, artist, musicbrainz: release.musicbrainz, art };
+  return { kind: 'release', title: release.title, artist, musicbrainz: release.musicbrainz, art, on: release.on };
 }
 
 /** An album to pick on an artist's page: the library's `album`, then the songs it lacks, as sources stream `release`. */

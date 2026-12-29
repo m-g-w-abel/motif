@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { scrollKey, scrollMemory } from './scrollMemory';
-import { categoriesFor, devViews, parseViewLink, viewLink, Views, viewTitle } from './views.svelte';
+import { categoriesFor, devViews, parseViewLink, viewLink, Views, viewTitle, type View } from './views.svelte';
 
 const album = { kind: 'album', key: 'a1', title: 'Amnesiac' } as const;
 
@@ -138,7 +138,7 @@ describe('launcher links', () => {
   it('reopen the view', () => {
     const album = { kind: 'album', key: 'Radiohead\u0000Amnesiac & more?', title: 'Amnesiac & more?' } as const;
     const playlist = { kind: 'playlist', id: 'p/1', name: 'Gym #2' } as const;
-    const release = { kind: 'release', artist: 'Band & co', title: 'Hits?', musicbrainz: 'rg-1' } as const;
+    const release: View = { kind: 'release', artist: 'Band & co', title: 'Hits?', musicbrainz: 'rg-1', on: [{ source: 'yt', id: 'al-1' }, { source: 'links', id: 'https://a.test/x?y=1&z' }] };
     for (const view of [album, playlist, release, { kind: 'release', artist: 'A', title: 'B' } as const, { kind: 'played' }, { kind: 'search' }, { kind: 'home' }] as const) {
       expect(parseViewLink(viewLink(view))).toEqual(view);
     }

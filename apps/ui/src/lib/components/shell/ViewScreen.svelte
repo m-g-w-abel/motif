@@ -165,7 +165,7 @@
     let current = true;
     const asked = edition;
     engine
-      .query({ type: 'album_page', artist: view.artist, title: view.title, musicbrainz: view.musicbrainz ?? undefined, edition: asked ?? undefined })
+      .query({ type: 'album_page', artist: view.artist, title: view.title, musicbrainz: view.musicbrainz ?? undefined, edition: asked ?? undefined, on: view.on })
       .then((r) => current && r.type === 'album_page' && (release = r.page))
       .catch((e: Error) => current && (releaseFailed = e.message))
       .finally(() => current && (arrived = true));
@@ -469,6 +469,7 @@
       </select>
     {/if}
     {#if release?.failed}<p class="line">MusicBrainz didn’t answer ({release.failed}), so this is what the sources have.</p>{/if}
+    {#if release?.source_failed}<p class="line">Couldn’t ask every source where this plays ({release.source_failed}).</p>{/if}
     {@render toolbar()}
   </div>
 {/snippet}
