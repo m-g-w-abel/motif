@@ -476,11 +476,21 @@ next comes in from the other side.
 
 **Lists.** `flip` for anything that reorders or removes rows in place (the
 queue). Content that is replaced wholesale (search results, Songs/Albums)
-uses `use:swap`. A reorder (`ReorderList`) is a change too: the rows making
-way, the dropped row going to its place and a row let go where it started
-all glide from where they are drawn, while the dragged row follows the
-finger: the change leaves it alone (`still`), and makes no copies, since
-nothing leaves a reorder.
+uses `use:swap`.
+
+**Reorders** (`RowDrag` in `lib/rowDrag.svelte.ts`, for `ReorderList` and a
+playlist's `SongList`) are not a `change`, which measures everything in its
+stage twice: at 150 rows with the CPU slowed 4x that took 240 ms each time the
+dragged row passed another. The list knows which rows move, so each one of
+them near the view gets a transition of its own (`glide` in `change.ts`,
+which a later `change` of the stage ends like any other): a row making way
+goes from where it is drawn to its shift, 2 ms at any length. On the
+drop, or a drag let go where it started or interrupted, the rows near the view
+are measured, the order changes, and what isn't where it was drawn glides to its
+place. The dragged row follows the finger, also as the list scrolls: by itself
+near its edges (a frame at a time, only while it moves), or by a wheel.
+A list that draws only the rows in view keeps the dragged one drawn
+(`lifted`) and calls `place` as others come.
 
 ## Performance
 
