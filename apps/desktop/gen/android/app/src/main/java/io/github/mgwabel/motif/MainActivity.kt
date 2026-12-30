@@ -27,6 +27,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
+import app.tauri.barcodescanner.BarcodeScannerPlugin
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -169,6 +170,10 @@ class MainActivity : TauriActivity() {
     // WebView's own text zoom grows text alone, so what the page measures isn't what it draws.
     webView.settings.textZoom = 100
     webView.addJavascriptInterface(Storage(webView), "MotifAndroid")
+    // Tauri keeps each plugin with the process's first activity. The scanner draws in that activity and
+    // binds the camera to it, so once it is destroyed a scan shows nothing and never ends: each
+    // activity registers its own scanner, under the name and (empty) config the Rust side gives it.
+    getPluginManager().load(webView, "barcode-scanner", BarcodeScannerPlugin(this), "null")
   }
 
   /** `window.MotifAndroid` in the UI (`apps/ui/src/lib/folders.ts`). */
