@@ -23,8 +23,6 @@ export interface Options {
   ended?: (landed: boolean) => void;
   /** Whether parts that went play their way out; without, they are gone at once (a row swiped out already). */
   leaves?: boolean;
-  /** Left as it is drawn, with what it holds: a row a finger drags while the others make way. */
-  still?: HTMLElement;
 }
 
 /** `distance`: how far things move on screen (px), for a finger to drive it by. */
@@ -142,10 +140,25 @@ export function measure(root: HTMLElement, options: Options = {}): () => Change 
 const waiting = new Map<HTMLElement, Snapshot>();
 
 /** The changes under way, by the stage they run in. */
-const running = new Map<Change, HTMLElement>();
+const running = new Map<Transition, HTMLElement>();
+
+/** A row on its way up or down; `at`: how far off its place it is drawn now (px). */
+export type Glide = Transition & { readonly at: number };
+
+/**
+ * One element's slide from `from` px off its place to `to` px off it, for a list that knows which of its
+ * rows move (`RowDrag`): measuring a long list to find out (`change`) took longer than a frame.
+ * A change of a stage it is in takes over from it like any other.
+ */
+export function glide(el: HTMLElement, from: number, to: number): Glide {
+  const t = new Transition([{ el, frames: [from, to].map((y) => ({ transform: `translateY(${y}px)` })) }], () => running.delete(t));
+  running.set(t, el);
+  void t.play(1);
+  return Object.defineProperty(t, 'at', { get: () => from + (to - from) * t.progress }) as Glide;
+}
 
 function draw(root: HTMLElement, before: Snapshot, options: Options): Change {
-  const { spans, under, back, ended, leaves = true, still } = options;
+  const { spans, under, back, ended, leaves = true } = options;
   // One change at a time in a stage: one still running in it (rows still sliding when the next update
   // comes) ends, and this one starts from where that left things drawn, as `before` measured them.
   for (const [c, r] of running) if (root.contains(r)) c.end();
@@ -293,7 +306,7 @@ function draw(root: HTMLElement, before: Snapshot, options: Options): Change {
     tracks.push({ el: el as HTMLElement, frames: [{ opacity: 0 }, { opacity: 1 }] });
   }
 
-  const t = new Transition(still ? tracks.filter((k) => !still.contains(k.el)) : tracks, () => {
+  const t = new Transition(tracks, () => {
     const landed = t.heading === 1;
     // Gone back: the old state first, so what flew back lands on its elements where they are again.
     if (!landed) ended?.(false);
