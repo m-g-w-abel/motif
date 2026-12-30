@@ -30,6 +30,9 @@ pub enum Request {
     /// Hold (or resume) hashing and thumbnails, e.g. while a phone app is
     /// in the background, where using the CPU gets it killed.
     Hold(bool),
+    /// End the thread, then answer: a test's rows are its own from there.
+    #[cfg(test)]
+    Stop(mpsc::Sender<()>),
 }
 
 /// Waits this long after the first file change before rescanning, so copying
@@ -91,6 +94,12 @@ pub fn run(
                 changed_at.get_or_insert_with(Instant::now);
             }
             Ok(Request::Hold(now)) => held = now,
+            #[cfg(test)]
+            Ok(Request::Stop(stopped)) => {
+                drop(conn);
+                let _ = stopped.send(());
+                return;
+            }
             Ok(Request::Roots) => {
                 rewatch(&mut watcher, &notify_tx, &conn);
                 pending = true;
