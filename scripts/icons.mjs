@@ -23,16 +23,20 @@ const box = (108 * 1024) / 824;
 const margin = (108 - box) / 2;
 writeFileSync(join(temp, 'mac.svg'), svg.replace('0 0 108 108', `${margin} ${margin} ${box} ${box}`));
 tauriIcon(join(temp, 'mac.svg'), 'mac');
-copyFileSync(join(temp, 'mac/icon.icns'), join(desktop, 'icon.icns'));
+// `tauri icon` writes the sizes in a random order: sorted, the same icon is the same file.
+const icns = readFileSync(join(temp, 'mac/icon.icns'));
+const sizes = [];
+for (let at = 8; at < icns.length; at += icns.readUInt32BE(at + 4)) sizes.push(icns.subarray(at, at + icns.readUInt32BE(at + 4)));
+writeFileSync(join(desktop, 'icon.icns'), Buffer.concat([icns.subarray(0, 8), ...sizes.sort(Buffer.compare)]));
 rmSync(temp, { recursive: true });
 
 const res = 'apps/desktop/gen/android/app/src/main/res';
 const xml = (file, body) => writeFileSync(join(res, file), `<?xml version="1.0" encoding="utf-8"?>\n<!-- Made by scripts/icons.mjs. -->\n${body}\n`);
 const names = APP_ICONS.map(({ id }, i) => (i === 0 ? 'ic_launcher' : `ic_launcher_${id.toLowerCase()}`));
 mkdirSync(`${res}/mipmap-anydpi`, { recursive: true });
+// Launchers show the middle 72 of an adaptive icon's 108 dp, so the whole icon shrinks to that.
+const scale = (72 / 108).toFixed(4);
 for (const [i, name] of names.entries()) {
-  // Launchers show the middle 72 of an adaptive icon's 108 dp, so the whole icon shrinks to that.
-  const scale = (((APP_ICONS[i].scale ?? 1) * 72) / 108).toFixed(4);
   xml(
     `drawable/${name}_foreground.xml`,
     `<vector xmlns:android="http://schemas.android.com/apk/res/android"

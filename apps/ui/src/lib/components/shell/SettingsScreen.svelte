@@ -646,7 +646,7 @@
                   onclick={() => pickAppIcon(icon.id)}
                 >
                   <svg class="app-icon" viewBox="0 0 108 108" style:background={icon.background} aria-hidden="true">
-                    <use href="/icon.svg#mezzo" fill={icon.letter} transform="translate(54 54) scale({icon.scale ?? 1}) translate(-54 -54)" />
+                    <use href="/icon.svg#mezzo" fill={icon.letter} />
                   </svg>
                   <span class="name">{icon.label}</span>
                 </button>
