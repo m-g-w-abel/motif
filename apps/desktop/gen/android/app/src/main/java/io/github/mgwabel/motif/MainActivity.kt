@@ -220,14 +220,22 @@ class MainActivity : TauriActivity() {
       // Off the UI's thread for the artwork download, as remote artwork.
       remoteMedia.execute {
         val art = cover?.let(::download)
-        val icon = art?.let(Icon::createWithBitmap) ?: Icon.createWithResource(this@MainActivity, R.mipmap.ic_launcher)
+        val icon = art?.let(Icon::createWithBitmap) ?: Icon.createWithResource(this@MainActivity, AppIcons(this@MainActivity).resource())
         val open = Intent(Intent.ACTION_VIEW, Uri.parse(link), this@MainActivity, MainActivity::class.java)
+        // No setActivity: a shortcut tied to an app icon's launcher entry could go when another icon is chosen.
         // The link is the id: pinning a view again updates its shortcut.
         val shortcut = ShortcutInfo.Builder(this@MainActivity, link).setShortLabel(label).setIcon(icon).setIntent(open).build()
         runOnUiThread { if (!isDestroyed) shortcuts.requestPinShortcut(shortcut, null) }
       }
       return true
     }
+
+    /** The app icon the launcher shows, by its id in `apps/ui/src/lib/appIcons.ts`. */
+    @JavascriptInterface
+    fun appIcon(): String = AppIcons(this@MainActivity).current()
+
+    @JavascriptInterface
+    fun setAppIcon(id: String) = AppIcons(this@MainActivity).choose(id)
 
     /** Added again when the page asks: Tauri's back handler is in place by then, and the last added gets back first. */
     @JavascriptInterface
