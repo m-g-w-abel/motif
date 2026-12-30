@@ -15,6 +15,7 @@ mod db;
 pub mod downloads;
 mod hash;
 mod history;
+mod itunes;
 mod loudness;
 mod lyrics;
 mod matches;
@@ -578,6 +579,12 @@ impl Library {
                 )?;
                 self.roots_changed(&conn)?;
                 QueryResult::Done
+            }
+            LibraryQuery::ImportItunes { path, check } => {
+                drop(conn);
+                QueryResult::Itunes {
+                    import: self.import_itunes(Path::new(&path), check)?,
+                }
             }
             LibraryQuery::Rescan => {
                 let _ = self.scanner.send(scan::Request::Rescan);

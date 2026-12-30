@@ -464,6 +464,18 @@ async fn run<S: Scrobbler>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_library_knows_every_service() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let http = reqwest::Client::new;
+        let names = [
+            lastfm::LastFm::new(http()).name(),
+            lastfm::LastFm::libre_fm(http()).name(),
+            listenbrainz::ListenBrainz::new(http()).name(),
+        ];
+        assert_eq!(names, library::sync::SCROBBLERS);
+    }
+
     /// Signs in through a page unless asked to "wait" there forever; every
     /// session it gives is revoked by the time it scrobbles.
     #[derive(Clone)]

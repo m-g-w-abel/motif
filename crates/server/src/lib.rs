@@ -749,6 +749,7 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             LibraryQuery::AddRoot { .. }
             | LibraryQuery::RemoveRoot { .. }
             | LibraryQuery::Rescan
+            | LibraryQuery::ImportItunes { .. }
             | LibraryQuery::SetWatching { .. }
             | LibraryQuery::SaveLyrics { .. }
             | LibraryQuery::SetFavourite { .. }

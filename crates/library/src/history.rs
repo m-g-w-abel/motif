@@ -45,25 +45,7 @@ impl Library {
         let added = {
             let conn = self.db();
             let tx = crate::db::write_tx(&conn)?;
-            let there = tx
-                .query_row(
-                    "SELECT 1 FROM plays WHERE track_path = ?1 AND played_at = ?2",
-                    params![path, started_at as i64],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
-            let track = sync::track_at(&tx, &path)?;
-            let added = match track.filter(|_| !there) {
-                Some(track) => {
-                    let op = Op::Play {
-                        track,
-                        started: started_at,
-                    };
-                    sync::record(&tx, &self.device(), op, Some(&path))?
-                }
-                None => false,
-            };
+            let added = add(&tx, &self.device(), &path, started_at)?;
             tx.commit()?;
             added
         };
@@ -125,6 +107,22 @@ impl Library {
             offset,
             albums,
         })
+    }
+}
+
+/// Logs a play of the library track at `path`; whether that was news.
+pub(crate) fn add(conn: &Connection, device: &str, path: &str, started: u64) -> Result<bool> {
+    let there = conn
+        .query_row(
+            "SELECT 1 FROM plays WHERE track_path = ?1 AND played_at = ?2",
+            params![path, started as i64],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    match sync::track_at(conn, path)?.filter(|_| !there) {
+        Some(track) => sync::record(conn, device, Op::Play { track, started }, Some(path)),
+        None => Ok(false),
     }
 }
 

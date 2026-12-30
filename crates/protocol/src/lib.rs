@@ -1392,6 +1392,16 @@ pub enum LibraryQuery {
         path: String,
     },
     Rescan,
+    /// Brings ratings, hearts, playlists, dates added and last plays over
+    /// from the library XML that iTunes or Apple's Music app wrote at `path`
+    /// (on the engine's machine), for the songs the library has. Only fills
+    /// in what Motif doesn't have, so it is safe to repeat. With `check`, only
+    /// answers what it would find. Answered by [`QueryResult::Itunes`].
+    ImportItunes {
+        path: String,
+        #[serde(default)]
+        check: bool,
+    },
     /// Marks or unmarks the library tracks at `paths` as favourites. Safe to repeat.
     SetFavourite {
         paths: Vec<String>,
@@ -1744,7 +1754,52 @@ pub enum QueryResult {
     Added {
         paths: Vec<String>,
     },
+    Itunes {
+        import: ItunesImport,
+    },
     Done,
+}
+
+/// What [`LibraryQuery::ImportItunes`] found in the file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ItunesImport {
+    /// Songs in the file; podcasts and videos aren't counted.
+    pub songs: u32,
+    /// The ones the library has.
+    pub found: u32,
+    pub not_found: u32,
+    pub unsure: u32,
+    pub cloud: u32,
+    /// Playlists with a song the library has, apart from ones deleted in Motif.
+    pub playlists: u32,
+    /// The songs not found, the first 1000 of them.
+    pub missed: Vec<ItunesMissed>,
+    /// Smart playlists, which are left out, by name.
+    pub smart: Vec<String>,
+    /// The folder iTunes kept its music in, on the computer it ran on.
+    pub folder: Option<String>,
+}
+
+/// A song of the file that no song of the library was matched to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ItunesMissed {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub why: ItunesMiss,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ItunesMiss {
+    NotFound,
+    /// Several songs of the library fit equally well.
+    Unsure,
+    /// It has no file in iTunes either: it is only in the cloud.
+    Cloud,
 }
 
 /// An internet radio station: its id on the radio source, which plays it

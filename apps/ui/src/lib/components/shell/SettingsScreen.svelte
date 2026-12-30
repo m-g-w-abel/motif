@@ -24,6 +24,7 @@
   import Icon from '../Icon.svelte';
   import ReorderList from '../ReorderList.svelte';
   import Scrollbar from '../Scrollbar.svelte';
+  import ItunesImport from './ItunesImport.svelte';
   import ShortcutList from './ShortcutList.svelte';
   import Slider from '../Slider.svelte';
   import { CHOICES, mapped, type Action, type Gesture, type Surface } from '../../gestures';
@@ -780,6 +781,9 @@
               Pick up changes made outside Motif
             </label>
           </div>
+          {#if !isAndroid}
+            <ItunesImport scanning={status.scanning} />
+          {/if}
           <div class="row">
             <span class="label">Missing songs</span>
             <p class="status">

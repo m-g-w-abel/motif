@@ -64,6 +64,14 @@ async function pickFolder(engine: EngineClient, title: string): Promise<string |
   return path?.trim() || null;
 }
 
+/** Asks for the XML file iTunes or Music wrote, on the machine running the engine, typed when that is another one. Null if none was picked. */
+export async function pickItunesFile(): Promise<string | null> {
+  if (!('__TAURI_INTERNALS__' in window) || engines.current.id !== LOCAL_ID) return window.prompt('Library XML file (a path on the computer running Motif):')?.trim() || null;
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const picked = await open({ multiple: false, title: 'Choose the library XML file', filters: [{ name: 'Library XML', extensions: ['xml'] }] });
+  return typeof picked === 'string' ? picked : null;
+}
+
 /** Asks for a music folder and adds it to the library. */
 export async function addFolder(engine: EngineClient): Promise<void> {
   const path = await pickFolder(engine, 'Add a music folder');

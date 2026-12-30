@@ -64,6 +64,7 @@ const QUERY_SCOPES: Record<LibraryQuery['type'], Scope | null> = {
   add_root: 'library',
   remove_root: 'library',
   rescan: 'library',
+  import_itunes: 'library',
   set_favourite: 'library',
   set_rating: 'library',
   pin_source: 'library',

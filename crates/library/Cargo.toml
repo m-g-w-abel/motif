@@ -13,9 +13,13 @@ ebur128 = "=0.1.10"
 # Its Ogg source, so files it plays decode here too (hash, loudness).
 engine.workspace = true
 opus = "0.4.0"
+# For names in iTunes' library file (itunes.rs), which may be composed differently to ours.
+icu_normalizer = "=2.3.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 lofty = "=0.25.4"
 notify = "=8.2.0"
+percent-encoding = "=2.3.2"
+plist = "=1.10.2"
 protocol.workspace = true
 # Same as the integrations crate's, blocking for LRCLIB lookups (lyrics.rs).
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "json", "blocking"] }

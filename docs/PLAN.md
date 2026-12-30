@@ -409,6 +409,14 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   - **Game music matching (#375):** MusicBrainz aliases, a release-first
     search, and ±5 s duration for YouTube.
   - **VGMdb (#388)** is P2.
+- **iTunes import (2026-12-30, ahead of phase 10):** `crates/library/src/itunes.rs`
+  reads the library XML. Only ordinary playlists come over; smart ones are
+  named in the report (their rules are an undocumented binary blob, and a copy
+  would be frozen). Play totals are left out: plays are stored one by one with
+  their times, so a total would need made-up dates or a synced field. Songs
+  only in the cloud wait for matching to sources. Measured in a debug build:
+  20,000 songs with a rating, a date, a play and a playlist entry each take
+  0.9 s to check, 10 s to import (60,000 ops) and 2 s to import again.
 - **yt-dlp add-on (#382, 2026-12-13):**
   - Desktop uses a recent system yt-dlp, else a managed copy from yt-dlp's
     GitHub release: checked against SHA2-256SUMS, whose GPG signature is

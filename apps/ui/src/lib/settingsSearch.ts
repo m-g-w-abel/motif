@@ -1,5 +1,6 @@
 import type { IconName } from './components/Icon.svelte';
 import { SETTINGS_GROUPS, type SettingsGroup } from './settingsView.svelte';
+import { isAndroid } from './platform';
 
 export const GROUP_INFO: Record<SettingsGroup, { label: string; summary: string; icon: IconName; colour: string }> = {
   interface: { label: 'Interface', summary: 'Theme, scale, font, colours', icon: 'columns', colour: '#e0629a' },
@@ -24,6 +25,7 @@ const SETTINGS: { group: SettingsGroup; label: string }[] = [
   { group: 'interface', label: 'Accent' },
   { group: 'library', label: 'All files access' },
   { group: 'library', label: 'Music folders' },
+  ...(isAndroid ? [] : [{ group: 'library' as const, label: 'Import from iTunes' }]),
   { group: 'library', label: 'Missing songs' },
   { group: 'library', label: 'Downloads' },
   { group: 'playback', label: 'Output' },

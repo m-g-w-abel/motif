@@ -63,6 +63,11 @@ Desktop builds aren't released yet; build them from source (below).
 - Saved playlists live in the engine's library, so every paired device sees
   the same ones. Entries find moved files by audio hash, and every edit is
   safe for a remote to retry.
+- An iTunes library (or the Mac's Music app's) can be imported from its XML
+  file: ratings, hearts, playlists, dates added and last plays, matched to the
+  files in Motif by path (from any computer or system), else by tags and
+  length. It shows what it found first, only fills in what was never set in
+  Motif, so it can be run again, and syncs to linked devices.
 
 **Interface** (Svelte 5)
 - The music area is arranged by **[layout files](docs/LAYOUT.md)** (KDL):
