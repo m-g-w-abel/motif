@@ -76,8 +76,9 @@
   // The engine confirming an order already shown (a reorder's reply) changes nothing, so it doesn't restart the rows mid-slide.
   let root = $state<HTMLElement>();
   let order = '';
+  const shownOrder = () => [...queue, ...fromContext].map((item) => item.id).join();
   $effect.pre(() => {
-    const next = [...queue, ...fromContext].map((item) => item.id).join();
+    const next = shownOrder();
     if (next === order) return;
     order = next;
     if (!root) return;
@@ -90,6 +91,7 @@
     const item = queue[from];
     // Moved here at once so the dropped row doesn't jump back until the engine replies.
     engine.queue = moveItem(queue, from, to);
+    order = shownOrder(); // ReorderList slides the rows of its own moves.
     engine.run({ type: 'move_item', item_id: item.id, to });
   }
 

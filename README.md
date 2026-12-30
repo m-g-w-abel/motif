@@ -85,7 +85,8 @@ Desktop builds aren't released yet; build them from source (below).
   same for songs: a numbered list, a list with covers or a grid, drawing only
   the rows in view even at 50,000 songs. Each page searches within itself,
   plays its songs in its order, and has a Select mode to play, queue or add
-  several songs to a playlist at once.
+  several songs to a playlist at once, and on a playlist's page to drag its
+  songs into order.
   A Search view (the phone bar's Search, a button in the desktop left panel)
   filters by songs, albums, artists, album artists, folders or playlists as
   you type; All leads with the best-matching artist and their albums, then

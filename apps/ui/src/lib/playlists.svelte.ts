@@ -167,9 +167,9 @@ export class Playlists {
     void this.#run({ type: 'remove_from_playlist', id, items });
   }
 
-  /** Moves entry `from` of `items` (the playlist's entries, in order) to `to`. */
+  /** Moves entry `from` of `items` (the playlist's entries, in order) to `to`; resolves once the engine has, or has refused. */
   move(id: string, items: string[], from: number, to: number) {
-    void this.#run({ type: 'move_playlist_item', id, ...moveCommand(items, from, to) });
+    return this.#run({ type: 'move_playlist_item', id, ...moveCommand(items, from, to) });
   }
 
   /** Whether this device may add `tracks` to a playlist: it may edit them, and the library has or can add some track. */

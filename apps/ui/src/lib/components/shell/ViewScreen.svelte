@@ -22,6 +22,7 @@
   import type { AlbumPage } from '../../protocol/AlbumPage';
   import type { LibraryTrack } from '../../protocol/LibraryTrack';
   import type { StreamedSong } from '../../protocol/StreamedSong';
+  import { moveItem } from '../../reorder';
   import { scrollKey } from '../../scrollMemory';
   import { DEFAULT_RULES, sortRules, viewSort } from '../../sort.svelte';
   import { fixedData, playedData, trackListData } from '../../sources.svelte';
@@ -34,7 +35,6 @@
   import Artwork from '../player/Artwork.svelte';
   import AlbumGrid from '../widgets/AlbumGrid.svelte';
   import SongList from '../widgets/SongList.svelte';
-  import PlaylistPage from '../playlists/PlaylistPage.svelte';
   import DownloadedView from './DownloadedView.svelte';
   import RadioView from './RadioView.svelte';
   import NavButton from './NavButton.svelte';
@@ -68,8 +68,6 @@
   // A playlist's page shows its current name: renames come from any device.
   const playlist = $derived(view.kind === 'playlist' ? playlists.list.find((p) => p.id === view.id) : undefined);
   const title = $derived(playlist?.name ?? viewTitle(view));
-  // The playlist's own page for dragging songs into order and removing them.
-  let editing = $state(false);
   /** A launcher shortcut's icon: the artwork `art`, at launcher size. */
   const cover = (art: string | null | undefined) => (art ? library.artUrl(art, 256, true) : null);
 
@@ -122,6 +120,8 @@
   let rows = $state.raw<AlbumRow[]>([]);
   /** The page's songs have arrived (a screen sliding in waits for them). */
   let arrived = $state(false);
+  /** A playlist's moves the engine hasn't answered: what it holds is behind the page until then. */
+  let moving = $state(0);
   $effect(() => {
     if (view.kind === 'album') {
       if (isDemo) {
@@ -139,14 +139,17 @@
         })
         // Cut off (a dropped connection): still loading, and asked again as it opens.
         .catch(() => {});
-    } else if (view.kind === 'playlist' && playlists.revision) {
+    } else if (view.kind === 'playlist' && playlists.revision && !moving) {
+      let current = true;
       playlists
         .entries(view.id)
         .then((entries) => {
+          if (!current) return;
           rows = entries.map((e) => ({ track: e.track.track, details: e.track, item: e.item }));
           arrived = true;
         })
         .catch(() => {});
+      return () => (current = false);
     }
   });
   // An album online (#378): an edition's MusicBrainz track list, each song the library's, else a source's, else
@@ -255,6 +258,18 @@
         }
       : undefined,
   );
+  // Select mode's grips there: in its place here at once, and as the engine has it (it may refuse) once it has answered.
+  // Not in a search's results, whose neighbours aren't the playlist's.
+  const moveEntry = $derived(
+    view.kind === 'playlist' && engine.can('library') && !area.browse.search
+      ? (from: number, to: number) => {
+          const items = rows.map((r) => r.item ?? '');
+          rows = moveItem(rows, from, to);
+          moving++;
+          void playlists.move(view.id, items, from, to).then(() => moving--);
+        }
+      : undefined,
+  );
   const first = $derived(rows[0]);
   const pageCloud = $derived(page ? pageMark(rows.map((r) => r.details), engine.linked) : null);
   /** The page's album or playlist as a member of the Downloaded group, and, with songs elsewhere or in the group, its Download or Remove download. */
@@ -288,10 +303,7 @@
   // An album's or playlist's ⋮ sheet also holds the page's own actions.
   const pageItems = $derived<MenuItem[]>([
     ...(playlist
-      ? [
-          ...playlists.menu(playlist, () => views.back()).filter((item) => item.label !== 'Play'),
-          ...(engine.can('library') ? [{ label: 'Edit songs…', run: () => (editing = true) }] : []),
-        ]
+      ? playlists.menu(playlist, () => views.back()).filter((item) => item.label !== 'Play')
       : []),
     // Download quality (Download itself is the page's button).
     ...(member && downloadable ? downloads.items([member]).slice(1) : []),
@@ -472,16 +484,14 @@
 
 <section class="view" aria-label={title} aria-busy={page && !isDemo && !arrived}>
   <!-- Phones have no bar here: back is the system button or a swipe, the home's menu by its title. -->
-  {#if !views.phone || (playlist && editing)}
+  {#if !views.phone}
   <header class="toolbar" {...drag}>
-    {#if !views.phone}<NavButton />{/if}
+    <NavButton />
     {#if category}<span class="grow" {...drag}></span>{:else}<h1 {...drag}>{title}</h1>{/if}
     {#if view.kind === 'playlists' && engine.can('library')}
       <button class="icon-button" aria-label="New playlist" title="New playlist" onclick={() => playlists.create()}>
         <Icon name="plus" size={16} />
       </button>
-    {:else if playlist && editing}
-      <button class="button primary" onclick={() => (editing = false)}>Done</button>
     {/if}
     {#if view.kind === 'home'}
       <button class="icon-button" aria-label="More" title="More" aria-haspopup="menu" onclick={(e) => openBelow(e, libraryMenu(engine))}>
@@ -543,8 +553,6 @@
     {:else if view.kind === 'radio'}
       {@render head()}
       <RadioView />
-    {:else if view.kind === 'playlist' && editing}
-      <PlaylistPage id={view.id} name={title} />
     {:else if songView && options}
       <SongList
         bind:this={songList}
@@ -559,6 +567,7 @@
         header={page ? hero : category ? head : undefined}
         openAlbum={view.kind === 'album' || view.kind === 'release' ? undefined : openAlbum}
         onremove={removeEntries}
+        onmove={moveEntry}
         memory={page ? undefined : scrollKey(view)}
       />
     {:else}
