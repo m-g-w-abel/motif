@@ -2,6 +2,7 @@ import { contextMenu, type MenuItem } from './contextMenu.svelte';
 import type { EngineClient } from './engine.svelte';
 import type { Picking } from './picking';
 import type { LibraryQuery } from './protocol/LibraryQuery';
+import type { OnlinePlaylist } from './protocol/OnlinePlaylist';
 import type { Playlist } from './protocol/Playlist';
 import type { PlaylistEntry } from './protocol/PlaylistEntry';
 import type { StreamedSong } from './protocol/StreamedSong';
@@ -132,6 +133,20 @@ export class Playlists {
     return { paths, streamed: lacking.length };
   }
 
+  /** Makes a playlist of a source's (#389), or gives the one made before what is new there; `open` shows it. */
+  async importOnline({ source, id, name, songs }: OnlinePlaylist, open: (id: string, name: string) => void) {
+    try {
+      const tracks = songs.filter((s) => !s.left_out).map((s) => s.track);
+      const r = await this.engine.query({ type: 'import_playlist', source, id, name, songs: tracks });
+      if (r.type !== 'playlist_imported') return;
+      const gained = `${r.added} ${r.made ? '' : 'new '}${r.added === 1 ? 'song' : 'songs'}`;
+      const said = r.made ? `Made ${r.name}: ${gained}` : r.added ? `Added ${gained} to ${r.name}` : `Nothing new for ${r.name}`;
+      toasts.show(said, 'info', { label: 'Open', run: () => open(r.id, r.name) });
+    } catch (e) {
+      toasts.show(`Couldn’t add ${name}: ${(e as Error).message}`, 'error');
+    }
+  }
+
   async rename(playlist: Playlist) {
     const name = await this.askName('Rename playlist', playlist.name);
     if (name) void this.#run({ type: 'rename_playlist', id: playlist.id, name });
@@ -152,9 +167,9 @@ export class Playlists {
     void this.#run({ type: 'remove_from_playlist', id, items });
   }
 
-  /** Moves entry `from` of `items` (the playlist's entries, in order) to `to`. */
+  /** Moves entry `from` of `items` (the playlist's entries, in order) to `to`; resolves once the engine has, or has refused. */
   move(id: string, items: string[], from: number, to: number) {
-    void this.#run({ type: 'move_playlist_item', id, ...moveCommand(items, from, to) });
+    return this.#run({ type: 'move_playlist_item', id, ...moveCommand(items, from, to) });
   }
 
   /** Whether this device may add `tracks` to a playlist: it may edit them, and the library has or can add some track. */

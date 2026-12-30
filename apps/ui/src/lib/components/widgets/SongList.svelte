@@ -19,12 +19,15 @@
   import { addPicked, pickedStreams } from '../../streamed';
   import type { StreamedSong } from '../../protocol/StreamedSong';
   import type { TrackRef } from '../../protocol/TrackRef';
+  import { keyTarget, landed } from '../../reorder';
+  import { RowDrag } from '../../rowDrag.svelte';
   import { ordered, span, toggle, type ItemAt } from '../../selection';
   import { deviceMark } from '../../devices';
   import { songInfo, songNumber } from '../../songs';
   import { scrollMemory } from '../../scrollMemory';
   import type { SongListData } from '../../sources.svelte';
   import type { ViewMode } from '../../viewOptions';
+  import DragGrip from '../DragGrip.svelte';
   import Icon from '../Icon.svelte';
   import Ring from '../Ring.svelte';
   import Artwork from '../player/Artwork.svelte';
@@ -48,6 +51,7 @@
     also,
     openAlbum,
     onremove,
+    onmove,
     memory,
   }: {
     data: SongListData;
@@ -72,6 +76,8 @@
     openAlbum?: (key: string, title: string) => void;
     /** Select mode's Delete: takes the picked rows' keys out of the list (a playlist's entries). */
     onremove?: (keys: string[]) => void;
+    /** Select mode's grips, but in a grid: moves row `from` to `to`, in `data` at once (a playlist's entries). */
+    onmove?: (from: number, to: number) => void;
     /** Where to keep its scroll position (and the row a cover flew from), for coming back to it. */
     memory?: string;
   } = $props();
@@ -114,9 +120,24 @@
   // Kept within the list: above and below it there may be a header and footer taller than the view.
   const firstRow = $derived(Math.min(rowCount, Math.max(0, Math.floor((scrollTop - listTop) / rowHeight) - 2)));
   const lastRow = $derived(Math.max(firstRow, Math.min(rowCount, Math.ceil((scrollTop - listTop + viewHeight) / rowHeight) + 2)));
+  const drag = new RowDrag({
+    list: () => list,
+    count: () => count,
+    key: (i) => data.key(i),
+    row: (i) => list?.children[visible.indexOf(i)] as HTMLElement | undefined,
+    mids: () => {
+      const height = rowHeight;
+      return (i) => (i + 0.5) * height;
+    },
+    move,
+  });
+  /** The dragged row, once out of view. */
+  const apart = $derived(drag.lifted !== null && drag.lifted < count && (drag.lifted < firstRow || drag.lifted >= lastRow) ? drag.lifted : null);
   const visible = $derived.by(() => {
     const indices = [];
     for (let i = firstRow * columns; i < Math.min(count, lastRow * columns); i++) indices.push(i);
+    // A dragged row stays drawn when the list scrolls on: removed, it would leave the finger.
+    if (apart !== null) indices[apart < firstRow ? 'unshift' : 'push'](apart);
     return indices;
   });
 
@@ -156,6 +177,21 @@
   $effect(() => {
     if (!selecting) untrack(() => view.browse.picked.size && (view.browse.picked = new Map()));
   });
+  const movable = $derived(selecting && !grid && !!onmove);
+  $effect(() => () => drag.destroy());
+  $effect.pre(() => {
+    if (drag.lifted !== null && (!movable || drag.stale())) untrack(() => drag.cancel());
+  });
+  // Rows drawn as the list scrolls under a drag make way too.
+  $effect(() => {
+    void visible;
+    drag.place();
+  });
+  function move(from: number, to: number) {
+    onmove?.(from, to);
+    // Picks act in list order, by the row each was picked at.
+    view.browse.picked = new Map([...picked].map(([key, p]) => [key, { ...p, index: landed(p.index, from, to) }]));
+  }
   async function selectAll() {
     await data.load?.(0, count - 1);
     view.browse.picked = span(itemAt, 0, count - 1);
@@ -249,15 +285,21 @@
       return;
     }
     const page = Math.max(1, Math.floor(viewHeight / rowHeight));
-    const to = navTarget(e, i, count, columns, page);
+    const moves = movable ? keyTarget(e, i, count) : null;
+    const to = moves ?? navTarget(e, i, count, columns, page);
     if (to === null || !scroller) return;
     e.preventDefault();
+    const onGrip = moves !== null && !!(e.target as Element).closest('.handle');
+    if (moves !== null) drag.step(i, moves);
     cursor = to;
     const top = listTop + Math.floor(to / columns) * rowHeight;
     scroller.scrollTop = scrollInto(scroller.scrollTop, scroller.clientHeight, top, top + rowHeight);
     scrollTop = scroller.scrollTop;
     await tick();
-    const row = () => list?.querySelector<HTMLElement>(`[data-index="${to}"]`);
+    const row = () => {
+      const song = list?.querySelector<HTMLElement>(`[data-index="${to}"]`);
+      return onGrip ? song?.parentElement?.querySelector<HTMLElement>('.handle') : song;
+    };
     if (!row()) await new Promise(requestAnimationFrame);
     row()?.focus({ preventScroll: true });
   }
@@ -306,7 +348,12 @@
         {@const online = data.streamed?.(i)}
         {@const mark = online ? onlineMark(online) : deviceMark(details, engine.linked, engine.sources?.sources, engine.sources?.servers)}
         {@const song = track ? downloads.song(track) : null}
-        <li>
+        <li
+          class:movable
+          class:dragging={drag.lifted === i}
+          class:apart={apart === i}
+          style:top={apart === i ? `${i * rowHeight}px` : undefined}
+        >
           {#if track}
             <button
               class="song"
@@ -354,6 +401,9 @@
                 <span class="info">{error ?? songInfo(track, details, inAlbum)}</span>
               {/if}
             </button>
+            {#if movable}
+              <DragGrip {drag} index={i} label={trackTitle(track)} tabindex={i === tabStop ? 0 : -1} onkeydown={(e) => onKey(e, i)} />
+            {/if}
           {:else}
             <div class="song loading" aria-hidden="true">
               {#if mode !== 'list'}<Artwork track={undefined} art={null} size={grid ? undefined : 40} />{/if}
@@ -438,7 +488,36 @@
     list-style: none;
   }
 
+  .movable {
+    position: relative;
+  }
+
+  .dragging {
+    z-index: 1;
+    background: var(--surface);
+  }
+
+  /* Out of the flow, which holds the rows in view, but where its row would be. */
+  .apart {
+    position: absolute;
+    left: 0;
+    right: 0;
+  }
+
+  /* Over the room the song's button leaves, so its highlight spans the row. */
+  .movable > :global(.handle) {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 48px;
+    height: 100%;
+  }
+
+  .rows .movable .song {
+    padding-right: 48px;
+  }
+
   .rows {
+    position: relative;
     padding-left: 0;
     padding-right: 0;
   }

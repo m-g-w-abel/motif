@@ -20,7 +20,7 @@ use std::{
 use engine::{Opened, audio::decoder::Decoder};
 use protocol::{ReleaseSection, SourceKind, SourceStatus};
 use rustypipe::{
-    client::RustyPipe,
+    client::{ClientType, RustyPipe},
     model::{
         AlbumItem, AlbumType, ArtistId, ArtistItem, MusicItem, Thumbnail, TrackItem, TrackType,
     },
@@ -29,12 +29,14 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::{
-    Album, Artist, Item, SignedIn, Source, Switch, Track,
+    Album, Artist, Item, Playlist, PlaylistLink, SignedIn, Source, Switch, Track, youtube_playlist,
     ytdlp::{self, Download, Fetches, SignIn, YtDlp},
 };
 
 /// The switch that skips the parts of music videos that aren't music.
 pub const SKIP_OFF_TOPIC: &str = "skip_off_topic";
+
+const UNREACHABLE: &str = "can't reach YouTube Music: check the internet connection";
 
 pub struct YouTube {
     client: OnceLock<Result<Client, String>>,
@@ -95,7 +97,8 @@ impl YouTube {
         });
         result
             .recv()
-            .map_err(|_| "the YouTube client stopped".into())
+            // rustypipe panics when its first request fails; the next call starts afresh.
+            .map_err(|_| UNREACHABLE.into())
     }
 
     /// Song `id` being fetched, or fetched from now, and where to skip in it.
@@ -290,6 +293,37 @@ impl Source for YouTube {
         })
     }
 
+    fn playlist_link(&self, link: &str) -> Option<PlaylistLink> {
+        youtube_playlist::link(link)
+    }
+
+    fn playlist(&self, id: &str, _: Option<&str>) -> Result<Playlist, String> {
+        youtube_playlist::read(id, |next| {
+            let body = match next {
+                None => serde_json::json!({"browseId": format!("VL{id}")}),
+                Some(token) => serde_json::json!({"continuation": token}),
+            };
+            let page = self.run(move |client| {
+                let pipe = client.pipe.clone();
+                Box::pin(async move {
+                    (pipe.query())
+                        .raw(ClientType::DesktopMusic, "browse", &body)
+                        .await
+                })
+            })?;
+            let page = page.map_err(|err| {
+                tracing::warn!(%err, "can't read a YouTube playlist");
+                match err {
+                    rustypipe::error::Error::HttpStatus(status, _) => {
+                        format!("YouTube Music refused to answer ({status}): try again later")
+                    }
+                    _ => UNREACHABLE.to_owned(),
+                }
+            })?;
+            serde_json::from_str(&page).map_err(|_| youtube_playlist::CHANGED.into())
+        })
+    }
+
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened> {
         let (download, skip) = self.song(id, secret)?;
         skipping(download, skip)
@@ -408,7 +442,7 @@ fn biggest(covers: &[Thumbnail]) -> Option<String> {
 
 /// YouTube Music's covers are tiny (120 px at most); Google's image host
 /// makes any size the URL's tail asks for.
-fn big_cover(url: &str) -> String {
+pub(crate) fn big_cover(url: &str) -> String {
     match url.rsplit_once("=w") {
         Some((head, _)) if url.contains(".googleusercontent.com/") => {
             format!("{head}=w1200-h1200-l90-rj")

@@ -16,7 +16,7 @@ pub(crate) fn exists(conn: &Connection, id: &str) -> Result<()> {
         .ok_or_else(|| Error::Other(format!("no playlist {id}")))
 }
 
-fn name(name: &str) -> Result<&str> {
+pub(crate) fn name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() {
         return Err(Error::Other("a playlist needs a name".into()));

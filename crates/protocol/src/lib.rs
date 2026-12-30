@@ -391,6 +391,36 @@ pub struct OnlineResults {
     pub failed: Vec<String>,
     /// Nothing more will come.
     pub done: bool,
+    /// The playlist a pasted link is of (#389); no songs, albums or artists then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub playlist: Option<OnlinePlaylist>,
+    /// The link of the playlist the pasted song link was opened from, to
+    /// search for next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub in_playlist: Option<String>,
+}
+
+/// A source's playlist, whole ([`LibraryQuery::ImportPlaylist`] adds it).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OnlinePlaylist {
+    /// [`SourceInfo::id`].
+    pub source: String,
+    pub id: String,
+    pub name: String,
+    pub songs: Vec<OnlinePlaylistSong>,
+    /// Songs the source counts but doesn't name: private or deleted ones.
+    pub hidden: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OnlinePlaylistSong {
+    pub track: TrackRef,
+    /// Why it can't play, so an import leaves it out.
+    pub left_out: Option<String>,
 }
 
 /// Where MusicBrainz is in an online search.
@@ -1461,6 +1491,17 @@ pub enum LibraryQuery {
     AddStreamed {
         songs: Vec<StreamedSong>,
     },
+    /// Makes a playlist of source `source`'s playlist `id` (#389), its songs
+    /// added to the library as [`LibraryQuery::AddStreamed`] does. Imported
+    /// again, it only adds the songs that are new there, at the end: its
+    /// name, order and what was removed stay as the user left them. One
+    /// deleted since is made anew. Answered by [`QueryResult::PlaylistImported`].
+    ImportPlaylist {
+        source: String,
+        id: String,
+        name: String,
+        songs: Vec<TrackRef>,
+    },
     /// Takes the streamed songs at `paths` out of the library, here and on
     /// linked engines. Other paths are left alone. Safe to repeat.
     RemoveStreamed {
@@ -1756,6 +1797,15 @@ pub enum QueryResult {
     },
     Itunes {
         import: ItunesImport,
+    },
+    /// [`LibraryQuery::ImportPlaylist`]'s playlist, by its id here.
+    PlaylistImported {
+        id: String,
+        name: String,
+        /// It wasn't there before.
+        made: bool,
+        /// How many songs it gained.
+        added: u32,
     },
     Done,
 }

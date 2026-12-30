@@ -822,8 +822,9 @@ mod tests {
     fn the_newest_players_are_kept_for_the_yt_dlp_that_runs() {
         let dir = scratch("players");
         let args = keep_players(&dir, "2026.12.12").unwrap();
-        let players = dir.join("cache/2026.12.12").join(PLAYERS);
-        assert!(args.contains(&dir.join("cache/2026.12.12").into_os_string()));
+        let cache = dir.join("cache").join("2026.12.12");
+        let players = cache.join(PLAYERS);
+        assert!(args.contains(&cache.into_os_string()));
         std::fs::create_dir_all(&players).unwrap();
         for age in 0..KEPT_PLAYERS as u64 + 2 {
             let file = std::fs::File::create(players.join(format!("{age}.json"))).unwrap();

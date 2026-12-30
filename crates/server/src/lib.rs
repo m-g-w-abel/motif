@@ -615,10 +615,13 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
     }
     let library = state.library.clone().ok_or("this engine has no library")?;
     // Covers found online are known only till the engine stops: keep added songs' now.
-    if let LibraryQuery::AddStreamed { songs } = &query
-        && state.integrations.borrow().online_search
-    {
-        for key in songs.iter().filter_map(|s| s.track.art.clone()) {
+    let added: Vec<_> = match &query {
+        LibraryQuery::AddStreamed { songs } => songs.iter().map(|s| &s.track).collect(),
+        LibraryQuery::ImportPlaylist { songs, .. } => songs.iter().collect(),
+        _ => Vec::new(),
+    };
+    if state.integrations.borrow().online_search {
+        for key in added.into_iter().filter_map(|t| t.art.clone()) {
             let (sources, library, of) = (state.sources.clone(), library.clone(), key.clone());
             let fetch = move || online_art::fetch(&sources, &library, &of);
             state.online_art.start(&key, fetch);
@@ -758,6 +761,7 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::WrongMatch { .. }
             | LibraryQuery::AddStreamed { .. }
             | LibraryQuery::RemoveStreamed { .. }
+            | LibraryQuery::ImportPlaylist { .. }
             | LibraryQuery::CreatePlaylist { .. }
             | LibraryQuery::RenamePlaylist { .. }
             | LibraryQuery::DeletePlaylist { .. }
@@ -1308,7 +1312,9 @@ fn spawn_online_search(
     results.mark_unchanged();
     let (sources, settings) = (state.sources.clone(), state.integrations.subscribe());
     let link = search.trim();
-    if sources::is_link(link) && !sources.takes_links_here() {
+    let on_playlist = sources.playlist_link(link).map(|(_, on)| on);
+    let playlists = matches!(on_playlist, Some(sources::PlaylistLink::Playlist(_)));
+    if sources::is_link(link) && !playlists && !sources.takes_links_here() {
         // No yt-dlp here: a linked engine with it looks the link up (#382).
         let (pairing, link) = (state.pairing.clone(), link.to_owned());
         return tokio::spawn(async move {
@@ -1317,6 +1323,10 @@ fn spawn_online_search(
                 Err(err) => protocol::OnlineResults {
                     search,
                     failed: vec![err],
+                    in_playlist: on_playlist.and_then(|on| match on {
+                        sources::PlaylistLink::Song { playlist, .. } => playlist,
+                        sources::PlaylistLink::Playlist(_) => None,
+                    }),
                     musicbrainz: protocol::MusicBrainzStatus::Done,
                     done: true,
                     ..Default::default()

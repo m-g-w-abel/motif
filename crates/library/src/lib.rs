@@ -15,6 +15,7 @@ mod db;
 pub mod downloads;
 mod hash;
 mod history;
+mod imported;
 mod itunes;
 mod loudness;
 mod lyrics;
@@ -511,6 +512,15 @@ impl Library {
                 QueryResult::Added {
                     paths: self.add_streamed(&songs)?,
                 }
+            }
+            LibraryQuery::ImportPlaylist {
+                source,
+                id,
+                name,
+                songs,
+            } => {
+                drop(conn);
+                self.import_playlist(&source, &id, &name, &songs)?
             }
             LibraryQuery::RemoveStreamed { paths } => {
                 drop(conn);

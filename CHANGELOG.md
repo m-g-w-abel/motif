@@ -12,6 +12,11 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
   another computer or system too, and can be run again without doubling
   anything or undoing what you changed in Motif. Desktop only; linked phones
   get the result.
+- **Playlists by link**: paste a playlist's link from the video site into
+  search, look through its songs, and add it as a playlist of your own. Add the
+  same link again later to get its new songs; your own changes stay.
+- **Pick your app icon on Android**: Motif's new icon in white or black, in
+  Settings → Interface → App icon.
 - **Android releases**: signed APKs of Motif and its yt-dlp add-on on GitHub
   releases, installable next to a development build.
 - **Update notice on Android**: if you say yes when Motif asks, it checks

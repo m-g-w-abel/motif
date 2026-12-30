@@ -90,7 +90,8 @@ Desktop builds aren't released yet; build them from source (below).
   same for songs: a numbered list, a list with covers or a grid, drawing only
   the rows in view even at 50,000 songs. Each page searches within itself,
   plays its songs in its order, and has a Select mode to play, queue or add
-  several songs to a playlist at once.
+  several songs to a playlist at once, and on a playlist's page to drag its
+  songs into order.
   A Search view (the phone bar's Search, a button in the desktop left panel)
   filters by songs, albums, artists, album artists, folders or playlists as
   you type; All leads with the best-matching artist and their albums, then
@@ -160,6 +161,12 @@ Desktop builds aren't released yet; build them from source (below).
   the decoder plays and seeks in the song's own time, so the bar, the OS
   media controls and listening guests all see the shorter song. Pasted links
   from the video site skip them too.
+- A playlist's link from the video site, pasted into search, shows its name
+  and songs, and one button makes it a playlist in Motif: 468 songs are read
+  in about 2 s, with no search per song, and the add-on isn't needed for it.
+  Songs the site no longer plays are listed greyed out and left out. Adding
+  the same link again only brings its new songs, and never undoes a rename, a
+  new order or a removal. The playlist syncs to linked devices.
 - yt-dlp is an optional add-on. It plays the video site's songs, and a link
   from any site it knows (video sites, mix and audio-sharing sites), pasted
   into search, plays at once. A recent system yt-dlp is used if there is
@@ -355,7 +362,8 @@ headphones pauses it, and navigation prompts duck it without touching the
 user's volume. System back closes the topmost menu, dialog or screen, steps the sheet back,
 then goes back through the views, before it leaves the app. It says when a newer
 release is out, if you let it check (GitHub, once a day, nothing about you sent). Any view (an album, a playlist, a
-category) can be pinned to the home screen as a shortcut that opens it.
+category) can be pinned to the home screen as a shortcut that opens it. The app's own
+icon comes in white or black, picked in Settings.
 
 ## Engineering notes
 
@@ -530,3 +538,5 @@ Settings → Devices → Jam page.
 GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 The bundled Allo typeface (`apps/ui/src/fonts`) is under the SIL Open Font License 1.1 (`OFL.txt`).
+The letter in Motif's icon is the musical mezzo sign from Noto Music, under the same licence
+(`apps/ui/public/icon.svg`, from which `node scripts/icons.mjs` makes every other icon).

@@ -1,0 +1,231 @@
+{
+ "contents": {
+  "twoColumnBrowseResultsRenderer": {
+   "secondaryContents": {
+    "sectionListRenderer": {
+     "contents": [
+      {
+       "musicPlaylistShelfRenderer": {
+        "contents": [
+         {
+          "musicResponsiveListItemRenderer": {
+           "thumbnail": {
+            "musicThumbnailRenderer": {
+             "thumbnail": {
+              "thumbnails": [
+               {
+                "url": "https://yt3.googleusercontent.com/QYvoSBJABZZIvabXPqHuFwQf5v0bQrkru3rglHm53DUxyxUymY9xF1ImrJhmsQGcXowzhsT9H1b7ELmb=w60-h60-l90-rj",
+                "width": 60,
+                "height": 60
+               },
+               {
+                "url": "https://yt3.googleusercontent.com/QYvoSBJABZZIvabXPqHuFwQf5v0bQrkru3rglHm53DUxyxUymY9xF1ImrJhmsQGcXowzhsT9H1b7ELmb=w120-h120-l90-rj",
+                "width": 120,
+                "height": 120
+               }
+              ]
+             }
+            }
+           },
+           "flexColumns": [
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Volle Kraft voraus",
+                 "navigationEndpoint": {
+                  "watchEndpoint": {
+                   "videoId": "a3Fo1vYyiDw",
+                   "playlistId": "OLAK5uy_nZpcQys48R0aNb046hV-n1OAHGE4reftQ",
+                   "loggingContext": {
+                    "vssLoggingContext": {
+                     "serializedContextData": "GilPTEFLNXV5X25acGNReXM0OFIwYU5iMDQ2aFYtbjFPQUhHRTRyZWZ0UQ%3D%3D"
+                    }
+                   }
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Helene Fischer",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "UCE7_p3lcXA-YXRZp2PjrgYw"
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Rausch (Deluxe)",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "MPREb_O2gXCdCVGsZ"
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "fixedColumns": [
+            {
+             "musicResponsiveListItemFixedColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "3:24"
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "playlistItemData": {
+            "playlistSetVideoId": "01C38E03916A66A0",
+            "videoId": "a3Fo1vYyiDw"
+           }
+          }
+         },
+         {
+          "musicResponsiveListItemRenderer": {
+           "thumbnail": {
+            "musicThumbnailRenderer": {
+             "thumbnail": {
+              "thumbnails": [
+               {
+                "url": "https://yt3.googleusercontent.com/QYvoSBJABZZIvabXPqHuFwQf5v0bQrkru3rglHm53DUxyxUymY9xF1ImrJhmsQGcXowzhsT9H1b7ELmb=w60-h60-l90-rj",
+                "width": 60,
+                "height": 60
+               },
+               {
+                "url": "https://yt3.googleusercontent.com/QYvoSBJABZZIvabXPqHuFwQf5v0bQrkru3rglHm53DUxyxUymY9xF1ImrJhmsQGcXowzhsT9H1b7ELmb=w120-h120-l90-rj",
+                "width": 120,
+                "height": 120
+               }
+              ]
+             }
+            }
+           },
+           "flexColumns": [
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Wenn alles durchdreht",
+                 "navigationEndpoint": {
+                  "watchEndpoint": {
+                   "videoId": "BnkXspEimd8",
+                   "playlistId": "OLAK5uy_nZpcQys48R0aNb046hV-n1OAHGE4reftQ",
+                   "loggingContext": {
+                    "vssLoggingContext": {
+                     "serializedContextData": "GilPTEFLNXV5X25acGNReXM0OFIwYU5iMDQ2aFYtbjFPQUhHRTRyZWZ0UQ%3D%3D"
+                    }
+                   }
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Helene Fischer",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "UCE7_p3lcXA-YXRZp2PjrgYw"
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Rausch (Deluxe)",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "MPREb_O2gXCdCVGsZ"
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "fixedColumns": [
+            {
+             "musicResponsiveListItemFixedColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "3:48"
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "playlistItemData": {
+            "playlistSetVideoId": "D142FA11D603017B",
+            "videoId": "BnkXspEimd8"
+           }
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "continuations": [
+      {
+       "nextContinuationData": {
+        "continuation": "RELATED"
+       }
+      }
+     ]
+    }
+   },
+   "tabs": [
+    {
+     "tabRenderer": {
+      "content": {
+       "sectionListRenderer": {
+        "targetId": "VLPLsample_header"
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ "microformat": {
+  "microformatDataRenderer": {
+   "noindex": false
+  }
+ }
+}

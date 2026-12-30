@@ -1,3 +1,4 @@
+import { android } from './android';
 import type { IconName } from './components/Icon.svelte';
 import { SETTINGS_GROUPS, type SettingsGroup } from './settingsView.svelte';
 import { isAndroid } from './platform';
@@ -18,6 +19,7 @@ export const GROUP_INFO: Record<SettingsGroup, { label: string; summary: string;
 /** Every setting by name, for the phone's search. Keep in step with the labels in `SettingsScreen.svelte`. */
 const SETTINGS: { group: SettingsGroup; label: string }[] = [
   { group: 'interface', label: 'Theme' },
+  ...(android ? [{ group: 'interface' as const, label: 'App icon' }] : []),
   { group: 'interface', label: 'Scale' },
   { group: 'interface', label: 'Font' },
   { group: 'interface', label: 'Window buttons in the app' },

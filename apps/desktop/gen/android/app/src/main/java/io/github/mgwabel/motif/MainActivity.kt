@@ -27,6 +27,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
+import app.tauri.barcodescanner.BarcodeScannerPlugin
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -169,6 +170,10 @@ class MainActivity : TauriActivity() {
     // WebView's own text zoom grows text alone, so what the page measures isn't what it draws.
     webView.settings.textZoom = 100
     webView.addJavascriptInterface(Storage(webView), "MotifAndroid")
+    // Tauri keeps each plugin with the process's first activity. The scanner draws in that activity and
+    // binds the camera to it, so once it is destroyed a scan shows nothing and never ends: each
+    // activity registers its own scanner, under the name and (empty) config the Rust side gives it.
+    getPluginManager().load(webView, "barcode-scanner", BarcodeScannerPlugin(this), "null")
   }
 
   /** `window.MotifAndroid` in the UI (`apps/ui/src/lib/folders.ts`). */
@@ -215,14 +220,22 @@ class MainActivity : TauriActivity() {
       // Off the UI's thread for the artwork download, as remote artwork.
       remoteMedia.execute {
         val art = cover?.let(::download)
-        val icon = art?.let(Icon::createWithBitmap) ?: Icon.createWithResource(this@MainActivity, R.mipmap.ic_launcher)
+        val icon = art?.let(Icon::createWithBitmap) ?: Icon.createWithResource(this@MainActivity, AppIcons(this@MainActivity).resource())
         val open = Intent(Intent.ACTION_VIEW, Uri.parse(link), this@MainActivity, MainActivity::class.java)
+        // No setActivity: a shortcut tied to an app icon's launcher entry could go when another icon is chosen.
         // The link is the id: pinning a view again updates its shortcut.
         val shortcut = ShortcutInfo.Builder(this@MainActivity, link).setShortLabel(label).setIcon(icon).setIntent(open).build()
         runOnUiThread { if (!isDestroyed) shortcuts.requestPinShortcut(shortcut, null) }
       }
       return true
     }
+
+    /** The app icon the launcher shows, by its id in `apps/ui/src/lib/appIcons.ts`. */
+    @JavascriptInterface
+    fun appIcon(): String = AppIcons(this@MainActivity).current()
+
+    @JavascriptInterface
+    fun setAppIcon(id: String) = AppIcons(this@MainActivity).choose(id)
 
     /** Added again when the page asks: Tauri's back handler is in place by then, and the last added gets back first. */
     @JavascriptInterface
