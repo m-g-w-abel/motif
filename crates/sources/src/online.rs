@@ -14,12 +14,12 @@ use std::{
 };
 
 use protocol::{
-    MusicBrainzStatus, OnlineAlbum, OnlineArtist, OnlineAt, OnlineResults, OnlineSong, SourceKind,
-    SourceRef, StreamedSong, TrackRef,
+    MusicBrainzStatus, OnlineAlbum, OnlineArtist, OnlineAt, OnlinePlaylist, OnlinePlaylistSong,
+    OnlineResults, OnlineSong, SourceKind, SourceRef, StreamedSong, TrackRef,
 };
 use serde_json::Value;
 
-use crate::{Item, Source, Sources, Track};
+use crate::{Item, PlaylistLink, Source, Sources, Track};
 
 const API: &str = "https://musicbrainz.org/ws/2/";
 /// Covers of MusicBrainz releases; not MusicBrainz's host, so not paced.
@@ -571,7 +571,19 @@ impl Search<'_> {
         }
         // A pasted link is looked up where it can be, and nowhere else.
         let link = is_link(search.trim()).then(|| search.trim());
-        let search = link.unwrap_or(search);
+        let mut search = link.unwrap_or(search);
+        // One that names a playlist, by the source it is on (#389).
+        let on_playlist = link.and_then(|link| self.host.playlist_link(link));
+        let of_song;
+        match on_playlist {
+            Some((source, PlaylistLink::Playlist(id))) => return self.playlist(source, &id),
+            Some((_, PlaylistLink::Song { link, playlist })) => {
+                self.results.in_playlist = playlist;
+                of_song = link;
+                search = &of_song;
+            }
+            None => {}
+        }
         // The sources first: they answer in well under a second.
         let mut albums = Vec::new();
         let mut artists = Vec::new();
@@ -665,6 +677,40 @@ impl Search<'_> {
         if !matches!(self.results.musicbrainz, MusicBrainzStatus::Failed { .. }) {
             self.results.musicbrainz = MusicBrainzStatus::Done;
         }
+        self.results.done = true;
+        self.show();
+    }
+
+    /// Shows playlist `id` of `source`, a pasted link's.
+    fn playlist(&mut self, source: &str, id: &str) {
+        match self.host.call(source, |s, secret| s.playlist(id, secret)) {
+            Ok(found) => {
+                let track = |t: Track| TrackRef {
+                    source: source.into(),
+                    id: t.id,
+                    title: Some(t.title),
+                    artist: Some(t.artist),
+                    album: t.album,
+                    duration_ms: t.duration_ms,
+                    art: t.art.map(|url| self.host.art_key(url)),
+                    ..Default::default()
+                };
+                self.results.playlist = Some(OnlinePlaylist {
+                    source: source.into(),
+                    id: found.id,
+                    name: found.name,
+                    songs: (found.songs.into_iter())
+                        .map(|(t, left_out)| OnlinePlaylistSong {
+                            track: track(t),
+                            left_out: left_out.map(Into::into),
+                        })
+                        .collect(),
+                    hidden: found.hidden,
+                });
+            }
+            Err(why) => self.results.failed.push(why),
+        }
+        self.results.musicbrainz = MusicBrainzStatus::Done;
         self.results.done = true;
         self.show();
     }
@@ -1161,7 +1207,7 @@ pub(crate) mod tests {
     use protocol::SourceStatus;
 
     use super::*;
-    use crate::{Album, Artist};
+    use crate::{Album, Artist, Playlist};
 
     type Log = Arc<Mutex<Vec<(Instant, String)>>>;
 
@@ -1205,6 +1251,8 @@ pub(crate) mod tests {
         pub(crate) albums: HashMap<String, Album>,
         pub(crate) artists: HashMap<String, Artist>,
         pub(crate) tracks: HashMap<String, Track>,
+        /// By id: `…?list=<id>` links to one, `…/song?list=<id>` to a song in it.
+        pub(crate) playlists: HashMap<String, Playlist>,
         pub(crate) asked: Mutex<Vec<String>>,
         /// Its site can't be reached.
         pub(crate) down: bool,
@@ -1252,6 +1300,20 @@ pub(crate) mod tests {
         }
         fn track(&self, id: &str, _: Option<&str>) -> Result<Track, String> {
             self.tracks.get(id).cloned().ok_or("no track".into())
+        }
+        fn playlist_link(&self, link: &str) -> Option<PlaylistLink> {
+            let (link, id) = link.split_once("?list=")?;
+            (!self.playlists.is_empty()).then(|| match link.ends_with("/song") {
+                true => PlaylistLink::Song {
+                    link: link.into(),
+                    playlist: Some(format!("https://fake/?list={id}")),
+                },
+                false => PlaylistLink::Playlist(id.into()),
+            })
+        }
+        fn playlist(&self, id: &str, _: Option<&str>) -> Result<Playlist, String> {
+            let found = self.playlists.get(id).cloned();
+            found.ok_or("the playlist is private".into())
         }
         fn open(&self, _: &str, _: Option<&str>) -> io::Result<Opened> {
             Err(io::ErrorKind::Unsupported.into())
@@ -1601,6 +1663,78 @@ pub(crate) mod tests {
                 .any(|q| q.contains("Bad Apple")),
             "a source that already has it isn't asked again"
         );
+    }
+
+    /// A source that can't play now (its add-on is missing) with the playlist
+    /// `mine`, and one that takes any link.
+    fn playlists() -> (Sources, Arc<Fake>, Log) {
+        let mine = Playlist {
+            id: "mine".into(),
+            name: "Mine".into(),
+            songs: vec![
+                (song("a", "One", "Band", 100.0), None),
+                (song("b", "Two", "Band", 90.0), Some("gone")),
+            ],
+            hidden: 2,
+        };
+        let site = Arc::new(Fake {
+            id: "site",
+            playlists: HashMap::from([("mine".to_owned(), mine)]),
+            broken: true,
+            ..Default::default()
+        });
+        let song_link = "https://fake/song";
+        let links = Arc::new(Fake {
+            id: "links",
+            links: true,
+            answers: HashMap::from([answer(
+                song_link,
+                vec![Item::Track(song(song_link, "One", "Band", 100.0))],
+            )]),
+            ..Default::default()
+        });
+        let (musicbrainz, log) = musicbrainz(&[recordings()], 0, 1);
+        (host(&[site, links.clone()], musicbrainz), links, log)
+    }
+
+    #[test]
+    fn a_playlists_link_shows_it_whole_and_searches_nothing() {
+        let (sources, links, log) = playlists();
+        let seen = run(&sources, " https://fake/?list=mine ");
+        let [last] = &seen[..] else {
+            panic!("shown once: {seen:?}");
+        };
+        assert!(last.done && last.failed.is_empty() && last.songs.is_empty());
+        let playlist = last.playlist.as_ref().unwrap();
+        assert_eq!(
+            (&*playlist.source, &*playlist.id, &*playlist.name),
+            ("site", "mine", "Mine")
+        );
+        assert_eq!(playlist.hidden, 2);
+        let songs: Vec<_> = (playlist.songs.iter())
+            .map(|s| (&*s.track.source, &*s.track.id, s.left_out.as_deref()))
+            .collect();
+        assert_eq!(songs, [("site", "a", None), ("site", "b", Some("gone"))]);
+        assert!(links.asked.lock().unwrap().is_empty());
+        assert!(log.lock().unwrap().is_empty(), "no MusicBrainz");
+    }
+
+    #[test]
+    fn a_playlist_that_cant_be_read_says_why() {
+        let (sources, ..) = playlists();
+        let last = run(&sources, "https://fake/?list=other").pop().unwrap();
+        assert!(last.done && last.playlist.is_none());
+        assert_eq!(last.failed, ["the playlist is private"]);
+    }
+
+    #[test]
+    fn a_songs_link_from_a_playlist_is_the_song_and_offers_the_playlist() {
+        let (sources, links, _) = playlists();
+        let last = run(&sources, "https://fake/song?list=mine").pop().unwrap();
+        assert_eq!(plays(&last.songs[0]), ["links:https://fake/song"]);
+        assert_eq!(*links.asked.lock().unwrap(), ["https://fake/song"]);
+        assert!(last.playlist.is_none());
+        assert_eq!(last.in_playlist.as_deref(), Some("https://fake/?list=mine"));
     }
 
     #[test]

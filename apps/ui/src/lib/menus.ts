@@ -5,6 +5,7 @@ import type { MenuItem } from './contextMenu.svelte';
 import type { EngineClient } from './engine.svelte';
 import type { Downloads } from './downloads.svelte';
 import { addFolder } from './folders';
+import type { ContextKind } from './protocol/ContextKind';
 import type { QueueItem } from './protocol/QueueItem';
 import type { TrackRef } from './protocol/TrackRef';
 import { inSelection, ordered } from './selection';
@@ -15,7 +16,7 @@ import type { Playlists } from './playlists.svelte';
 import type { RatingStyle } from './ratings';
 import type { SongListData } from './sources.svelte';
 import { sourcesItem } from './songSources';
-import { addStreamed, pickedStreams, removeItems, streamedFrom } from './streamed';
+import { addStreamed, pickedStreams, removeItems, streamedFrom, type AlbumRow } from './streamed';
 import { toasts } from './toast.svelte';
 
 async function copy(text: string) {
@@ -48,6 +49,13 @@ function copyItems(track: TrackRef): MenuItem[] {
 /** Makes these tracks the context and plays the first. */
 export function playTracks(engine: EngineClient, tracks: TrackRef[]) {
   if (tracks.length) engine.run({ type: 'set_context', tracks, start: 0, kind: 'list', label: null });
+}
+
+/** Plays a list's `rows` from `start`, leaving out what nothing plays (from one of those, the next that plays). */
+export function playRowsFrom(engine: EngineClient, rows: AlbumRow[], start: number, kind: ContextKind, label: string) {
+  const playing = rows.filter((r) => !r.error);
+  const from = rows.slice(start).find((r) => !r.error);
+  if (from) engine.run({ type: 'set_context', tracks: playing.map((r) => r.track), start: playing.indexOf(from), kind, label });
 }
 
 /**

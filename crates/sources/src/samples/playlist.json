@@ -1,0 +1,468 @@
+{
+ "contents": {
+  "twoColumnBrowseResultsRenderer": {
+   "secondaryContents": {
+    "sectionListRenderer": {
+     "contents": [
+      {
+       "musicPlaylistShelfRenderer": {
+        "contents": [
+         {
+          "musicResponsiveListItemRenderer": {
+           "thumbnail": {
+            "musicThumbnailRenderer": {
+             "thumbnail": {
+              "thumbnails": [
+               {
+                "url": "https://yt3.googleusercontent.com/nY4bWrYofTNvrjcjRCbTEyJ1DXNHilxQmrCgGW0GOCIlVoRHOj88kjfeeSOmcWjfqJgbSEePe2eAVno=w60-h60-l90-rj",
+                "width": 60,
+                "height": 60
+               },
+               {
+                "url": "https://yt3.googleusercontent.com/nY4bWrYofTNvrjcjRCbTEyJ1DXNHilxQmrCgGW0GOCIlVoRHOj88kjfeeSOmcWjfqJgbSEePe2eAVno=w120-h120-l90-rj",
+                "width": 120,
+                "height": 120
+               }
+              ]
+             }
+            }
+           },
+           "flexColumns": [
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "White Lies (feat. G Herbo)",
+                 "navigationEndpoint": {
+                  "watchEndpoint": {
+                   "videoId": "3tPdWByDZqs",
+                   "playlistId": "PLsample",
+                   "loggingContext": {
+                    "vssLoggingContext": {
+                     "serializedContextData": "GiJQTElkS1hSNUN1clFTTExwVnA1dmZYUGNFVEkzc0lCdkIt"
+                    }
+                   }
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "FattMack",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "UCWYpCcmjmKdubPPuiu0m5bg"
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "White Lies",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "MPREb_m9ZEDTcLH6S"
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "fixedColumns": [
+            {
+             "musicResponsiveListItemFixedColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "2:49"
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "badges": [
+            {
+             "musicInlineBadgeRenderer": {
+              "icon": {
+               "iconType": "MUSIC_EXPLICIT_BADGE"
+              }
+             }
+            }
+           ],
+           "playlistItemData": {
+            "playlistSetVideoId": "56B44F6D10557CC6",
+            "videoId": "3tPdWByDZqs"
+           }
+          }
+         },
+         {
+          "musicResponsiveListItemRenderer": {
+           "thumbnail": {
+            "musicThumbnailRenderer": {
+             "thumbnail": {
+              "thumbnails": [
+               {
+                "url": "https://yt3.googleusercontent.com/63kd5BsXfaJWzwEuhkGeJoPPR46vNReFXwHN_OGt5QFkDz5s6Y4h1w8z-548W4cela--QqBt1n4LuYA=w60-h60-l90-rj",
+                "width": 60,
+                "height": 60
+               },
+               {
+                "url": "https://yt3.googleusercontent.com/63kd5BsXfaJWzwEuhkGeJoPPR46vNReFXwHN_OGt5QFkDz5s6Y4h1w8z-548W4cela--QqBt1n4LuYA=w120-h120-l90-rj",
+                "width": 120,
+                "height": 120
+               }
+              ]
+             }
+            }
+           },
+           "flexColumns": [
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Okay",
+                 "navigationEndpoint": {
+                  "watchEndpoint": {
+                   "videoId": "iakwYCP3ASg",
+                   "playlistId": "PLsample",
+                   "loggingContext": {
+                    "vssLoggingContext": {
+                     "serializedContextData": "GiJQTElkS1hSNUN1clFTTExwVnA1dmZYUGNFVEkzc0lCdkIt"
+                    }
+                   }
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Lil Baby",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "UC_z9AthnCGSAk_tZf-KqoFA"
+                  }
+                 }
+                },
+                {
+                 "text": " & "
+                },
+                {
+                 "text": "Lil Durk",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "UCSWKNHx2g_yk9VlErHqJaMw"
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "The Voice of the Heroes",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "MPREb_OebwPUNEvGO"
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "fixedColumns": [
+            {
+             "musicResponsiveListItemFixedColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "3:37"
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "badges": [
+            {
+             "musicInlineBadgeRenderer": {
+              "icon": {
+               "iconType": "MUSIC_EXPLICIT_BADGE"
+              }
+             }
+            }
+           ],
+           "playlistItemData": {
+            "playlistSetVideoId": "9495DFD78D359043",
+            "videoId": "iakwYCP3ASg"
+           }
+          }
+         },
+         {
+          "musicResponsiveListItemRenderer": {
+           "thumbnail": {
+            "musicThumbnailRenderer": {
+             "thumbnail": {
+              "thumbnails": [
+               {
+                "url": "https://i.ytimg.com/vi/sy1ZZnZXggY/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3kPwkOV7saOuqo9m9OJc7XRLPaTbw",
+                "width": 400,
+                "height": 225
+               }
+              ]
+             }
+            }
+           },
+           "flexColumns": [
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Moneybagg Yo - Right Now",
+                 "navigationEndpoint": {
+                  "watchEndpoint": {
+                   "videoId": "sy1ZZnZXggY",
+                   "playlistId": "PLsample",
+                   "loggingContext": {
+                    "vssLoggingContext": {
+                     "serializedContextData": "GiJQTElkS1hSNUN1clFTTExwVnA1dmZYUGNFVEkzc0lCdkIt"
+                    }
+                   }
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "TehBraves",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "UCqQ_VvusFUtIB0Fcq9OXUIg"
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {}
+             }
+            }
+           ],
+           "fixedColumns": [
+            {
+             "musicResponsiveListItemFixedColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "3:16"
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "playlistItemData": {
+            "playlistSetVideoId": "017208FAA85233F9",
+            "videoId": "sy1ZZnZXggY"
+           }
+          }
+         },
+         {
+          "musicResponsiveListItemRenderer": {
+           "thumbnail": {
+            "musicThumbnailRenderer": {
+             "thumbnail": {
+              "thumbnails": [
+               {
+                "url": "https://yt3.googleusercontent.com/oPb3Lb7FJcVai5DH-JePAsYnQ-IZ3B0LWuocdnm3Ps9ml7_Svx87KDxbMkNyiBljVWrKOf_hiOYu5ajwWA=w60-h60-l90-rj",
+                "width": 60,
+                "height": 60
+               },
+               {
+                "url": "https://yt3.googleusercontent.com/oPb3Lb7FJcVai5DH-JePAsYnQ-IZ3B0LWuocdnm3Ps9ml7_Svx87KDxbMkNyiBljVWrKOf_hiOYu5ajwWA=w120-h120-l90-rj",
+                "width": 120,
+                "height": 120
+               }
+              ]
+             }
+            }
+           },
+           "flexColumns": [
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "Make tha Trap Say Aye"
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "OJ Da Juiceman"
+                }
+               ]
+              }
+             }
+            },
+            {
+             "musicResponsiveListItemFlexColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "The Otha Side of the Trap"
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "fixedColumns": [
+            {
+             "musicResponsiveListItemFixedColumnRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "4:19"
+                }
+               ]
+              }
+             }
+            }
+           ],
+           "playlistItemData": {
+            "playlistSetVideoId": "5A65CE115B87358D",
+            "videoId": "jwM12p0CCW4"
+           },
+           "musicItemRendererDisplayPolicy": "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
+          }
+         },
+         {
+          "continuationItemRenderer": {
+           "continuationEndpoint": {
+            "continuationCommand": {
+             "token": "TOKEN2",
+             "request": "CONTINUATION_REQUEST_TYPE_BROWSE"
+            }
+           }
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "continuations": [
+      {
+       "nextContinuationData": {
+        "continuation": "RELATED"
+       }
+      }
+     ]
+    }
+   },
+   "tabs": [
+    {
+     "tabRenderer": {
+      "content": {
+       "sectionListRenderer": {
+        "contents": [
+         {
+          "musicResponsiveHeaderRenderer": {
+           "title": {
+            "runs": [
+             {
+              "text": "Road Trip"
+             }
+            ]
+           },
+           "subtitle": {
+            "runs": [
+             {
+              "text": "Playlist"
+             },
+             {
+              "text": " • "
+             },
+             {
+              "text": "2026"
+             }
+            ]
+           },
+           "secondSubtitle": {
+            "runs": [
+             {
+              "text": "1,234 views"
+             },
+             {
+              "text": " • "
+             },
+             {
+              "text": "9 tracks"
+             },
+             {
+              "text": " • "
+             },
+             {
+              "text": "3 hours, 2 minutes"
+             }
+            ]
+           }
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ "microformat": {
+  "microformatDataRenderer": {
+   "noindex": false
+  }
+ }
+}

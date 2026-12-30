@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EngineClient } from './engine.svelte';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
-import { addStreamed, missingTracks, removeItems, streamedFrom, withMissing } from './streamed';
+import { addStreamed, leftOut, missingTracks, playlistRows, removeItems, streamedFrom, withMissing } from './streamed';
 import { toasts } from './toast.svelte';
 
 const online = (id: string, title: string, track_no: number): StreamedSong => ({
@@ -13,6 +13,31 @@ const online = (id: string, title: string, track_no: number): StreamedSong => ({
 const owned = (title: string, track_no: number | null, disc_no: number | null = null) => ({
   track: { source: 'local', id: `/m/${title}.flac`, title } as TrackRef,
   details: { track_no, disc_no } as never,
+});
+
+describe('a playlist by link', () => {
+  const song = (id: string, left_out: string | null = null) => ({ track: online(id, id, 1).track, left_out });
+  const playlist = (songs: ReturnType<typeof song>[], hidden = 0) => ({ source: 'youtube', id: 'PL1', name: 'Trip', songs, hidden });
+
+  it('lists its songs in order, each a row of its own, those it can’t play saying why', () => {
+    const rows = playlistRows(playlist([song('a'), song('b', 'Gone'), song('a')]));
+    expect(rows.map((r) => [r.track.title, r.streamed?.track.id, r.error])).toEqual([
+      ['a', 'a', undefined],
+      ['b', undefined, 'Gone'],
+      ['a', 'a', undefined],
+    ]);
+    expect(new Set(rows.map((r) => r.item)).size).toBe(3);
+    // No source's, so nothing offers to add it.
+    expect(rows[1].track.source).toBe('none');
+  });
+
+  it('says what is left out, and nothing when nothing is', () => {
+    expect(leftOut(playlist([song('a')]))).toBeNull();
+    expect(leftOut(playlist([song('a'), song('b', 'Gone')]))).toBe('1 can’t play and is left out (greyed below)');
+    expect(leftOut(playlist([song('b', 'Gone'), song('c', 'Gone')], 14))).toBe(
+      '2 can’t play and are left out (greyed below); 14 more are private or deleted, and not named',
+    );
+  });
 });
 
 describe('streamed songs', () => {

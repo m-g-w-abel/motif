@@ -155,6 +155,12 @@ Desktop builds aren't released yet; build them from source (below).
   the decoder plays and seeks in the song's own time, so the bar, the OS
   media controls and listening guests all see the shorter song. Pasted links
   from the video site skip them too.
+- A playlist's link from the video site, pasted into search, shows its name
+  and songs, and one button makes it a playlist in Motif: 468 songs are read
+  in about 2 s, with no search per song, and the add-on isn't needed for it.
+  Songs the site no longer plays are listed greyed out and left out. Adding
+  the same link again only brings its new songs, and never undoes a rename, a
+  new order or a removal. The playlist syncs to linked devices.
 - yt-dlp is an optional add-on. It plays the video site's songs, and a link
   from any site it knows (video sites, mix and audio-sharing sites), pasted
   into search, plays at once. A recent system yt-dlp is used if there is

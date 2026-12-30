@@ -12,7 +12,7 @@
   import { pageMark } from '../../devices';
   import { launcherItems } from '../../launcher';
   import { NO_FILTER, type LibraryTracks, type Shown } from '../../library.svelte';
-  import { libraryMenu } from '../../menus';
+  import { libraryMenu, playRowsFrom } from '../../menus';
   import type { Downloadable } from '../../protocol/Downloadable';
   import type { TrackFilter } from '../../protocol/TrackFilter';
   import { albumLine, matches } from '../../songs';
@@ -221,11 +221,7 @@
       return engine.query({ type: 'play_album', album: view.key, sort: [], start, filter: library.scope() }).catch((e: Error) => (engine.error = e.message));
     }
     const kind = view.kind === 'album' || view.kind === 'release' ? 'album' : 'list';
-    // Songs nothing plays (an album online's) are left out: from one, the next that plays.
-    const playing = shown.filter((r) => !r.error);
-    const from = shown.slice(start).find((r) => !r.error);
-    if (!from) return;
-    engine.run({ type: 'set_context', tracks: playing.map((r) => r.track), start: playing.indexOf(from), kind, label: title });
+    playRowsFrom(engine, shown, start, kind, title);
   }
 
   // Pressed from the tap until the engine has started playing (#224).

@@ -5,10 +5,10 @@
   import { contextMenu, menu, type MenuItem } from '../../contextMenu.svelte';
   import { formatTime } from '../../format';
   import { type LibraryTracks, type Shown } from '../../library.svelte';
-  import { playTracks, queueTracks } from '../../menus';
+  import { playRowsFrom, playTracks, queueTracks } from '../../menus';
   import type { OnlineSong } from '../../protocol/OnlineSong';
   import { releaseKey } from '../../views.svelte';
-  import { streamedSong } from '../../streamed';
+  import { leftOut, playlistRows, streamedSong } from '../../streamed';
   import type { LibraryAlbum } from '../../protocol/LibraryAlbum';
   import type { LibraryArtist } from '../../protocol/LibraryArtist';
   import type { LibraryFolder } from '../../protocol/LibraryFolder';
@@ -22,7 +22,7 @@
   import SongList from '../widgets/SongList.svelte';
 
   // The Search view: a field, filter chips, a toolbar acting on the results, and the results.
-  const { engine, library, views, downloads } = getApp();
+  const { engine, library, views, downloads, playlists } = getApp();
   const area = getViewState();
 
   const FILTERS = ['All', 'Songs', 'Albums', 'Artists', 'Album Artists', 'Folders', 'Playlists'] as const;
@@ -179,16 +179,30 @@
     duration_ms: song.duration_ms,
     art: song.art ?? undefined,
   });
+  // A pasted playlist's link (#389): its songs, and one button that adds it.
+  const playlist = $derived(found?.playlist);
+  let importing = $state(false);
+  async function importPlaylist() {
+    if (!playlist) return;
+    importing = true;
+    await playlists.importOnline(playlist, (id, name) => views.open({ kind: 'playlist', id, name }));
+    importing = false;
+  }
   const onlineSongs = $derived.by(() => {
+    if (playlist) {
+      const rows = playlistRows(playlist);
+      return fixedData(engine, playlist.name, rows, (i) => playRowsFrom(engine, rows, i, 'list', playlist.name), '');
+    }
     // A shown song keeps its place as more arrive (the engine sees to it), so its index is its key.
     const rows = (found?.songs ?? []).map((song, i) => {
       const track = onlineTrack(song);
       return { track, item: `${i}`, streamed: streamedSong(track) };
     });
-    const none = found?.done && !found.albums.length && !found.artists.length;
+    const none = found?.done && !found.albums.length && !found.artists.length && !(pastedLink && found.failed.length);
     return fixedData(engine, 'Found online', rows, (i) => playTracks(engine, [rows[i].track]), none ? `Nothing found online for “${found.search}”.` : '');
   });
   const onlineStatus = $derived.by(() => {
+    if (!found && pastedLink) return 'Looking the link up…';
     const mb = found?.musicbrainz;
     if (!found || mb?.type === 'searching') return 'Searching MusicBrainz…';
     if (mb?.type === 'busy') return `MusicBrainz is busy; asking again in ${mb.retry_s} s`;
@@ -246,6 +260,21 @@
 {#snippet onlineHeader()}
   {#if onlineStatus}<p class="empty" role="status">{onlineStatus}</p>{/if}
   {#each found?.failed ?? [] as failed (failed)}<p class="empty">{failed}</p>{/each}
+  {#if playlist}
+    {@const without = leftOut(playlist)}
+    {@const count = playlist.songs.filter((s) => !s.left_out).length}
+    <div class="playlist">
+      <h2>{playlist.name}</h2>
+      <p>{count} {count === 1 ? 'song' : 'songs'}{without ? `. ${without}.` : ''}</p>
+      {#if engine.can('library')}
+        <button class="button primary" disabled={!count || importing} aria-busy={importing} onclick={importPlaylist}>{importing ? 'Adding…' : 'Add playlist'}</button>
+      {/if}
+    </div>
+  {/if}
+  {#if found?.in_playlist}
+    {@const link = found.in_playlist}
+    <button class="more-link" onclick={() => search(link, true)}>Show the playlist this song was opened from</button>
+  {/if}
   {#if found?.artists[0]}
     {@const artist = found.artists[0]}
     <div class="best">
@@ -570,6 +599,25 @@
     align-items: baseline;
     gap: var(--space-4);
     padding: var(--space-2) var(--space-3) 0;
+  }
+
+  .playlist {
+    padding: var(--space-3);
+  }
+
+  .playlist h2 {
+    margin: 0;
+    font-size: 1.5em;
+    overflow-wrap: anywhere;
+  }
+
+  .playlist p {
+    margin: var(--space-1) 0 var(--space-3);
+    color: var(--text-muted);
+  }
+
+  .playlist .button {
+    height: 36px;
   }
 
   .kind {

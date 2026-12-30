@@ -409,6 +409,20 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   - **Game music matching (#375):** MusicBrainz aliases, a release-first
     search, and ±5 s duration for YouTube.
   - **VGMdb (#388)** is P2.
+- **Playlist by link (#389, 2026-12-30), YouTube part:**
+  - `youtube_playlist.rs` reads YouTube Music's listing of the playlist
+    (rustypipe's raw `browse`, 100 songs a page, at most 60 pages): title,
+    artists, album, cover and length come with it, so nothing is asked per
+    song. 468 songs took 2.1 s, 213 took 1.3 s. No yt-dlp needed.
+  - Greyed-out songs are shown and left out. Private and deleted ones YouTube
+    only counts, so Motif gives their number. A private playlist and one that
+    doesn't exist get the same answer from YouTube, so they share a message.
+  - A song's link that carries `list=` stays that song, and offers its playlist
+    (not mixes, Liked songs or Watch later, which others can't read).
+  - The Motif playlist's id comes from the YouTube one's, and each entry's from
+    its song, so importing again (or on two linked devices) adds only what is
+    new, at the end, and leaves renames, order and removals alone. One deleted
+    in Motif is made anew. 461 songs import in 0.2 s (debug build).
 - **yt-dlp add-on (#382, 2026-12-13):**
   - Desktop uses a recent system yt-dlp, else a managed copy from yt-dlp's
     GitHub release: checked against SHA2-256SUMS, whose GPG signature is

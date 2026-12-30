@@ -131,3 +131,38 @@ describe('adding streamed songs to a playlist', () => {
     expect(new Playlists({ can: () => false } as unknown as EngineClient).canAdd([online('a')])).toBe(false);
   });
 });
+
+describe('importing a playlist by link', () => {
+  const track = (id: string) => ({ source: 'youtube', id, title: id }) as TrackRef;
+  const found = { source: 'youtube', id: 'PL1', name: 'Trip', hidden: 0, songs: [{ track: track('a'), left_out: null }, { track: track('b'), left_out: 'Gone' }] };
+  const setup = (answer: object | Error) => {
+    const query = vi.fn(async () => {
+      if (answer instanceof Error) throw answer;
+      return { type: 'playlist_imported', id: 'here', name: 'Mine now', ...answer };
+    });
+    return { query, playlists: new Playlists({ query } as unknown as EngineClient) };
+  };
+  const said = () => toasts.items.at(-1)!;
+
+  it('sends the songs that can play, in order, and opens what was made', async () => {
+    const { query, playlists } = setup({ made: true, added: 1 });
+    const open = vi.fn();
+    await playlists.importOnline(found, open);
+    expect(query).toHaveBeenCalledWith({ type: 'import_playlist', source: 'youtube', id: 'PL1', name: 'Trip', songs: [track('a')] });
+    expect(said().message).toBe('Made Mine now: 1 song');
+    said().action!.run();
+    expect(open).toHaveBeenCalledWith('here', 'Mine now');
+  });
+
+  it('says what one imported before gained', async () => {
+    await setup({ made: false, added: 3 }).playlists.importOnline(found, vi.fn());
+    expect(said().message).toBe('Added 3 new songs to Mine now');
+    await setup({ made: false, added: 0 }).playlists.importOnline(found, vi.fn());
+    expect(said().message).toBe('Nothing new for Mine now');
+  });
+
+  it('says why it failed', async () => {
+    await setup(new Error('offline')).playlists.importOnline(found, vi.fn());
+    expect(said()).toMatchObject({ kind: 'error', message: 'Couldn’t add Trip: offline' });
+  });
+});

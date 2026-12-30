@@ -69,6 +69,7 @@ const QUERY_SCOPES: Record<LibraryQuery['type'], Scope | null> = {
   pin_source: 'library',
   wrong_match: 'library',
   add_streamed: 'library',
+  import_playlist: 'library',
   remove_streamed: 'library',
   set_watching: 'library',
   save_lyrics: 'library',

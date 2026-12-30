@@ -5,6 +5,9 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Playlists by link**: paste a playlist's link from the video site into
+  search, look through its songs, and add it as a playlist of your own. Add the
+  same link again later to get its new songs; your own changes stay.
 - **Android releases**: signed APKs of Motif and its yt-dlp add-on on GitHub
   releases, installable next to a development build.
 - **Update notice on Android**: if you say yes when Motif asks, it checks
