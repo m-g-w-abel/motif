@@ -1901,22 +1901,29 @@ mod tests {
             sources: Default::default(),
             pairing: pairing.clone(),
         };
-        let (addr, serve) = bind(Engine::spawn(engine::LocalFiles), config)
+        let listener = lan::LanListener::bind(config.addr, pairing.clone())
             .await
             .unwrap();
-        tokio::spawn(serve);
+        let addr = listener.local_addr();
+        let accepted = listener.accepted.clone();
+        // As in `bind`: axum knows the peer address of tapped listeners.
+        let listener = axum::serve::ListenerExt::tap_io(listener, |_| {});
+        let app = router(Engine::spawn(engine::LocalFiles), config)
+            .into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await });
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let client = tokio::task::spawn_blocking({
             let done = done.clone();
             move || {
                 use std::io::{ErrorKind, Read, Write};
                 let (mut served, mut refused, mut reset) = (0, 0, Vec::new());
-                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                // On a busy machine the moves may end before any answer: wait for one.
+                while served == 0 || !done.load(std::sync::atomic::Ordering::Relaxed) {
                     // A handshake under way as the old socket closes, or one in
                     // the moment before the new one binds, fails at once
                     // (refused or reset) and the client retries: unavoidable
-                    // without SO_REUSEPORT. A reset after any response byte
-                    // still fails the test.
+                    // without SO_REUSEPORT. One the server accepted must be
+                    // answered, or the test fails.
                     let mut stream = match std::net::TcpStream::connect(addr) {
                         Ok(stream) => stream,
                         Err(err)
@@ -1930,6 +1937,7 @@ mod tests {
                         }
                         Err(err) => panic!("{err}"),
                     };
+                    let me = stream.local_addr().unwrap();
                     let limit = Some(std::time::Duration::from_secs(5));
                     stream.set_read_timeout(limit).unwrap();
                     let mut response = Vec::new();
@@ -1938,14 +1946,19 @@ mod tests {
                             b"GET /nothing HTTP/1.1\r\nHost: motif\r\nConnection: close\r\n\r\n",
                         )
                         .and_then(|()| stream.read_to_end(&mut response));
+                    // Forgotten again, as a later connection may reuse the port.
+                    let accepted = accepted.lock().unwrap().remove(&me);
                     match got {
                         Ok(_) if response.starts_with(b"HTTP/1.1") => served += 1,
-                        Ok(_) => reset.push("closed without a response".to_owned()),
                         // Completed on the old socket after its backlog was
-                        // drained, before it closed (#141's gap): the server
-                        // never read it, so the client retries as if refused.
+                        // drained, before it closed (#141's gap): no accept ever
+                        // returned it, so the client retries as if refused. The
+                        // OS resets it, or on Linux may first send a FIN (seen in
+                        // a packet capture), which reads as a clean end.
+                        Ok(_) if response.is_empty() && !accepted => refused += 1,
                         Err(err)
                             if response.is_empty()
+                                && !accepted
                                 && matches!(
                                     err.kind(),
                                     ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
@@ -1953,6 +1966,7 @@ mod tests {
                         {
                             refused += 1
                         }
+                        Ok(_) => reset.push(format!("closed after {} bytes", response.len())),
                         Err(err) => reset.push(err.to_string()),
                     }
                 }
@@ -1972,7 +1986,6 @@ mod tests {
             "served {served}, failed to connect {refused}, reset {}",
             reset.len()
         );
-        assert!(served > 0);
         assert_eq!(reset, Vec::<String>::new());
     }
 
