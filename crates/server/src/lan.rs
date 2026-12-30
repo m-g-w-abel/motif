@@ -31,6 +31,10 @@ pub(crate) struct LanListener {
     /// The only local addresses connections may come in on besides loopback;
     /// `None`: any.
     only: Option<Vec<IpAddr>>,
+    /// The clients of all connections the OS handed over, so a test can tell
+    /// one dropped here from one the OS closed unaccepted.
+    #[cfg(test)]
+    pub(crate) accepted: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<SocketAddr>>>,
 }
 
 impl LanListener {
@@ -48,6 +52,8 @@ impl LanListener {
             advert: None,
             drained: Vec::new(),
             only: None,
+            #[cfg(test)]
+            accepted: Default::default(),
         };
         me.update().await;
         Ok(me)
@@ -75,9 +81,10 @@ impl LanListener {
             // could, but only on Linux, and lets a second engine share the port).
             // Closing resets what waits in the backlog, so that is accepted first.
             // A handshake under way then, or a connection in the microseconds
-            // until the bind, still fails at connect and is retried (#141).
+            // until the bind, still fails and is retried (#141): at connect, or
+            // reset or closed (Linux may send a FIN) before any response.
             if let Some(old) = self.listener.take() {
-                self.drained.extend(drain(old));
+                self.drain(old);
             }
             match TcpListener::bind(target).await {
                 Ok(listener) => {
@@ -125,23 +132,26 @@ impl LanListener {
     }
 }
 
-/// Accepts everything waiting on `listener`, without waiting, and closes it.
-fn drain(listener: TcpListener) -> Vec<(TcpStream, SocketAddr)> {
-    // std's accept asks the OS directly; tokio's only once its reactor has seen
-    // the socket readable.
-    let Ok(listener) = listener.into_std() else {
-        return Vec::new();
-    };
-    std::iter::from_fn(|| listener.accept().ok())
-        .filter_map(|(stream, peer)| {
-            // Accepted sockets are blocking on Linux, whatever the listener is.
-            stream.set_nonblocking(true).ok()?;
-            Some((TcpStream::from_std(stream).ok()?, peer))
-        })
-        .collect()
-}
-
 impl LanListener {
+    /// Accepts everything waiting on `listener`, without waiting, and closes it.
+    fn drain(&mut self, listener: TcpListener) {
+        // std's accept asks the OS directly; tokio's only once its reactor has seen
+        // the socket readable.
+        let Ok(listener) = listener.into_std() else {
+            return;
+        };
+        while let Ok((stream, peer)) = listener.accept() {
+            #[cfg(test)]
+            self.accepted.lock().unwrap().insert(peer);
+            // Accepted sockets are blocking on Linux, whatever the listener is.
+            if stream.set_nonblocking(true).is_ok()
+                && let Ok(stream) = TcpStream::from_std(stream)
+            {
+                self.drained.push((stream, peer));
+            }
+        }
+    }
+
     fn admits(&self, stream: &TcpStream) -> bool {
         let Some(only) = &self.only else { return true };
         stream.local_addr().is_ok_and(|local| {
@@ -173,6 +183,10 @@ impl axum::serve::Listener for LanListener {
             let listener = &self.listener;
             tokio::select! {
                 Some(accepted) = async { Some(listener.as_ref()?.accept().await) } => {
+                    #[cfg(test)]
+                    if let Ok((_, peer)) = &accepted {
+                        self.accepted.lock().unwrap().insert(*peer);
+                    }
                     match accepted {
                         Ok(accepted) if self.admits(&accepted.0) => return accepted,
                         Ok(_) => tracing::debug!("refused a connection off the trusted network"),

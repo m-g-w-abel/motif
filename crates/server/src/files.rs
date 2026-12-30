@@ -3497,13 +3497,14 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_download_is_encoded_without_waiting_for_the_track_playing() {
-        let long = || tone("flac", &["-af", "apad=pad_dur=20"]);
-        let files = [("1.flac", long()), ("2.flac", long())];
+        let files = [("1.flac", tone("flac", &[])), ("2.flac", tone("flac", &[]))];
         let (library, dir) = library("download-turn", &files).await;
         let (first, then) = (id_of(&library, "1.flac"), id_of(&library, "2.flac"));
         let (owner, reader) = pair(library, None).await;
         let store = test_store();
-        let (_current, current) = encoded(&store, &owner, &reader, first).await;
+        // Held here as by a track still encoding, however fast this machine encodes one.
+        let turn = store.encoder(&owner.key()).acquire_owned().await;
+        let (_playing, playing) = encoded(&store, &owner, &reader, first).await;
         let (net, at) = (reader.clone(), loopback(&owner));
         let locate: Locate = Arc::new(move || Ok((net.clone(), at.clone())));
         let (key, addr) = (owner.key(), loopback(&owner));
@@ -3521,9 +3522,12 @@ pub(crate) mod tests {
         let Ok(Dialled::Opus(_, _, download)) = downloading.await else {
             panic!("not encoded");
         };
-        let started = download.clone();
-        until("the download encoded", move || started.got().started).await;
-        assert!(current.got().end.is_none(), "waited for the one playing");
+        until("the download encoded", move || {
+            matches!(download.got().end, Some(Ok(())))
+        })
+        .await;
+        assert!(!playing.got().started, "one to play waits for its turn");
+        drop(turn);
         let _ = std::fs::remove_dir_all(&store.0.dir);
         let _ = std::fs::remove_dir_all(dir);
     }
