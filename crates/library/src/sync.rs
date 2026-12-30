@@ -36,6 +36,10 @@ pub(crate) const SCHEMA: &str = "
         PRIMARY KEY (service, device, seq)
     );";
 
+/// The scrobbling services' names, as [`Library::mark_scrobbled`] takes them
+/// (the integrations crate's, which tests that they agree).
+pub const SCROBBLERS: [&str; 3] = ["lastfm", "librefm", "listenbrainz"];
+
 /// A track as other engines can find it ([`locate`]): never its path.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Track {
@@ -420,7 +424,7 @@ pub(crate) struct Stamp<'a> {
     device: &'a str,
 }
 
-fn last_seq(conn: &Connection, device: &str) -> Result<u64> {
+pub(crate) fn last_seq(conn: &Connection, device: &str) -> Result<u64> {
     let last: i64 = conn.query_row(
         "SELECT coalesce(max(seq), 0) FROM ops WHERE device = ?1",
         [device],

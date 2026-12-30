@@ -5,6 +5,13 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 
 ## Phase 8: Streaming
 
+- **Import from iTunes**: Settings → Library brings the ratings, hearts,
+  playlists, dates added and last plays of an iTunes library (or the Mac's
+  Music app's) over to the same songs in Motif, from the library file those
+  apps export. It shows what it found before changing anything, finds songs from
+  another computer or system too, and can be run again without doubling
+  anything or undoing what you changed in Motif. Desktop only; linked phones
+  get the result.
 - **Playlists by link**: paste a playlist's link from the video site into
   search, look through its songs, and add it as a playlist of your own. Add the
   same link again later to get its new songs; your own changes stay.
