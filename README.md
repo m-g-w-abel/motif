@@ -525,3 +525,5 @@ Settings → Devices → Jam page.
 GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 The bundled Allo typeface (`apps/ui/src/fonts`) is under the SIL Open Font License 1.1 (`OFL.txt`).
+The letter in Motif's icon is the musical mezzo sign from Noto Music, under the same licence
+(`apps/ui/public/icon.svg`, from which `node scripts/icons.mjs` makes every other icon).
