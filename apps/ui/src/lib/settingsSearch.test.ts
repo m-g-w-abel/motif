@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SETTINGS_GROUPS } from './settingsView.svelte';
 import { GROUP_INFO, phoneGroups, searchSettings } from './settingsSearch';
 
@@ -18,6 +18,21 @@ describe('searchSettings', () => {
   it('finds nothing for gibberish or a blank query', () => {
     expect(searchSettings('zzzz')).toEqual([]);
     expect(searchSettings('  ')).toEqual([]);
+  });
+});
+
+describe('App icon', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it('is found only in the Android app, which has it', async () => {
+    expect(searchSettings('app icon', true)).toEqual([]);
+    vi.stubGlobal('MotifAndroid', {});
+    vi.resetModules();
+    const inApp = await import('./settingsSearch');
+    expect(inApp.searchSettings('app icon', true)).toEqual([{ group: 'interface', label: 'App icon' }]);
   });
 });
 
