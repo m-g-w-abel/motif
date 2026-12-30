@@ -11,6 +11,8 @@
   import type { SourceStatus } from '../../protocol/SourceStatus';
   import AddEngineDialog from '../pairing/AddEngineDialog.svelte';
   import PairDialog from '../pairing/PairDialog.svelte';
+  import { android } from '../../android';
+  import { APP_ICONS } from '../../appIcons';
   import { addDownloadFolder, addFolder, androidStorage } from '../../folders';
   import { installTheme } from '../../layout/install';
   import { openUrl } from '../../openUrl';
@@ -91,6 +93,13 @@
     const name = input.value.trim();
     if (!name) input.value = current;
     else if (name !== current) engine.pair({ type: 'set_name', name });
+  }
+
+  /** This phone's own icon, whichever engine is in control; Android keeps the choice. */
+  let appIcon = $state(android?.appIcon());
+  function pickAppIcon(id: string) {
+    android?.setAppIcon(id);
+    appIcon = android?.appIcon();
   }
 
   /** Android only: rechecked when the app comes back from the system toggle. */
@@ -623,6 +632,29 @@
           </div>
           {#if !isAndroid}<p class="status">Or drop a theme .kdl file onto the window.</p>{/if}
         </div>
+
+        {#if android}
+          <div class="row">
+            <span class="label">App icon</span>
+            <div class="themes" role="radiogroup" aria-label="App icon">
+              {#each APP_ICONS as icon (icon.id)}
+                <button
+                  class="theme"
+                  class:active={appIcon === icon.id}
+                  role="radio"
+                  aria-checked={appIcon === icon.id}
+                  onclick={() => pickAppIcon(icon.id)}
+                >
+                  <svg class="app-icon" viewBox="0 0 108 108" style:background={icon.background} aria-hidden="true">
+                    <use href="/icon.svg#mezzo" fill={icon.letter} transform="translate(54 54) scale({icon.scale ?? 1}) translate(-54 -54)" />
+                  </svg>
+                  <span class="name">{icon.label}</span>
+                </button>
+              {/each}
+            </div>
+            <p class="status">Some launchers take Motif off the home screen when its icon changes; add it again from the app list.</p>
+          </div>
+        {/if}
 
         {#each choices as choice (choice.key)}
           <div class="row">
@@ -1731,6 +1763,15 @@
     overflow: hidden;
   }
 
+  .app-icon {
+    align-self: center;
+    width: 56px;
+    height: 56px;
+    border: 1px solid var(--border);
+    border-radius: 22%;
+  }
+
+  .theme.active .app-icon,
   .theme.active .preview {
     outline: 2px solid var(--accent);
     outline-offset: 1px;

@@ -2,4 +2,10 @@
 <!-- Made by scripts/icons.mjs. -->
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="ic_launcher_black_background">#000000</color>
+    <color name="ic_launcher_sheetmusic_background">#F3E6CF</color>
+    <color name="ic_launcher_indigo_background">#2E2A63</color>
+    <color name="ic_launcher_teal_background">#1F6B69</color>
+    <color name="ic_launcher_burgundy_background">#6B1420</color>
+    <color name="ic_launcher_coral_background">#D9573B</color>
 </resources>

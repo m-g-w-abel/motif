@@ -14,6 +14,9 @@ export interface AndroidBridge {
   takeLink(): string | null;
   /** Asks the launcher to pin a shortcut; false if it can't pin any. */
   pinShortcut(link: string, label: string, cover: string | null): boolean;
+  /** The app icon the launcher shows: an `APP_ICONS` id (`appIcons.ts`). */
+  appIcon(): string;
+  setAppIcon(id: string): void;
   /** Sends system back (swipe and press) to `window.motifBack` ahead of Tauri's own handler. */
   followBack(): void;
   /** Android's font size setting (1 is the default). */

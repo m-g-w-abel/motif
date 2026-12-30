@@ -350,7 +350,8 @@ headphones pauses it, and navigation prompts duck it without touching the
 user's volume. System back closes the topmost menu, dialog or screen, steps the sheet back,
 then goes back through the views, before it leaves the app. It says when a newer
 release is out, if you let it check (GitHub, once a day, nothing about you sent). Any view (an album, a playlist, a
-category) can be pinned to the home screen as a shortcut that opens it.
+category) can be pinned to the home screen as a shortcut that opens it. The app's own
+icon comes in seven looks, picked in Settings.
 
 ## Engineering notes
 
