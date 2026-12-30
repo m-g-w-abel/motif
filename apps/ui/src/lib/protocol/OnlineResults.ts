@@ -2,6 +2,7 @@
 import type { MusicBrainzStatus } from "./MusicBrainzStatus";
 import type { OnlineAlbum } from "./OnlineAlbum";
 import type { OnlineArtist } from "./OnlineArtist";
+import type { OnlinePlaylist } from "./OnlinePlaylist";
 import type { OnlineSong } from "./OnlineSong";
 
 /**
@@ -27,4 +28,13 @@ failed: Array<string>,
 /**
  * Nothing more will come.
  */
-done: boolean, };
+done: boolean, 
+/**
+ * The playlist a pasted link is of (#389); no songs, albums or artists then.
+ */
+playlist?: OnlinePlaylist, 
+/**
+ * The link of the playlist the pasted song link was opened from, to
+ * search for next.
+ */
+in_playlist?: string, };

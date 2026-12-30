@@ -10,13 +10,13 @@ use crate::{
     sync::{self, Op},
 };
 
-fn exists(conn: &Connection, id: &str) -> Result<()> {
+pub(crate) fn exists(conn: &Connection, id: &str) -> Result<()> {
     conn.query_row("SELECT 1 FROM playlists WHERE id = ?1", [id], |_| Ok(()))
         .optional()?
         .ok_or_else(|| Error::Other(format!("no playlist {id}")))
 }
 
-fn name(name: &str) -> Result<&str> {
+pub(crate) fn name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() {
         return Err(Error::Other("a playlist needs a name".into()));
@@ -121,30 +121,42 @@ fn append(conn: &Connection, device: &str, id: &str, op: &str, paths: &[String])
         |r| r.get(0),
     )?;
     for (i, path) in paths.iter().enumerate() {
-        let item = format!("{op}/{i}");
-        let there = conn
-            .query_row(
-                "SELECT 1 FROM playlist_items WHERE playlist = ?1 AND item = ?2",
-                [id, &item],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if there || sync::tombstoned(conn, &format!("removed/{id}/{item}"))? {
-            continue;
-        }
-        let Some(track) = sync::track_at(conn, path)? else {
-            continue;
-        };
-        let op = Op::Add {
-            playlist: id.into(),
-            item,
-            track,
-            pos: end + i as f64,
-        };
-        sync::record(conn, device, op, Some(path))?;
+        put(conn, device, id, format!("{op}/{i}"), path, end + i as f64)?;
     }
     Ok(())
+}
+
+/// Adds the file at `path` as entry `item`, unless that is there (or was
+/// removed since) or the file isn't in the library; whether it did.
+pub(crate) fn put(
+    conn: &Connection,
+    device: &str,
+    id: &str,
+    item: String,
+    path: &str,
+    pos: f64,
+) -> Result<bool> {
+    let there = conn
+        .query_row(
+            "SELECT 1 FROM playlist_items WHERE playlist = ?1 AND item = ?2",
+            [id, &item],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if there || sync::tombstoned(conn, &format!("removed/{id}/{item}"))? {
+        return Ok(false);
+    }
+    let Some(track) = sync::track_at(conn, path)? else {
+        return Ok(false);
+    };
+    let op = Op::Add {
+        playlist: id.into(),
+        item,
+        track,
+        pos,
+    };
+    sync::record(conn, device, op, Some(path))
 }
 
 pub fn rename(conn: &Connection, device: &str, id: &str, name_: &str) -> Result<()> {

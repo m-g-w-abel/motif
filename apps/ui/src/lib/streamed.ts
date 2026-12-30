@@ -2,6 +2,7 @@ import type { MenuItem } from './contextMenu.svelte';
 import type { EngineClient } from './engine.svelte';
 import { trackTitle } from './format';
 import type { LibraryTrack } from './protocol/LibraryTrack';
+import type { OnlinePlaylist } from './protocol/OnlinePlaylist';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
 import type { Selection } from './selection';
@@ -46,6 +47,22 @@ export async function addedPaths(engine: EngineClient, songs: StreamedSong[]): P
   const r = await engine.query({ type: 'add_streamed', songs });
   if (r.type !== 'added') throw new Error('the songs are in your library now, but this engine needs an update to put them in a playlist');
   return r.paths;
+}
+
+/** A source's playlist (#389) as a list's rows: a song it can't play says why, and is no source's to add. */
+export const playlistRows = (playlist: OnlinePlaylist): AlbumRow[] =>
+  playlist.songs.map(({ track, left_out }, i) =>
+    left_out ? { track: { ...track, source: 'none', id: `nowhere:${i}` }, item: `${i}`, error: left_out } : { track, item: `${i}`, streamed: streamedSong(track) },
+  );
+
+/** What an import of `playlist` leaves out, in words; null when nothing. */
+export function leftOut(playlist: OnlinePlaylist): string | null {
+  const grey = playlist.songs.filter((s) => s.left_out).length;
+  const parts = [
+    grey && `${grey} can’t play and ${grey === 1 ? 'is' : 'are'} left out (greyed below)`,
+    playlist.hidden && `${playlist.hidden} more ${playlist.hidden === 1 ? 'is' : 'are'} private or deleted, and not named`,
+  ].filter(Boolean);
+  return parts.join('; ') || null;
 }
 
 // shortcut: lowercase letters and digits only, so "Three!" is "Three"; a version in brackets ("(Remastered)") still differs.

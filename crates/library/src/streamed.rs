@@ -215,6 +215,11 @@ impl Library {
                     continue;
                 }
                 paths.push(path(&at));
+                // Added before under another name (an album page's is
+                // MusicBrainz's, a playlist's the site's): it keeps its tags.
+                if sync::track_at(&tx, &path(&at))?.is_some() {
+                    continue;
+                }
                 let track = CatalogTrack {
                     title: t.title.clone(),
                     artist: t.artist.clone(),

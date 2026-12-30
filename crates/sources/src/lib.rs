@@ -12,6 +12,7 @@ mod radio;
 mod servers;
 mod tone;
 mod youtube;
+mod youtube_playlist;
 mod ytdlp;
 
 use std::{
@@ -104,6 +105,30 @@ pub struct Artist {
     pub picture: Option<String>,
     /// What the source says of them.
     pub about: Option<String>,
+}
+
+/// A source's playlist, whole.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    /// Each song, in order, and why it can't play, if it can't.
+    pub songs: Vec<(Track, Option<&'static str>)>,
+    /// Songs it counts but doesn't name.
+    pub hidden: u32,
+}
+
+/// What a pasted link that names a playlist is of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlaylistLink {
+    /// The playlist of this id.
+    Playlist(String),
+    /// A song opened from a playlist: the song's own link, and the
+    /// playlist's, if others can see it.
+    Song {
+        link: String,
+        playlist: Option<String>,
+    },
 }
 
 /// A setting a source offers, on or off; `on` is its default.
@@ -199,6 +224,17 @@ pub trait Source: Send + Sync + 'static {
 
     fn artist(&self, _id: &str, _secret: Option<&str>) -> Result<Artist, String> {
         Err(format!("{} can't look up artists", self.name()))
+    }
+
+    /// What `link` is, if it names one of this source's playlists. Asked
+    /// before [`Source::search`], of sources that take no links too.
+    fn playlist_link(&self, _link: &str) -> Option<PlaylistLink> {
+        None
+    }
+
+    /// The whole playlist `id`, in as few requests as the site allows.
+    fn playlist(&self, _id: &str, _secret: Option<&str>) -> Result<Playlist, String> {
+        Err(format!("{} can't look up playlists", self.name()))
     }
 
     /// Opens song `id` at its beginning. Called on the decode thread, so
@@ -512,6 +548,12 @@ impl Sources {
     /// Whether a source that can play here looks up pasted links.
     pub fn takes_links_here(&self) -> bool {
         (self.0.sources.iter()).any(|s| s.takes_links() && self.ready(s.as_ref()).is_ok())
+    }
+
+    /// What `link` is and whose, if it names a source's playlist (#389): its
+    /// source reads that itself, even where it can't play.
+    pub fn playlist_link(&self, link: &str) -> Option<(&'static str, PlaylistLink)> {
+        (self.0.sources.iter()).find_map(|s| Some((s.id(), s.playlist_link(link)?)))
     }
 
     /// Internet radio stations named like `search` (the popular ones if

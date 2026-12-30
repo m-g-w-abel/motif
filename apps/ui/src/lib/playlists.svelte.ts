@@ -2,6 +2,7 @@ import { contextMenu, type MenuItem } from './contextMenu.svelte';
 import type { EngineClient } from './engine.svelte';
 import type { Picking } from './picking';
 import type { LibraryQuery } from './protocol/LibraryQuery';
+import type { OnlinePlaylist } from './protocol/OnlinePlaylist';
 import type { Playlist } from './protocol/Playlist';
 import type { PlaylistEntry } from './protocol/PlaylistEntry';
 import type { StreamedSong } from './protocol/StreamedSong';
@@ -130,6 +131,20 @@ export class Playlists {
     const added = lacking.length ? await addedPaths(this.engine, lacking.map((t) => details.get(key(t)) ?? streamedSong(t))) : [];
     const paths = tracks.flatMap((t) => (t.source === 'local' ? t.id : canAddStreamed(t) ? added[lacking.indexOf(t)] : []));
     return { paths, streamed: lacking.length };
+  }
+
+  /** Makes a playlist of a source's (#389), or gives the one made before what is new there; `open` shows it. */
+  async importOnline({ source, id, name, songs }: OnlinePlaylist, open: (id: string, name: string) => void) {
+    try {
+      const tracks = songs.filter((s) => !s.left_out).map((s) => s.track);
+      const r = await this.engine.query({ type: 'import_playlist', source, id, name, songs: tracks });
+      if (r.type !== 'playlist_imported') return;
+      const gained = `${r.added} ${r.made ? '' : 'new '}${r.added === 1 ? 'song' : 'songs'}`;
+      const said = r.made ? `Made ${r.name}: ${gained}` : r.added ? `Added ${gained} to ${r.name}` : `Nothing new for ${r.name}`;
+      toasts.show(said, 'info', { label: 'Open', run: () => open(r.id, r.name) });
+    } catch (e) {
+      toasts.show(`Couldn’t add ${name}: ${(e as Error).message}`, 'error');
+    }
   }
 
   async rename(playlist: Playlist) {
