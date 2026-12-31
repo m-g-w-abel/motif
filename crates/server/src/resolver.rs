@@ -1001,12 +1001,19 @@ mod tests {
             .unwrap();
         until("the fix on B", || plays_from(&resolver) == "yt:440").await;
 
-        // What A measures of its file reaches B, before B plays it.
+        // B opens A's song: A measures it, and B has its gain from then on.
         let gain = |library: &Library| library.replay_gain(Path::new(&track.id));
         assert_eq!(gain(&library_b).track_gain, None);
         library_b.take_measured();
         let file = dir_a.join("music").join("a.wav");
-        library_a.measure(vec![file.clone()]);
+        resolver.sources.set_ranking(Ranking::default());
+        let Ok(Playable::File(Source::Stream { open, .. }, _)) = resolver.resolve(&track) else {
+            panic!("streams from A");
+        };
+        let _playing = tokio::task::spawn_blocking(move || open())
+            .await
+            .unwrap()
+            .unwrap();
         until("A's measurement on B", || {
             gain(&library_b).track_gain.is_some()
         })

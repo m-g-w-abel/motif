@@ -1018,7 +1018,9 @@ passed on), when a link comes up and after each library change, and again
   (database version 19) an engine sends what it had measured, and asks each
   linked engine for its catalog once more from the start. On one machine a
   measurement reached the listener 1.2 s after its owner started the song. A
-  song its owner hasn't measured plays at the untagged level until the owner plays it.
+  song its owner hasn't measured is measured there when a linked engine opens
+  it (or downloads it), from the owner's file, unless it is a phone holding
+  its background work; until then it plays at the untagged level.
 
 ### Playing from linked engines (#243, 2026-11-24)
 
