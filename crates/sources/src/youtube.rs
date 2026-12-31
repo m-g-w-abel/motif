@@ -29,7 +29,8 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::{
-    Album, Artist, Item, Playlist, PlaylistLink, SignedIn, Source, Switch, Track, youtube_playlist,
+    Album, Artist, Fetched, Item, Playlist, PlaylistLink, SignedIn, Source, Switch, Track,
+    youtube_playlist,
     ytdlp::{self, Download, Fetches, SignIn, YtDlp},
 };
 
@@ -328,6 +329,19 @@ impl Source for YouTube {
         let (download, skip) = self.song(id, secret)?;
         skipping(download, skip)
     }
+
+    fn fetched(&self, id: &str) -> Option<Fetched> {
+        fetched(&self.fetches, id)
+    }
+}
+
+/// Song `id` of `fetches` for [`Source::fetched`]: what [`skipping`] plays of it.
+pub(crate) fn fetched(fetches: &Fetches<Skip>, id: &str) -> Option<Fetched> {
+    let wait = fetches.fetched(id)?;
+    Some(Box::new(move || {
+        let (download, skip) = wait()?;
+        Some(Arc::new(move || skipping(download.clone(), skip.clone())))
+    }))
 }
 
 /// `download` as the engine opens it, with `skip` skipped.
