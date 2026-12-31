@@ -1,7 +1,8 @@
 # Changelog
 
 New features and notable changes in Motif, newest first (bug fixes are left
-out). Motif has no releases yet, so changes are grouped by phase of the plan.
+out), grouped by phase of the plan. A release's version names its phase: 0.8.1 is
+the second release of phase 8.
 
 ## Phase 8: Streaming
 
