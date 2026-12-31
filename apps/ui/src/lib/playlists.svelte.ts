@@ -8,11 +8,11 @@ import type { PlaylistEntry } from './protocol/PlaylistEntry';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
 import { moveItem } from './reorder';
-import { addedPaths, canAddStreamed, streamedSong } from './streamed';
+import { addedPaths, canAddStreamed, skippedNote, streamedSong } from './streamed';
 import { toasts } from './toast.svelte';
 
 /** Songs to put in a playlist, asked for once one is chosen; `adds`: the streamed of them, as Add to library takes them. */
-export type Songs = Pick<Picking, 'tracks' | 'adds'>;
+export type Songs = Pick<Picking, 'tracks' | 'adds' | 'skipped'>;
 
 /** An id for a playlist or an addition, made here so a retried command finds its earlier self. */
 // crypto.randomUUID needs a secure context, which a phone browsing an engine over http isn't.
@@ -112,25 +112,37 @@ export class Playlists {
       then?.();
       if (tracks instanceof Promise || adds instanceof Promise) toasts.show(`Adding to ${name}…`);
       const [list, details] = await Promise.all([tracks, adds]);
-      const { paths, streamed } = await this.#paths(list, details);
+      const { paths, streamed, left } = await this.#paths(list, details);
       if (!paths.length) return void toasts.show('No source has these songs, so they can’t go in a playlist');
       await this.engine.query(query(paths));
-      const left = list.length - paths.length;
       const without = left ? `; ${left} ${left === 1 ? 'isn’t' : 'aren’t'} on any source` : '';
-      toasts.show(`Added to ${name}${streamed ? ' and your library' : ''}${without}`);
+      toasts.show(`Added to ${name}${streamed ? ' and your library' : ''}${without}${skippedNote(songs.skipped?.())}`);
     } catch (e) {
       toasts.show(`Couldn’t add to ${name}: ${(e as Error).message}`, 'error');
     }
   }
 
-  /** The library paths of `tracks`, in order, once the `streamed` of them are in it; those nothing plays are left out. */
+  /**
+   * The library paths of `tracks`, in order, once the `streamed` of them are in it; those nothing plays are `left` out, and
+   * so is a song that comes again (a single and the album it is on): the same path, or a recording key in common. A shared
+   * title isn't enough: it may be a live version.
+   */
   async #paths(tracks: TrackRef[], adds: StreamedSong[]) {
     const key = (t: TrackRef) => `${t.source}\n${t.id}`;
     const details = new Map(adds.map((s) => [key(s.track), s]));
     const lacking = tracks.filter(canAddStreamed);
     const added = lacking.length ? await addedPaths(this.engine, lacking.map((t) => details.get(key(t)) ?? streamedSong(t))) : [];
-    const paths = tracks.flatMap((t) => (t.source === 'local' ? t.id : canAddStreamed(t) ? added[lacking.indexOf(t)] : []));
-    return { paths, streamed: lacking.length };
+    const seen = new Set<string>();
+    let left = 0;
+    const paths = tracks.flatMap((t) => {
+      const path = t.source === 'local' ? t.id : canAddStreamed(t) ? added[lacking.indexOf(t)] : null;
+      if (path === null) return (left++, []);
+      const ids = [path, ...Object.entries(t.keys).flatMap(([kind, id]) => (id ? `${kind}:${id}` : []))];
+      const again = ids.some((id) => seen.has(id));
+      ids.forEach((id) => seen.add(id));
+      return again ? [] : path;
+    });
+    return { paths, streamed: lacking.length, left };
   }
 
   /** Makes a playlist of a source's (#389), or gives the one made before what is new there; `open` shows it. */

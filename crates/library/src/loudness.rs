@@ -139,6 +139,8 @@ fn measure_one(shared: &Shared, path: &Path) {
                 params![hash, text],
             )?;
         }
+        // Linked engines get it with the catalog.
+        shared.update(|s| s.loudness += 1);
         shared.measured.store(true, Ordering::Relaxed);
         Ok(())
     };

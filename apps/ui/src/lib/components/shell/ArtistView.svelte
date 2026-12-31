@@ -173,34 +173,42 @@
     }
     return songs;
   }
+  /** `streamsOf` a pick among several: one that can't be looked up (`failed`) doesn't lose the others. Keeps in `skipped` those without songs. */
+  async function foundOf(card: AlbumPick, failed: Error[], skipped: Set<AlbumPick>): Promise<StreamedSong[]> {
+    const songs = await streamsOf(card).catch((e: Error) => (failed.push(e), []));
+    if (card.release && !songs.length) skipped.add(card);
+    else skipped.delete(card);
+    return songs;
+  }
   /** The songs of `picks`, album by album: the library's, and those it lacks as sources stream them. */
-  async function songsOf(picks: AlbumPick[]): Promise<TrackRef[]> {
+  async function songsOf(picks: AlbumPick[], skipped = new Set<AlbumPick>()): Promise<TrackRef[]> {
     const songs: TrackRef[] = [];
-    // One that can't be looked up doesn't lose the others, or the songs the library has.
     const failed: Error[] = [];
     // One at a time: each online one asks the sources.
     for (const card of picks) {
       const mine = card.album && (await engine.query({ type: 'album_tracks', albums: [card.album.key], sort: [], filter: library.scope() }));
       const rows = mine?.type === 'tracks' ? mine.tracks.map((details) => ({ track: details.track, details })) : [];
-      songs.push(...withMissing(rows, await streamsOf(card).catch((e: Error) => (failed.push(e), []))).map((r) => r.track));
+      songs.push(...withMissing(rows, await foundOf(card, failed, skipped)).map((r) => r.track));
     }
     if (!songs.length) throw failed[0] ?? new Error(picks.length === 1 ? `No source plays “${picks[0].title}” now` : 'No source plays these albums now');
     return songs;
   }
-  async function addsOf(picks: AlbumPick[]) {
+  async function addsOf(picks: AlbumPick[], skipped: Set<AlbumPick>) {
     const songs: StreamedSong[] = [];
     const failed: Error[] = [];
-    for (const card of picks) songs.push(...(await streamsOf(card).catch((e: Error) => (failed.push(e), []))));
+    for (const card of picks) songs.push(...(await foundOf(card, failed, skipped)));
     if (!songs.length && failed.length) throw failed[0];
     return songs;
   }
   const also = $derived.by((): AlsoPicked => {
     const picks = ordered(pickedAlbums);
+    const skipped = new Set<AlbumPick>();
     return {
       count: picks.length,
       total: cards.length,
-      tracks: () => songsOf(picks),
-      adds: picks.some((c) => c.release) ? () => addsOf(picks) : undefined,
+      tracks: () => songsOf(picks, skipped),
+      adds: picks.some((c) => c.release) ? () => addsOf(picks, skipped) : undefined,
+      skipped: () => [...skipped].map((c) => c.title),
       pickAll: (on) => (pickedAlbums = on ? span(cardAt, 0, cards.length - 1) : new Map()),
     };
   });

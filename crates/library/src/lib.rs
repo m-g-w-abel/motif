@@ -83,6 +83,8 @@ pub(crate) struct Shared {
     streams: Mutex<HashSet<String>>,
     /// Songs to measure if they are opened as a stream ([`Library::ask_streams`]).
     asked: Mutex<HashSet<String>>,
+    /// Whether background work is held ([`Library::hold_background`]).
+    background_held: AtomicBool,
     /// Held while a file is decoded for its loudness: one at a time.
     decoding: Mutex<()>,
     /// Set when a measurement is cached, until [`Library::take_measured`].
@@ -148,6 +150,7 @@ impl Library {
             unmeasurable: Mutex::default(),
             streams: Mutex::default(),
             asked: Mutex::default(),
+            background_held: AtomicBool::new(false),
             decoding: Mutex::default(),
             measured: AtomicBool::new(false),
             lrclib_failed: Mutex::default(),
@@ -168,9 +171,11 @@ impl Library {
         Ok(library)
     }
 
-    /// Holds (or lets go of) background work: audio hashing and thumbnails.
+    /// Holds (or lets go of) background work: audio hashing, thumbnails and
+    /// measuring what linked engines play ([`Self::measure_served`]).
     /// Scans still run. Safe to repeat.
     pub fn hold_background(&self, held: bool) {
+        (self.shared.background_held).store(held, Ordering::Relaxed);
         let _ = self.scanner.send(scan::Request::Hold(held));
     }
 
@@ -807,6 +812,14 @@ impl Library {
     /// thread; [`Self::take_measured`] says when one is cached.
     pub fn measure(&self, paths: Vec<PathBuf>) {
         loudness::request(&self.shared, paths);
+    }
+
+    /// [`Self::measure`]s a file a linked engine opened, which gets the result
+    /// with the catalog; not while background work is held. Safe to repeat.
+    pub fn measure_served(&self, path: &Path) {
+        if !self.shared.background_held.load(Ordering::Relaxed) {
+            self.measure(vec![path.to_owned()]);
+        }
     }
 
     /// Notes that the songs called `keys` are to be measured once opened, if

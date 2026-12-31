@@ -21,7 +21,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Source, online::client};
+use crate::{Fetched, Source, kept::Kept, online::client, ytdlp::Fetches};
 
 /// The source's id: [`protocol::TrackRef::source`] of servers' songs.
 pub const ID: &str = "server";
@@ -68,16 +68,21 @@ pub struct Servers {
     refreshed: Mutex<HashMap<String, Result<u32, String>>>,
     /// Album walks of servers that list no songs without a search.
     walks: Mutex<HashMap<String, Walked>>,
+    /// The songs being measured, fetched whole ([`Source::fetch_whole`]);
+    /// `None` where nothing is kept.
+    fetches: Option<Fetches<(), Kept>>,
 }
 
 impl Servers {
-    /// The servers kept in `file`.
+    /// The servers kept in `file`, songs fetched into a folder beside it.
     pub(crate) fn open(file: Option<PathBuf>) -> Self {
         let list = (file.as_ref())
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let songs = file.as_ref().map(|f| f.with_file_name("sources"));
         Self {
+            fetches: songs.map(|dir| Fetches::new(dir.join("servers"))),
             file,
             list: Mutex::new(list),
             ..Default::default()
@@ -241,6 +246,47 @@ impl Source for Servers {
     }
 
     fn open(&self, id: &str, _: Option<&str>) -> io::Result<Opened> {
+        self.play(id, self.remote(id)?)
+    }
+
+    fn fetch_whole(&self, id: &str) {
+        if let Err(err) = self.remote(id).and_then(|file| self.keep(id, file)) {
+            tracing::debug!(%err, "a server's song isn't kept; it is read as it plays");
+        }
+    }
+
+    fn fetched(&self, id: &str) -> Option<Fetched> {
+        let wait = self.fetches.as_ref()?.fetched(id)?;
+        Some(Box::new(move || {
+            let (kept, ()) = wait()?;
+            Some(std::sync::Arc::new(move || {
+                Ok(Opened::Bytes(Box::new(kept.reader())))
+            }))
+        }))
+    }
+}
+
+impl Servers {
+    /// Song `id` from the file it is being fetched into, if it is, else from
+    /// its server.
+    fn play(&self, id: &str, file: RemoteFile) -> io::Result<Opened> {
+        let held = self.fetches.as_ref().and_then(|f| f.held(id));
+        Ok(Opened::Bytes(match held {
+            Some((kept, ())) => Box::new(kept.reader()),
+            None => Box::new(Remote::open(file)?),
+        }))
+    }
+
+    /// Fetches song `id` whole from now on, unless it is being already.
+    fn keep(&self, id: &str, file: RemoteFile) -> io::Result<()> {
+        if let Some(fetches) = &self.fetches {
+            fetches.get(id, |path| Ok((Kept::start(file, path)?, ())))?;
+        }
+        Ok(())
+    }
+
+    /// Where song `id` (`<server>:<its id there>`) is read from.
+    fn remote(&self, id: &str) -> io::Result<RemoteFile> {
         let missing = |why: &str| io::Error::new(io::ErrorKind::NotFound, why.to_owned());
         let (server, song) = id
             .split_once(':')
@@ -261,7 +307,7 @@ impl Source for Servers {
                 Some(jellyfin_auth(&server.id, jellyfin_token(&secret))),
             ),
         };
-        Ok(Opened::Bytes(Box::new(Remote::open(url, auth)?)))
+        Ok(RemoteFile { url, auth })
     }
 }
 
@@ -733,60 +779,94 @@ fn unix_time(iso: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + min * 60 + s)
 }
 
-/// A song's file on a server, read with range requests so it seeks.
-struct Remote {
-    url: String,
-    auth: Option<String>,
-    len: u64,
-    at: u64,
-    body: Option<reqwest::blocking::Response>,
+/// A song's file on a server.
+#[derive(Clone)]
+pub(crate) struct RemoteFile {
+    pub url: String,
+    pub auth: Option<String>,
 }
 
-impl Remote {
-    fn open(url: String, auth: Option<String>) -> io::Result<Self> {
-        let mut remote = Self {
-            url,
-            auth,
-            len: 0,
-            at: 0,
-            body: None,
-        };
-        let (body, len) = remote.request()?;
-        (remote.body, remote.len) = (Some(body), len);
-        Ok(remote)
-    }
+/// A server's answer to being asked for a file from some byte on.
+pub(crate) struct Part {
+    pub body: reqwest::blocking::Response,
+    /// Where in the file `body` starts: 0 if the server ignored the range.
+    pub at: u64,
+    pub ranges: bool,
+    /// The whole file's length.
+    pub len: u64,
+}
 
-    /// The file from `self.at`, and its whole length.
-    fn request(&self) -> io::Result<(reqwest::blocking::Response, u64)> {
+impl RemoteFile {
+    /// The file from byte `at` on.
+    pub(crate) fn from(&self, at: u64) -> io::Result<Part> {
         let mut request = client().map_err(io::Error::other)?.get(&self.url);
-        request = request.header(RANGE, format!("bytes={}-", self.at));
+        request = request.header(RANGE, format!("bytes={at}-"));
         if let Some(auth) = &self.auth {
             request = request.header(AUTHORIZATION, auth);
         }
-        let mut response = request.send().map_err(|e| io::Error::other(said(e)))?;
-        let status = response.status();
+        let body = request.send().map_err(|e| io::Error::other(said(e)))?;
+        let status = body.status();
         // Subsonic says why it won't in JSON, with 200.
-        let kind = response
+        let kind = body
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok());
         if !status.is_success() || kind.is_some_and(|t| t.contains("json") || t.contains("xml")) {
             return Err(io::Error::other(format!("the server answered {status}")));
         }
-        let total = (response.headers().get(CONTENT_RANGE))
+        let total = (body.headers().get(CONTENT_RANGE))
             .and_then(|v| v.to_str().ok()?.rsplit('/').next()?.parse().ok());
-        let len = match (status.as_u16(), total) {
-            (206, Some(total)) => total,
+        let (at, ranges, len) = match (status.as_u16(), total) {
+            (206, Some(total)) => (at, true, total),
             _ => {
-                let len = response.content_length().ok_or_else(|| {
+                let len = body.content_length().ok_or_else(|| {
                     io::Error::other("the server sent no length; can't play or seek it")
                 })?;
-                // No ranges: the whole file again, read up to where it was.
-                io::copy(&mut (&mut response).take(self.at), &mut io::sink())?;
-                len
+                (0, false, len)
             }
         };
-        Ok((response, len))
+        Ok(Part {
+            body,
+            at,
+            ranges,
+            len,
+        })
+    }
+}
+
+/// A song's file on a server, read with range requests so it seeks.
+pub(crate) struct Remote {
+    file: RemoteFile,
+    len: u64,
+    at: u64,
+    body: Option<reqwest::blocking::Response>,
+}
+
+impl Remote {
+    fn open(file: RemoteFile) -> io::Result<Self> {
+        let Part { body, len, .. } = file.from(0)?;
+        Ok(Self {
+            body: Some(body),
+            ..Self::new(file, len)
+        })
+    }
+
+    /// `file`, known to be `len` bytes long, asked for at the first read.
+    pub(crate) fn new(file: RemoteFile, len: u64) -> Self {
+        Self {
+            file,
+            len,
+            at: 0,
+            body: None,
+        }
+    }
+
+    /// The file from `self.at`.
+    fn request(&self) -> io::Result<reqwest::blocking::Response> {
+        let Part { mut body, at, .. } = self.file.from(self.at)?;
+        // No ranges: the whole file again, read up to where it was.
+        io::copy(&mut (&mut body).take(self.at - at), &mut io::sink())?;
+        Ok(body)
     }
 }
 
@@ -797,7 +877,7 @@ impl Read for Remote {
         }
         let body = match &mut self.body {
             Some(body) => body,
-            None => self.body.insert(self.request()?.0),
+            None => self.body.insert(self.request()?),
         };
         let read = body.read(buf)?;
         self.at += read as u64;
@@ -982,6 +1062,11 @@ pub(crate) mod tests {
         })
     }
 
+    fn remote(url: &str, auth: Option<String>) -> io::Result<Remote> {
+        let url = url.to_owned();
+        Remote::open(RemoteFile { url, auth })
+    }
+
     /// The 440 Hz tone a server streams, decoded as the engine would, with
     /// a seek there and back as decoders' probes do.
     fn plays_a_tone(open: impl Fn() -> io::Result<Remote> + Send + Sync + 'static) {
@@ -1061,7 +1146,7 @@ pub(crate) mod tests {
         // No host: a sign-in can't be read, so it can't play.
         assert!(servers.open(&format!("{}:s0", server.id), None).is_err());
         let url = subsonic_url(&server, &token, "stream", "id=s0&format=raw");
-        plays_a_tone(move || Remote::open(url.clone(), None));
+        plays_a_tone(move || remote(&url, None));
     }
 
     #[test]
@@ -1138,11 +1223,57 @@ pub(crate) mod tests {
         assert_eq!(track.added, Some(1_709_294_400));
         let auth = jellyfin_auth(&server.id, jellyfin_token(&secret));
         let stream = format!("{url}/Audio/j1/stream?static=true");
-        plays_a_tone(move || Remote::open(stream.clone(), Some(auth.clone())));
+        plays_a_tone(move || remote(&stream, Some(auth.clone())));
         assert!(
-            Remote::open(format!("{url}/Audio/j1/stream"), None).is_err(),
+            remote(&format!("{url}/Audio/j1/stream"), None).is_err(),
             "signed out"
         );
+    }
+
+    #[test]
+    fn a_song_fetched_whole_plays_and_is_measured_from_one_download() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let url = serve(move |_, _, _, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (200, "audio/wav", crate::tone::wav(440.0))
+        });
+        let dir = std::env::temp_dir().join(format!("motif-served-{}", std::process::id()));
+        // What a crash left goes at the next start.
+        let folder = dir.join("sources/servers");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("0"), "left").unwrap();
+        let servers = Servers::open(Some(dir.join("servers.json")));
+        assert!(!folder.exists());
+        let file = RemoteFile { url, auth: None };
+        let read = |opened: Opened| {
+            let Opened::Bytes(mut bytes) = opened else {
+                panic!("bytes")
+            };
+            let mut all = Vec::new();
+            bytes.read_to_end(&mut all).unwrap();
+            all
+        };
+        let tone = crate::tone::wav(440.0);
+        assert_eq!(read(servers.play("nd:7", file.clone()).unwrap()), tone);
+        assert!(servers.fetched("nd:7").is_none(), "read as it plays");
+        assert!(!folder.exists(), "and written nowhere");
+
+        for _ in 0..2 {
+            servers.keep("nd:7", file.clone()).unwrap();
+            assert_eq!(read(servers.play("nd:7", file.clone()).unwrap()), tone);
+        }
+        let open = servers.fetched("nd:7").unwrap()().expect("whole");
+        assert_eq!(read(open().unwrap()), tone);
+        let asked = asked.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(asked, 2, "once as it played, once to keep");
+        // Only the last three stay.
+        drop(open);
+        for id in ["nd:8", "nd:9", "nd:10"] {
+            servers.keep(id, file.clone()).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1207,7 +1338,7 @@ pub(crate) mod tests {
         };
         let listed = subsonic_songs(&server, "secret-token", &mut None).unwrap_err();
         let url = subsonic_url(&server, "secret-token", "stream", "id=1");
-        let streamed = Remote::open(url, None).err().unwrap().to_string();
+        let streamed = remote(&url, None).err().unwrap().to_string();
         for said in [listed, streamed] {
             assert!(
                 !said.contains("secret-token") && !said.contains("t="),
@@ -1219,7 +1350,7 @@ pub(crate) mod tests {
     #[test]
     fn a_stream_with_no_length_is_refused_rather_than_played_as_nothing() {
         let url = serve(|_, _, _, _| (200, "audio/unsized", crate::tone::wav(440.0)));
-        let refused = Remote::open(format!("{url}/song"), None).err().unwrap();
+        let refused = remote(&format!("{url}/song"), None).err().unwrap();
         assert!(refused.to_string().contains("no length"), "{refused}");
     }
 

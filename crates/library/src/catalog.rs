@@ -3,7 +3,8 @@
 //! `tracks` with the owner's key in `device`. A catalog belongs to its owner,
 //! so it isn't merged: the owner numbers every change to its tracks
 //! (`tracks.version`, `catalog_gone` for deletions, triggers in db.rs) and
-//! sends the changes after the last one the other has seen ([`Seen`]); a
+//! sends the changes after the last one the other has seen ([`Seen`]),
+//! with what it measured of a track's loudness (measuring is a change too); a
 //! new library (another `epoch`) starts again from nothing. The same audio
 //! on several engines is one track: every other copy is `shadowed`, a local
 //! copy winning, then the smallest key.
@@ -53,6 +54,19 @@ pub struct CatalogTrack {
     pub rg_album_gain: Option<f64>,
     pub rg_album_peak: Option<f64>,
     pub added: Option<i64>,
+    /// What its owner measured of its audio, kept by `audio_hash` in
+    /// `loudness`, not in [`COLUMNS`]. Missing from engines up to 0.8.1,
+    /// which read past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured: Option<Loudness>,
+}
+
+/// A row of `loudness` (loudness.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Loudness {
+    /// `None` if silent.
+    pub lufs: Option<f64>,
+    pub peak: f64,
 }
 
 /// Change `version` of the owner's catalog: its track `id` is now `track`,
@@ -155,16 +169,22 @@ impl Library {
         };
         // Missing and damaged files are gone as far as other engines go.
         let mut stmt = conn.prepare(&format!(
-            "SELECT version, id, missing = 1 OR problem IS NOT NULL, {COLUMNS} FROM tracks
+            "SELECT version, id, missing = 1 OR problem IS NOT NULL, lufs, peak, {COLUMNS}
+             FROM tracks LEFT JOIN loudness ON hash = audio_hash
              WHERE device = '' AND version > ?1 ORDER BY version LIMIT ?2"
         ))?;
         let mut changes = stmt
             .query_map(params![since, limit], |r| {
                 let gone: bool = r.get(2)?;
+                let (lufs, peak): (_, Option<f64>) = (r.get(3)?, r.get(4)?);
+                let track = CatalogTrack {
+                    measured: peak.map(|peak| Loudness { lufs, peak }),
+                    ..track(r, 5)?
+                };
                 Ok(Change {
                     version: r.get::<_, i64>(0)? as u64,
                     id: r.get(1)?,
-                    track: if gone { None } else { Some(track(r, 3)?) },
+                    track: (!gone).then_some(track),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -196,7 +216,7 @@ impl Library {
             return Err(Error::Other("a catalog needs its engine".into()));
         }
         page.changes.sort_by_key(|c| c.version);
-        let mut changed = false;
+        let (mut changed, mut measured) = (false, false);
         {
             let conn = self.db();
             let tx = crate::db::write_tx(&conn)?;
@@ -231,6 +251,13 @@ impl Library {
                 let hash = t.audio_hash.clone().filter(|h| !h.is_empty());
                 upsert(&tx, &path, device, &t)?;
                 if let Some(hash) = hash {
+                    if let Some(Loudness { lufs, peak }) = t.measured {
+                        // One known here already is of the same audio.
+                        measured |= tx.execute(
+                            "INSERT OR IGNORE INTO loudness (hash, lufs, peak) VALUES (?1, ?2, ?3)",
+                            params![hash, lufs, peak],
+                        )? > 0;
+                    }
                     crate::downloads::source_hashed(&tx, &path, &hash)?;
                 }
             }
@@ -239,6 +266,10 @@ impl Library {
                 params![device, page.epoch, version as i64],
             )?;
             tx.commit()?;
+        }
+        if measured {
+            // The engine looks up the gain of what plays, and of what is next, again.
+            (self.shared.measured).store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if changed {
             self.shared.update(|s| s.revision += 1);
@@ -564,6 +595,7 @@ pub(crate) fn track(r: &Row<'_>, at: usize) -> rusqlite::Result<CatalogTrack> {
         rg_album_gain: r.get(at + 22)?,
         rg_album_peak: r.get(at + 23)?,
         added: r.get(at + 24)?,
+        measured: None,
     })
 }
 
@@ -920,6 +952,131 @@ mod tests {
                 .is_empty(),
             "up to date"
         );
+    }
+
+    impl Engine {
+        fn measured(&self, hash: &str, lufs: f64) {
+            self.library
+                .db()
+                .execute(
+                    "INSERT OR REPLACE INTO loudness (hash, lufs, peak) VALUES (?1, ?2, 0.5)",
+                    params![hash, lufs],
+                )
+                .unwrap();
+        }
+
+        /// The gain here of `owner`'s track `title`.
+        fn gain_of(&self, owner: &Engine, title: &str) -> protocol::ReplayGain {
+            let path = format!("remote:{}:{}", owner.key, id(owner, title));
+            self.library.replay_gain(std::path::Path::new(&path))
+        }
+    }
+
+    #[test]
+    fn a_measurement_reaches_linked_engines_as_one_change_and_a_tag_wins() {
+        let a = engine("a", &[("A1", Some("h1")), ("A2", Some("h2")), ("A3", None)]);
+        let b = engine("b", &[]);
+        a.measured("h1", -10.0);
+        give(&a, &b);
+        let first = b.gain_of(&a, "A1");
+        assert_eq!(
+            (first.track_gain, first.track_peak),
+            (Some(-8.0), Some(0.5))
+        );
+        assert_eq!(first.album_gain, None, "not every track is known");
+        assert_eq!(b.gain_of(&a, "A2").track_gain, None);
+        assert!(b.library.take_measured(), "the engine looks again");
+
+        // Measured later: only that track is sent again.
+        a.measured("h2", -12.0);
+        a.sql("UPDATE tracks SET rg_track_gain = -3 WHERE title = 'A3'");
+        let seen = b.library.catalog_seen("a").unwrap();
+        let page = a.library.catalog_page(&seen, 100).unwrap();
+        let sent: Vec<_> = (page.changes.iter())
+            .map(|c| c.track.as_ref().unwrap().title.as_deref().unwrap())
+            .collect();
+        assert_eq!(sent, ["A2", "A3"]);
+        give(&a, &b);
+        assert_eq!(b.gain_of(&a, "A2").track_gain, Some(-6.0));
+        assert!(b.gain_of(&a, "A1").album_gain.is_some(), "all are known");
+
+        a.sql("UPDATE tracks SET rg_track_gain = -1 WHERE title = 'A1'");
+        give(&a, &b);
+        assert_eq!(b.gain_of(&a, "A1").track_gain, Some(-1.0), "its tag");
+    }
+
+    #[test]
+    fn a_measurement_isnt_passed_back_and_forth() {
+        // The same audio on both: what B hears of it, it also has to tell.
+        let a = engine("a", &[("A1", Some("h1"))]);
+        let b = engine("b", &[("B1", Some("h1"))]);
+        meet(&a, &b);
+        a.measured("h1", -10.0);
+        meet(&a, &b);
+        meet(&a, &b);
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let seen = to.library.catalog_seen(&from.key).unwrap();
+            let page = from.library.catalog_page(&seen, 100).unwrap();
+            assert!(page.changes.is_empty(), "{page:?}");
+        }
+        let own = b.library.replay_gain(std::path::Path::new(&b.path("B1")));
+        assert_eq!(own.track_gain, Some(-8.0), "B needn't measure its copy");
+    }
+
+    #[test]
+    fn engines_from_before_measurements_were_sent_still_share_catalogs() {
+        let a = engine("a", &[("A1", Some("h1")), ("A2", Some("h2"))]);
+        a.measured("h1", -10.0);
+        let page = a.library.catalog_page(&Seen::default(), 100).unwrap();
+        let mut json = serde_json::to_value(&page).unwrap();
+        let tracks = json["changes"].as_array_mut().unwrap();
+        // A1 is the last change, as it was measured after they were added.
+        assert_eq!(tracks[0]["track"].get("measured"), None, "nothing to say");
+        // An old engine reads past the field, as serde does by default...
+        assert_eq!(tracks[1]["track"]["measured"]["lufs"], -10.0);
+        // ... and sends none.
+        (tracks[1]["track"].as_object_mut().unwrap()).remove("measured");
+        let b = engine("b", &[]);
+        b.library
+            .merge_catalog("a", serde_json::from_value(json).unwrap())
+            .unwrap();
+        assert_eq!(b.shown().len(), 2);
+        assert_eq!(b.gain_of(&a, "A1").track_gain, None);
+    }
+
+    #[test]
+    fn upgrading_either_engine_sends_what_was_measured_before() {
+        // Both had shared everything but measurements, in version 18.
+        let old = |e: &Engine| e.sql("PRAGMA user_version = 18");
+        let reopen = |e: &mut Engine| {
+            e.library = Library::open(&e.dir).unwrap();
+            e.library.set_device(&e.key).unwrap();
+        };
+        let shared = || {
+            let a = engine("a", &[("A1", Some("h1")), ("A2", Some("h2"))]);
+            let b = engine("b", &[]);
+            a.measured("h1", -10.0);
+            give(&a, &b);
+            b.sql("DELETE FROM loudness");
+            old(&a);
+            old(&b);
+            (a, b)
+        };
+        // The owner upgrades last: only what it measured is sent.
+        let (mut a, b) = shared();
+        let seen = b.library.catalog_seen("a").unwrap();
+        reopen(&mut a);
+        let page = a.library.catalog_page(&seen, 100).unwrap();
+        assert_eq!(page.changes.len(), 1);
+        give(&a, &b);
+        assert_eq!(b.gain_of(&a, "A1").track_gain, Some(-8.0));
+
+        // The listener upgrades last: it asks for the catalog once more.
+        let (a, mut b) = shared();
+        reopen(&mut b);
+        give(&a, &b);
+        assert_eq!(b.gain_of(&a, "A1").track_gain, Some(-8.0));
+        assert_eq!(b.shown().len(), 2);
     }
 
     #[test]

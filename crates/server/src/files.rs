@@ -289,6 +289,10 @@ async fn answer(
             }
             return Ok((remote.len, bytes));
         }
+        // The first range of a song is one opened, not read on or seeked.
+        if range.offset == 0 {
+            library.measure_served(&song.file.path);
+        }
         let mut file = std::fs::File::open(song.file.path)?;
         let size = file.metadata()?.len();
         file.seek(SeekFrom::Start(range.offset))?;
@@ -379,6 +383,9 @@ async fn encode(
         let Some(song) = Song::find(&library, &store, opus.id) else {
             return refuse(&mut send, "not on this engine");
         };
+        if matches!(song.held, Held::Here) {
+            library.measure_served(&song.file.path);
+        }
         let codec = song.file.codec.as_deref();
         let kbps = match (
             &song.held,
@@ -2292,6 +2299,32 @@ pub(crate) mod tests {
         let (_, read) = blocking(stream, |r| read_at(r, 10 * CHUNK, 10)).await;
         let err = read.expect_err("read after unlinking");
         assert!(err.to_string().contains("not linked"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_song_opened_elsewhere_is_measured_here_unless_background_work_is_held() {
+        let files = [("a.wav", wav(2)), ("b.wav", wav(3))];
+        let (library, dir) = library("served-loud", &files).await;
+        let (owner, reader) = pair(library.clone(), None).await;
+        let measured = |id| {
+            let file = library.own_file(id).unwrap();
+            library.replay_gain(&file.path).track_gain.is_some()
+        };
+        let (a, b) = (ids(&library)[0], ids(&library)[1]);
+
+        library.hold_background(true);
+        open(&owner, &reader, a).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!measured(a), "a phone in the background is left alone");
+
+        library.hold_background(false);
+        open(&owner, &reader, a).await.unwrap();
+        until("measured as its ranges are read", || measured(a)).await;
+        assert!(!measured(b), "only the song opened");
+        let locate = locate_at(&owner, &reader);
+        dialled(&owner, locate, b, Quality::Opus256).await.unwrap();
+        until("measured as it is encoded", || measured(b)).await;
         let _ = std::fs::remove_dir_all(dir);
     }
 
