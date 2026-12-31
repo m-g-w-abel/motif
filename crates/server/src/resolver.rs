@@ -1068,7 +1068,8 @@ mod tests {
         let gain = |library: &Library| library.replay_gain(Path::new(&track.id));
         assert_eq!(gain(&library_b).track_gain, None);
         library_b.take_measured();
-        let file = dir_a.join("music").join("a.wav");
+        // As its library has it: the temporary folder is a link on macOS.
+        let file = dir_a.join("music").join("a.wav").canonicalize().unwrap();
         resolver.sources.set_ranking(Ranking::default());
         let Ok(Playable::File(Source::Stream { open, .. }, _)) = resolver.resolve(&track) else {
             panic!("streams from A");
