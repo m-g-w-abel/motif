@@ -14,6 +14,7 @@
   import type { MenuItem } from '../../contextMenu.svelte';
   import { albumMenu, playTracks, queueTracks } from '../../menus';
   import { keyPicking } from '../../picking';
+  import { streamedSong } from '../../streamed';
   import type { SortRule } from '../../protocol/SortRule';
   import type { ViewMode } from '../../viewOptions';
   import { inSelection, ordered, span, toggle, type ItemAt } from '../../selection';
@@ -85,6 +86,8 @@
     here?: boolean;
     /** Some of its songs are streamed (#376). */
     streamed?: boolean;
+    /** The sources those stream from. */
+    sources?: string[];
     art?: string | null;
     /** For the placeholder artwork when there is no real artwork. */
     track?: TrackRef;
@@ -245,6 +248,7 @@
     views.picking = keyPicking(picked, count, albumTracks, {
       toggleAll: () => (picked.size === count ? clear() : selectAll()),
       members: () => ordered(picked).map(memberOf),
+      sources: [...picked.values()].flatMap((p) => card(p.index)?.sources ?? []),
       done: () => (selecting = false),
     });
     return () => (views.picking = null);
@@ -272,7 +276,9 @@
     const keys = keysFor(album);
     const download = downloads.items(keys.map(memberOf));
     if (items !== 'playlists') {
-      return albumMenu(engine, { ...album, streamed: streamedIn(album) }, () => playAll(album), () => albumTracks(keys), keys.length, goToArtist, download);
+      const from = inSelection(picked, album.key) ? [...picked.values()].flatMap((p) => card(p.index)?.sources ?? []) : album.sources;
+      const save = downloads.saves.items(async () => (await albumTracks(keys)).map(streamedSong), from);
+      return albumMenu(engine, { ...album, streamed: streamedIn(album) }, () => playAll(album), () => albumTracks(keys), keys.length, goToArtist, [...download, ...save]);
     }
     const label = keys.length > 1 ? `${keys.length} playlists` : album.title;
     const queue: MenuItem[] = engine.guest

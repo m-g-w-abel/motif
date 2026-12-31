@@ -6,7 +6,7 @@
   import { deviceRows, REACH_LABELS } from '../../devices';
   import { HELP_URL, openUrl } from '../../openUrl';
   import { runItem, type MenuItem } from '../../contextMenu.svelte';
-  import { pickActions, runPick, type PickAction, type Picking } from '../../picking';
+  import { pickActions, runPick, toSave, type PickAction, type Picking } from '../../picking';
   import { removeItems } from '../../streamed';
   import type { TrackRef } from '../../protocol/TrackRef';
   import { markActions, type MarkAction } from '../../ratings';
@@ -60,7 +60,7 @@
     if (!more || !shown) return [];
     const on = shown.picking;
     const done = (item: MenuItem): MenuItem => ({ ...item, items: item.items?.map(done), run: () => (item.run(), on.done()) });
-    return [...(on.members ? downloads.items(on.members()) : downloads.songItems(picked)), ...removeItems(engine, picked)].map(done);
+    return [...(on.members ? downloads.items(on.members()) : downloads.songItems(picked)), ...downloads.saves.items(() => toSave(on), on.sources), ...removeItems(engine, picked)].map(done);
   });
   const MARK_LABELS: Record<MarkAction, string> = { love: 'Love', unlove: 'Unlove', clear: 'Clear rating' };
 

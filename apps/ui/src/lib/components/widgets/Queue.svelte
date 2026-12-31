@@ -26,7 +26,7 @@
   /** A list context shows this many upcoming tracks until Show all; an album shows all of its own. */
   const PREVIEW = 10;
 
-  const { engine, settings } = getApp();
+  const { engine, settings, downloads } = getApp();
   const app = getApp();
   const goToArtist = (name: string) => openArtist(app, name);
   const queue = $derived(engine.queue);
@@ -136,7 +136,7 @@
       title={item.error ?? undefined}
       onclick={() => engine.run({ type: 'play_item', item_id: item.id })}
       onkeydown={(e) => keydown(e, item, queued)}
-      use:menu={() => queueMenu(engine, item, queued, goToArtist)}
+      use:menu={() => queueMenu(engine, downloads, item, queued, goToArtist)}
     >
       {#if nowPlaying}
         <Artwork track={item.track} size={48} />

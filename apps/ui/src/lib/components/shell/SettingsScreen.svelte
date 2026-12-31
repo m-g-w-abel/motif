@@ -22,8 +22,10 @@
   import type { Settings } from '../../settings.svelte';
   import type { SettingsGroup } from '../../settingsView.svelte';
   import { SYSTEM_THEMES, THEMES, themeById } from '../../themes';
+  import { trackTitle } from '../../format';
   import CopyButton from '../CopyButton.svelte';
   import Icon from '../Icon.svelte';
+  import Ring from '../Ring.svelte';
   import ReorderList from '../ReorderList.svelte';
   import Scrollbar from '../Scrollbar.svelte';
   import ShortcutList from './ShortcutList.svelte';
@@ -46,7 +48,7 @@
 
   // `page`: phones show the list and each group as screens of their own, each fixed to its page; desktop's follows the group.
   const { page }: { page?: 'list' | SettingsGroup } = $props();
-  const { settings, themes, engine, library, settingsView, updates } = getApp();
+  const { settings, themes, engine, library, settingsView, updates, downloads } = getApp();
   /** The page showing now (not one leaving, or one beneath a swipe back), which owns the dialogs and Esc. */
   const active = $derived(page === undefined || page === (settingsView.list ? 'list' : settingsView.group));
   let panel = $state<HTMLElement>();
@@ -885,6 +887,43 @@
             </p>
             {#if status.downloads.error}<p class="status error selectable">{status.downloads.error} <CopyButton text={status.downloads.error} /></p>{/if}
           </div>
+          {#if status.saves}
+            {@const { saves } = downloads}
+            {@const net = engine.pairing?.net}
+            <div class="row">
+              <span class="label">Saved files</span>
+              <p class="status">
+                Save as file, in the menu of songs and albums from sources that allow it, keeps them as files in your first
+                music folder that isn't the download folder, or in Motif Saved in your Music folder if you have none.
+              </p>
+              <p class="status" aria-live="polite">
+                {#if status.saves.waiting}{status.saves.waiting} {status.saves.waiting === 1 ? 'song' : 'songs'} to save{:else}Nothing waiting to be saved{/if}
+              </p>
+              {#if status.saves.waiting && net?.metered && !net.downloads_on_metered}<p class="status">Waiting for Wi-Fi; this network is metered.</p>{/if}
+              {#if status.saves.error}<p class="status error selectable">Trying again: {status.saves.error}</p>{/if}
+              {#if saves.list.length}
+                <ul class="saves">
+                  <!-- shortcut: the first 50; the count above says how many there are. -->
+                  {#each saves.list.slice(0, 50) as { path, song, error } (path)}
+                    {@const share = saves.share(song.track)}
+                    <li>
+                      <span class="what"><b>{trackTitle(song.track)}</b><span class={error ? 'error selectable' : ''}>{error ?? song.track.artist}</span></span>
+                      {#if share !== null}<span aria-label="{Math.round(share * 100)} percent">{Math.round(share * 100)}% <Ring {share} size={16} /></span>{/if}
+                      {#if engine.can('library')}
+                        <button class="icon-button" aria-label="{error ? 'Dismiss' : 'Cancel'}: {trackTitle(song.track)}" title={error ? 'Dismiss' : 'Cancel saving'} onclick={() => saves.cancel([path])}><Icon name="close" size={16} /></button>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+                {#if engine.can('library')}
+                  <div class="actions">
+                    {#if status.saves.failed}<button class="button" onclick={() => void saves.retry()}>Try again</button>{/if}
+                    <button class="button" onclick={() => saves.cancel(saves.list.map((s) => s.path))}>{status.saves.waiting ? 'Cancel all' : 'Dismiss all'}</button>
+                  </div>
+                {/if}
+              {/if}
+            </div>
+          {/if}
         {:else}
           <p class="status">The library isn't available yet.</p>
         {/if}
@@ -1492,6 +1531,30 @@
 {/snippet}
 
 <style>
+  .saves {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    max-height: 20rem;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+
+  .saves li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .saves .what {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+
   .screen {
     display: flex;
     flex-direction: column;

@@ -279,6 +279,12 @@ Desktop builds aren't released yet; build them from source (below).
   streamed songs out again and leaves files alone. A file of the song found later (scanned here, or on a
   linked engine) takes its place, with its favourite, rating, playlist
   entries and plays.
+- **Save as file** keeps online songs and albums as real files in your music
+  folder, from the sources that allow it (the public web archive so far):
+  its best playable file, lossless where offered, with title, artist, album,
+  track number, date and cover written in. It runs in the background, resumes
+  after a lost connection and never overwrites a file; the saved file takes
+  the streamed song's place with its rating, playlists and plays.
 - A **Downloaded** group per device: playlists (following their edits),
   albums, artists (later albums too) and single songs from linked engines
   are downloaded to Music/Motif at the download quality (Opus 256 by

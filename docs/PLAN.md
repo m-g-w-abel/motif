@@ -566,11 +566,22 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
     steps land. It also asks for the rest where the archive hung up, as it
     does on a song paused for two minutes. A concert's FLAC then starts after
     3.7 s and seeks in 0.9 s (8 and 12.5 before).
-  - **Saving as files isn't built:** nothing calls `Source::save` yet. It needs
-    a command and menu item, a job with progress and retries (the Downloaded
-    group's downloader only fetches from linked engines), tags and the cover
-    written into the file, and a place in a library folder, where the scan then
-    retires the streamed song by itself.
+- **Saving as files (2026-12-31):** built once for every source, the Internet
+  Archive first. `Source::saves` says whether a source can and
+  `Source::song_file` which file to fetch; the rest is shared
+  (`crates/sources/src/save.rs`, `crates/library/src/saves.rs`,
+  `crates/server/src/saves.rs`).
+  - Files go to `<artist>/<album>/` in the first library folder (by path)
+    that exists and isn't the download folder; with none, `Music/Motif Saved`
+    is made and added. They are ordinary library files, never of the
+    Downloaded group, so nothing deletes them.
+  - The queue is a table, so it outlasts a restart. One song at a time, into
+    a hidden part file that resumes after a lost connection (retried after
+    2 s, doubling to 60 s), then tags and cover, then the rename. An
+    existing file is never overwritten: a number is added to the name.
+  - A song that can't ever be saved (gone, disk full) stays listed with why, in
+    Settings → Library → Saved files, till tried again or dismissed.
+  - Metered networks wait as downloads do, unless mobile data is allowed.
 
 ## UI rework decisions (2026-11-08)
 

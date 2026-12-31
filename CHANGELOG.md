@@ -6,6 +6,10 @@ the second release of phase 8.
 
 ## Phase 8: Streaming
 
+- **Save as file**: keep online songs and albums as real files in your music
+  folder, tagged and with their cover, from sources that allow it (the public
+  web archive so far). Choose it in the menu of a song or album, or in select
+  mode; Settings → Library → Saved files shows how it is going.
 - **Concert recordings from a public web archive**: Search online now finds
   live shows and other recordings a large public archive keeps for free, as
   albums to play or add to your library, lossless where it has them. Turn it

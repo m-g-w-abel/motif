@@ -5,7 +5,7 @@ import type { Downloadable } from './protocol/Downloadable';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
 import { ordered, type Selection } from './selection';
-import { addPicked } from './streamed';
+import { addPicked, streamedFrom, streamedSong } from './streamed';
 
 /**
  * What select mode acts on, for the phone's select bar (`SelectBar.svelte`),
@@ -23,6 +23,8 @@ export interface Picking {
   members?: () => Downloadable[];
   /** Add to library: the picks' songs the library lacks, which a source streams; absent when it has them all. */
   adds?: () => StreamedSong[] | Promise<StreamedSong[]>;
+  /** The sources its streamed songs come from: some of them may save as files (`toSave`). */
+  sources?: string[];
   /** The titles of picked albums no songs were found for online; known once `tracks` or `adds` have come. */
   skipped?: () => string[];
   /** Delete: takes the picks out of the list (a playlist's entries). */
@@ -75,12 +77,18 @@ export function runPick(id: Exclude<PickAction['id'], 'playlist'>, p: Picking, e
   p.done();
 }
 
+/** The picks' songs that stream, to save as files: those the library lacks as `adds` has them, and those it has. */
+export async function toSave(p: Picking): Promise<StreamedSong[]> {
+  const songs = (await p.tracks()).filter((t) => streamedFrom(t) !== null);
+  return [...((await p.adds?.()) ?? []), ...songs.map(streamedSong)];
+}
+
 /** Picked albums or playlists (by key) as the songs they hold: `songs` fetches those of the keys given, in that order. */
 export function keyPicking(
   picked: Selection<string>,
   count: number,
   songs: (keys: string[]) => Promise<TrackRef[]>,
-  rest: Pick<Picking, 'toggleAll' | 'done' | 'members'>,
+  rest: Pick<Picking, 'toggleAll' | 'done' | 'members' | 'sources'>,
 ): Picking {
   return { count: picked.size, all: !!count && picked.size === count, tracks: () => songs(ordered(picked)), ...rest };
 }
@@ -92,6 +100,7 @@ export interface AlsoPicked {
   total: number;
   tracks: () => Promise<TrackRef[]>;
   adds?: Picking['adds'];
+  sources?: Picking['sources'];
   skipped?: Picking['skipped'];
   /** Picks all of them, or none. */
   pickAll: (on: boolean) => void;
@@ -110,6 +119,7 @@ export function joinPicking(songs: Picking, total: number, also: AlsoPicked): Pi
       return [...new Map(list.map((t) => [`${t.source}\n${t.id}`, t])).values()];
     },
     adds: adds.length ? async () => (await Promise.all(adds.map((f) => f()))).flat() : undefined,
+    sources: [...(songs.sources ?? []), ...(also.sources ?? [])],
     skipped: also.skipped,
     toggleAll: () => {
       if (total && songs.all === all) songs.toggleAll();

@@ -16,7 +16,7 @@
   import type { Downloadable } from '../../protocol/Downloadable';
   import type { TrackFilter } from '../../protocol/TrackFilter';
   import { albumLine, matches } from '../../songs';
-  import { addStreamed, removeItems, removeStreamed, withMissing, type AlbumRow } from '../../streamed';
+  import { addStreamed, removeItems, removeStreamed, streamedSong, withMissing, type AlbumRow } from '../../streamed';
   import { addedNote, editionLabel, releaseRemovable, releaseRows } from '../../albumPage';
   import { plain } from '../../artistPage';
   import type { AlbumPage } from '../../protocol/AlbumPage';
@@ -307,6 +307,7 @@
       : []),
     // Download quality (Download itself is the page's button).
     ...(member && downloadable ? downloads.items([member]).slice(1) : []),
+    ...(view.kind === 'album' || view.kind === 'release' ? downloads.saves.items(all.map((r) => r.streamed ?? streamedSong(r.track))) : []),
     // An album's songs in the library (not the missing ones a source shows), the streamed of them to remove.
     ...(view.kind === 'album' ? removeItems(engine, rows.flatMap((r) => (r.details ? [r.track] : []))) : []),
   ]);

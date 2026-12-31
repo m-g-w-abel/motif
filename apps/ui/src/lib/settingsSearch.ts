@@ -28,6 +28,7 @@ const SETTINGS: { group: SettingsGroup; label: string }[] = [
   { group: 'library', label: 'Music folders' },
   { group: 'library', label: 'Missing songs' },
   { group: 'library', label: 'Downloads' },
+  { group: 'library', label: 'Saved files' },
   { group: 'playback', label: 'Output' },
   { group: 'playback', label: 'ReplayGain' },
   { group: 'playback', label: 'Skip songs that can\'t be reached' },

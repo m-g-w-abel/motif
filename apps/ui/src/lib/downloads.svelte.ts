@@ -6,6 +6,7 @@ import type { Downloadable } from './protocol/Downloadable';
 import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { Quality } from './protocol/Quality';
 import type { TrackRef } from './protocol/TrackRef';
+import { Saves } from './saves.svelte';
 import { toasts } from './toast.svelte';
 
 /** A member's identity, for comparing them. */
@@ -61,6 +62,8 @@ export const trackMembers = (tracks: TrackRef[]): Downloadable[] =>
 /** This device's Downloaded group (#245), kept by its engine: what it keeps copies of from linked engines. */
 export class Downloads {
   members = $state.raw<Downloadable[]>([]);
+  /** Online songs being saved as files, which aren't of the group. */
+  readonly saves: Saves;
   /** Each member's download quality, by member; null follows the setting. */
   qualities = $state.raw(new Map<string, Quality | null>());
   #keys = $derived(new Set(this.members.map(keyOf)));
@@ -83,6 +86,7 @@ export class Downloads {
   constructor(engine: EngineClient, confirm: (title: string, detail: string, action: string) => Promise<boolean> = async () => true) {
     this.engine = engine;
     this.confirm = confirm;
+    this.saves = new Saves(engine);
   }
 
   /** How downloading is going: the folder, what's left and why the last one failed. */
@@ -128,9 +132,11 @@ export class Downloads {
 
   /**
    * A song's own download: how much of it is here while it waits its turn or comes, `here` once it is
-   * (the linked engine's row too, as a playlist lists), null when no member takes it in.
+   * (the linked engine's row too, as a playlist lists), null when no member takes it in. An online song's file being saved shows the same.
    */
   song(track: TrackRef): { kind: 'downloading'; share: number } | { kind: 'here' } | null {
+    const saved = this.saves.share(track);
+    if (saved !== null) return { kind: 'downloading', share: saved };
     const fetching = this.status?.fetching?.find((f) => f.source === track.id);
     const shown = this.#shown.get(track.id) ?? 0;
     if (fetching) {

@@ -42,6 +42,10 @@ export const canAddStreamed = (track: TrackRef) => track.source !== 'local' && t
 export const pickedStreams = (streamed: ((index: number) => StreamedSong | undefined) | undefined, picked: Selection<TrackRef>) =>
   [...picked.values()].flatMap(({ index }) => streamed?.(index) ?? []);
 
+/** Every picked song that streams: those the library lacks as `streamed` has them, the rest as it does. */
+export const pickedOnline = (streamed: ((index: number) => StreamedSong | undefined) | undefined, picked: Selection<TrackRef>) =>
+  [...picked.values()].map(({ index, item }) => streamed?.(index) ?? streamedSong(item));
+
 /** Adds `songs` to the library, where it lacks them; the library's path of each. */
 export async function addedPaths(engine: EngineClient, songs: StreamedSong[]): Promise<string[]> {
   const r = await engine.query({ type: 'add_streamed', songs });

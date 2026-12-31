@@ -27,7 +27,7 @@
   import type { TrackRef } from '../../protocol/TrackRef';
   import { ordered, span, toggle, type ItemAt, type Selection } from '../../selection';
   import { fixedData } from '../../sources.svelte';
-  import { addPicked, addStreamed, removeItems, withMissing } from '../../streamed';
+  import { addPicked, addStreamed, removeItems, streamedFrom, streamedSong, withMissing } from '../../streamed';
   import { viewOptions } from '../../viewOptions';
   import { releaseKey } from '../../views.svelte';
   import Icon from '../Icon.svelte';
@@ -200,6 +200,13 @@
     if (!songs.length && failed.length) throw failed[0];
     return songs;
   }
+  const sourcesIn = ({ album, release }: AlbumPick) => [...(album?.sources ?? []), ...(release?.on.map((at) => at.source) ?? [])];
+  /** Save as files: an album's songs that stream, in the library or not. */
+  const saveCard = (card: AlbumPick) =>
+    downloads.saves.items(async () => {
+      const mine = card.album ? (await songsOf([albumCard(card.album)])).filter((t) => streamedFrom(t) !== null) : [];
+      return [...(await streamsOf(card)), ...mine.map(streamedSong)];
+    }, sourcesIn(card));
   const also = $derived.by((): AlsoPicked => {
     const picks = ordered(pickedAlbums);
     const skipped = new Set<AlbumPick>();
@@ -208,6 +215,7 @@
       total: cards.length,
       tracks: () => songsOf(picks, skipped),
       adds: picks.some((c) => c.release) ? () => addsOf(picks, skipped) : undefined,
+      sources: picks.flatMap(sourcesIn),
       skipped: () => [...skipped].map((c) => c.title),
       pickAll: (on) => (pickedAlbums = on ? span(cardAt, 0, cards.length - 1) : new Map()),
     };
@@ -244,10 +252,10 @@
     const card = releaseCard(release, mark);
     const mine = mark.kind === 'owned' || mark.kind === 'partly' ? mark.album : null;
     const remove = mine ? removeItems(engine, () => songsOf([albumCard(mine)]), mine.streamed) : [];
-    if (!card?.release) return [...open, ...remove];
+    if (!card?.release) return [...open, ...(card ? saveCard(card) : []), ...remove];
     const items: MenuItem[] = [{ label: 'Play', run: () => void playCard(card) }, ...open];
     if (engine.can('library')) items.push({ label: 'Add to library', run: () => void addPicked(engine, streamsOf(card)) });
-    return [...items, ...remove];
+    return [...items, ...saveCard(card), ...remove];
   }
   const markLabel = (mark: Mark) =>
     mark.kind === 'owned' ? 'In your library' : mark.kind === 'partly' ? `${mark.have}/${mark.of} in your library` : mark.kind === 'streamable' ? 'Streams' : 'Nowhere to play';
@@ -350,7 +358,7 @@
                   title: album.title || 'Unknown album',
                   line: `${album.tracks} ${album.tracks === 1 ? 'song' : 'songs'}${album.year ? ` · ${album.year}` : ''}`,
                   art: album.art,
-                  items: () => albumMenu(engine, album, () => void playCard(albumCard(album)), () => songsOf([albumCard(album)]), 1, undefined, downloads.items([{ kind: 'album', album: album.key }])),
+                  items: () => albumMenu(engine, album, () => void playCard(albumCard(album)), () => songsOf([albumCard(album)]), 1, undefined, [...downloads.items([{ kind: 'album', album: album.key }]), ...saveCard(albumCard(album))]),
                   onclick: () => openMine(album),
                 })}
               </li>
