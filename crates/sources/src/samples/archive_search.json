@@ -1,0 +1,100 @@
+{
+ "response": {
+  "numFound": 5,
+  "start": 0,
+  "docs": [
+   {
+    "format": [
+     "Archive BitTorrent",
+     "Metadata",
+     "Unknown"
+    ],
+    "identifier": "GratefulDead_875",
+    "mediatype": "audio",
+    "title": "grateful dead"
+   },
+   {
+    "creator": [
+     "Fritz Kreisler",
+     "Carl Lamson",
+     "Kreisler",
+     "Beethoven"
+    ],
+    "date": "1928-01-01T00:00:00Z",
+    "format": [
+     "24bit Flac",
+     "Archive BitTorrent",
+     "Columbia Peaks",
+     "Item Image",
+     "Item Tile",
+     "JPEG",
+     "JPEG Thumb",
+     "JSON",
+     "Metadata",
+     "PNG",
+     "Spectrogram",
+     "TIFF",
+     "VBR MP3",
+     "Whisper ASR JSON",
+     "ZIP"
+    ],
+    "identifier": "78_rondino-on-the-theme-by-beethoven_fritz-kreisler-carl-lamson-kreisler-beethoven_gbia0448173a",
+    "mediatype": "audio",
+    "title": "RONDINO (On the Theme by Beethoven)"
+   },
+   {
+    "format": [
+     "Archive BitTorrent",
+     "Item Tile",
+     "Metadata",
+     "PNG",
+     "Spectrogram",
+     "VBR MP3"
+    ],
+    "identifier": "miles-davis-kind-of-blue_202611",
+    "mediatype": "audio",
+    "title": "Miles Davis: Kind of Blue"
+   },
+   {
+    "date": "2008-09-09T00:00:00Z",
+    "format": [
+     "Archive BitTorrent",
+     "Item Tile",
+     "JPEG",
+     "JPEG Thumb",
+     "Metadata",
+     "Ogg Vorbis",
+     "PNG",
+     "Spectrogram",
+     "Text",
+     "VBR MP3"
+    ],
+    "identifier": "jamendo-031187",
+    "mediatype": "audio",
+    "title": "Brad Sucks - Out of It"
+   },
+   {
+    "creator": "Grateful Dead",
+    "date": "1977-05-08T00:00:00Z",
+    "format": [
+     "Archive BitTorrent",
+     "Columbia Peaks",
+     "Essentia High GZ",
+     "Essentia Low GZ",
+     "Flac",
+     "Flac FingerPrint",
+     "Item Tile",
+     "Metadata",
+     "Ogg Vorbis",
+     "PNG",
+     "Spectrogram",
+     "Text",
+     "VBR MP3"
+    ],
+    "identifier": "gd1977-05-08.shure57.stevenson.29303.flac16",
+    "mediatype": "etree",
+    "title": "Grateful Dead Live at Barton Hall - Cornell University on 1977-05-08"
+   }
+  ]
+ }
+}

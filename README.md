@@ -213,6 +213,14 @@ Desktop builds aren't released yet; build them from source (below).
   Rows stay put as results fill in, and covers (a source's own picture, else
   the Cover Art Archive's) come through the engine like library art, so
   phones and remotes never contact those sites themselves.
+- A public web archive of audio is a source, live concert recordings above
+  all, with no account: search online finds its items by title and artist
+  (podcasts, audiobooks and radio collections left out), each opens as an
+  album, and its songs play as the original lossless file where there is one,
+  seeking by range requests, or the smallest file on mobile data set to the
+  lowest quality. A concert's songs carry its date, and its recordings play
+  only as themselves: one never stands in for the studio song of that name,
+  unless pinned.
 - Internet radio is a source too: the Radio view searches an open station
   directory and plays a station as an endless, unseekable stream decoded
   with Symphonia, read on a thread of its own so a connection gone silent
@@ -394,7 +402,7 @@ Some of the measured results (details in [docs/PLAN.md](docs/PLAN.md)):
 
 ## Roadmap
 
-Next: more sources (internet radio, self-hosted music servers), and audiophile output (bit-perfect/exclusive, EQ, crossfade). The full plan is
+Next: more sources, and audiophile output (bit-perfect/exclusive, EQ, crossfade). The full plan is
 in [docs/PLAN.md](docs/PLAN.md).
 
 ## Repository layout

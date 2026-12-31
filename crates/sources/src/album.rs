@@ -32,6 +32,8 @@ impl Sources {
         };
         let found = match group {
             Some(group) => Ok(Some(group.to_owned())),
+            // Its songs are its own, whatever record goes by its title.
+            None if self.only_itself(on) => Ok(None),
             None => self.group_of(artist, title),
         };
         match found {

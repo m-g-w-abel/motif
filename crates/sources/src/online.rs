@@ -220,7 +220,7 @@ fn http(url: &str) -> Result<String, Refused> {
     response.text().map_err(|e| Refused::Failed(e.to_string()))
 }
 
-fn retry_after(response: &reqwest::blocking::Response) -> Option<Duration> {
+pub(crate) fn retry_after(response: &reqwest::blocking::Response) -> Option<Duration> {
     let said = response.headers().get(reqwest::header::RETRY_AFTER)?;
     said.to_str().ok()?.parse().ok().map(Duration::from_secs)
 }
@@ -247,7 +247,7 @@ impl std::fmt::Display for NoPicture {
 }
 
 /// The longest a picture service's Retry-After is kept to.
-const MAX_REST: Duration = Duration::from_secs(10 * 60);
+pub(crate) const MAX_REST: Duration = Duration::from_secs(10 * 60);
 
 pub(crate) fn client() -> Result<&'static reqwest::blocking::Client, String> {
     use std::sync::OnceLock;
@@ -407,8 +407,12 @@ impl Sources {
                 Err(why) => failing(source.as_ref(), why),
             }
         }
+        // An album that is only itself is no other source's of that title.
+        if self.only_itself(on) {
+            return failed.map_or(Ok(Vec::new()), Err);
+        }
         let wanted = [artist.to_owned()];
-        for source in &sources {
+        for source in sources.iter().filter(|s| s.stands_in()) {
             let id = source.id();
             let items = match self.call(id, |s, secret| {
                 s.search(&format!("{artist} {title}"), secret)
@@ -449,6 +453,12 @@ impl Sources {
             }
         }
         failed.map_or(Ok(Vec::new()), Err)
+    }
+
+    /// Whether an album known to be `on` these is one that only
+    /// [stands for itself](Source::stands_in).
+    pub(crate) fn only_itself(&self, on: &[SourceRef]) -> bool {
+        (on.iter()).any(|at| self.find(&at.source).is_some_and(|s| !s.stands_in()))
     }
 
     /// The songs of source `source`'s album `id`, as [`Sources::album_online`]
@@ -612,8 +622,7 @@ impl Search<'_> {
             }
             None => {}
         }
-        // The sources first: they answer in well under a second.
-        let mut albums = Vec::new();
+        // The sources first: they answer in about a second, each shown as it does.
         let mut artists = Vec::new();
         let ready = self.ready().into_iter();
         // shortcut: one source after another; in parallel once several are slow.
@@ -638,7 +647,7 @@ impl Search<'_> {
                                 song.art = t.art.map(|url| self.host.art_key(url));
                                 self.results.songs.push(song);
                             }
-                            Item::Album(a) => albums.push(OnlineAlbum {
+                            Item::Album(a) => self.results.albums.push(OnlineAlbum {
                                 title: a.title,
                                 artist: a.artist,
                                 musicbrainz: None,
@@ -659,8 +668,9 @@ impl Search<'_> {
                     .failed
                     .push(format!("{}: {err}", source.name())),
             }
+            self.results.artists.clone_from(&artists);
+            self.show();
         }
-        (self.results.albums, self.results.artists) = (albums, artists.clone());
         if link.is_some() {
             self.results.musicbrainz = MusicBrainzStatus::Done;
             self.results.done = true;
@@ -770,7 +780,7 @@ impl Search<'_> {
         // play once it has it, or on a linked engine.
         let host = &self.host.0;
         let mut sources = host.sources.clone();
-        sources.retain(|s| self.host.usable(&**s).is_ok());
+        sources.retain(|s| s.stands_in() && self.host.usable(&**s).is_ok());
         let order = self.host.ranking().order;
         sources.sort_by_cached_key(|s| {
             let ready = self.host.ready(&**s);
@@ -893,6 +903,13 @@ impl Search<'_> {
         (self.publish)(&self.results);
     }
 
+    /// The sources whose songs and albums may be what MusicBrainz knows.
+    fn standing_in(&self) -> Vec<std::sync::Arc<dyn crate::Source>> {
+        let mut ready = self.ready();
+        ready.retain(|s| s.stands_in());
+        ready
+    }
+
     fn ready(&self) -> Vec<std::sync::Arc<dyn crate::Source>> {
         let host = &self.host.0;
         host.sources
@@ -964,7 +981,7 @@ impl Search<'_> {
         let mut mine = None;
         for at in 0..self.results.songs.len() {
             let shown = &self.results.songs[at];
-            if shown.musicbrainz.is_some() {
+            if shown.musicbrainz.is_some() || !self.host.stands_in(&shown.plays[0].source) {
                 continue;
             }
             let (title, artist, length) =
@@ -982,7 +999,7 @@ impl Search<'_> {
             ),
             None => (Vec::new(), None),
         };
-        for source in self.ready() {
+        for source in self.standing_in() {
             if plays.iter().any(|p: &OnlineAt| p.source == source.id()) {
                 continue;
             }
@@ -1157,7 +1174,10 @@ impl Search<'_> {
         let mut mine = None;
         for at in 0..self.results.albums.len() {
             let shown = &self.results.albums[at];
-            if shown.musicbrainz.is_some() || !title_ok(&want.title, &shown.title) {
+            if shown.musicbrainz.is_some()
+                || !self.host.stands_in(&shown.on[0].source)
+                || !title_ok(&want.title, &shown.title)
+            {
                 continue;
             }
             if self.credited(&mut credit, &shown.artist.clone()) {
@@ -1167,7 +1187,7 @@ impl Search<'_> {
         }
         let mut on = mine.map_or_else(Vec::new, |at| self.results.albums[at].on.clone());
         let query = format!("{} {}", want.artist, want.title);
-        for source in self.ready() {
+        for source in self.standing_in() {
             if on.iter().any(|p: &OnlineAt| p.source == source.id()) || !(self.wanted)() {
                 continue;
             }
@@ -1459,6 +1479,8 @@ pub(crate) mod tests {
         pub(crate) down: bool,
         /// It can't play now.
         pub(crate) broken: bool,
+        /// Its songs are only themselves.
+        pub(crate) itself: bool,
     }
 
     impl Source for Fake {
@@ -1478,6 +1500,9 @@ pub(crate) mod tests {
                 },
                 false => SourceStatus::Working,
             }
+        }
+        fn stands_in(&self) -> bool {
+            !self.itself
         }
         fn searches_isrc(&self) -> bool {
             self.isrc
@@ -1754,6 +1779,57 @@ pub(crate) mod tests {
             let got = found(std::slice::from_ref(&fake), &[at("direct", id)]);
             assert_eq!(got, Ok(vec!["direct:t1".into()]), "{id}");
         }
+    }
+
+    #[test]
+    fn a_source_of_live_recordings_shows_its_albums_but_is_never_taken_for_the_studios() {
+        let mut tapes = with_hits("tapes", &["al"]);
+        (tapes.itself, tapes.kind) = (true, Some(SourceKind::LosslessWeb));
+        let albums = tapes.answers["Band Hits"].clone();
+        tapes.answers.insert("hits".into(), albums.clone());
+        let mut studio = with_hits("studio", &["al"]);
+        studio.answers.insert("hits".into(), albums);
+        let (tapes, studio) = (Arc::new(tapes), Arc::new(studio));
+        let group = serde_json::json!({"release-groups": [{"id": "rg-1", "title": "Hits",
+            "artist-credit": [{"name": "Band", "artist": {"id": "b", "name": "Band"}}]}]});
+        let (musicbrainz, _) = musicbrainz(&[("release-group?", group)], 0, 1);
+        let sources = host(&[tapes.clone(), studio], musicbrainz);
+        let mut seen = run(&sources, "hits");
+        assert_eq!(seen[0].albums.len(), 1, "shown before the next one answers");
+        let last = seen.pop().unwrap();
+        let on: Vec<_> = (last.albums.iter())
+            .map(|a| {
+                (
+                    a.musicbrainz.as_deref(),
+                    a.on[0].source.as_str(),
+                    a.on.len(),
+                )
+            })
+            .collect();
+        assert_eq!(on, [(None, "tapes", 1), (Some("rg-1"), "studio", 1)]);
+        assert_eq!(
+            *tapes.asked.lock().unwrap(),
+            ["hits"],
+            "only what was typed"
+        );
+
+        // Looked for by title it is passed over; opened as itself it is no other's.
+        let songs = |on: &[SourceRef]| sources.album_online("Band", "Hits", on).unwrap();
+        assert!(songs(&[]).iter().all(|s| s.track.source == "studio"));
+        assert!(!songs(&[]).is_empty());
+        assert!(
+            songs(&[at("tapes", "al")])
+                .iter()
+                .all(|s| s.track.source == "tapes")
+        );
+        assert!(
+            sources
+                .album_online("Band", "Hits", &[at("tapes", "gone")])
+                .is_err()
+        );
+        let page = sources.album_page("Band", "Hits", None, None, &[], &[at("tapes", "al")]);
+        assert_eq!(page.musicbrainz, None);
+        assert!(!page.tracks.is_empty());
     }
 
     #[test]
