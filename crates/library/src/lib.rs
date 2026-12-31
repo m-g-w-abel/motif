@@ -1399,11 +1399,11 @@ fn words_match(search: &[String], text: &str) -> bool {
     search.iter().all(|w| text.iter().any(|t| t.starts_with(w)))
 }
 
-/// An album's [`LibraryAlbum::devices`]: its rows from linked engines' catalogs.
 /// An album's [`LibraryAlbum::sources`]: from its songs' `stream:<source>:<id>` paths.
 pub(crate) const ALBUM_SOURCES: &str = "group_concat(DISTINCT CASE device WHEN 'stream'
     THEN substr(path, 8, instr(substr(path, 8), ':') - 1) END)";
 
+/// An album's [`LibraryAlbum::devices`]: its rows from linked engines' catalogs.
 pub(crate) const ALBUM_DEVICES: &str =
     "group_concat(DISTINCT nullif(nullif(device, ''), 'stream'))";
 

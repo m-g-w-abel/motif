@@ -63,6 +63,25 @@ pub fn stream_of(song: &StreamedSong) -> Option<(String, String)> {
     Some((at.source.as_str().into(), at.id.as_str().into()))
 }
 
+/// The hidden file the song at `path` is fetched to, in the save folder.
+pub fn part_name(path: &str) -> String {
+    let hash = blake3::hash(path.as_bytes()).to_hex();
+    format!(".motif-{}.part", &hash[..16])
+}
+
+/// Whether `file` is named as [`part_name`] names one, and not merely much like it.
+pub fn is_part(file: &Path) -> bool {
+    file.file_name()
+        .and_then(|name| {
+            name.to_str()?
+                .strip_prefix(".motif-")?
+                .strip_suffix(".part")
+        })
+        .is_some_and(|hash| {
+            hash.len() == 16 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 /// Where `song`'s file goes in the save folder, without its extension.
 pub fn file_name(song: &StreamedSong, extra: &Extra) -> PathBuf {
     let track = &song.track;

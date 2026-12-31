@@ -126,7 +126,12 @@ fn rewatch(
     }
     let tx = tx.clone();
     let made = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if event.is_ok_and(|e| !e.kind.is_access()) {
+        // A song being saved is written to all the while; its rename into place names the song too.
+        // An event without paths may stand for any that were lost.
+        let saving = |e: &notify::Event| {
+            !e.paths.is_empty() && e.paths.iter().all(|path| crate::saves::is_part(path))
+        };
+        if event.is_ok_and(|e| !e.kind.is_access() && !saving(&e)) {
             let _ = tx.send(Request::Changed);
         }
     });

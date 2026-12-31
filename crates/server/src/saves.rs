@@ -28,6 +28,8 @@ const LONGEST: Duration = Duration::from_secs(60);
 const COVER_SIZE: u32 = 1000;
 
 pub(crate) async fn run(library: Library, pairing: Pairing, sources: Sources) {
+    let left = library.clone();
+    let _ = spawn_blocking(move || clear_left(&left.save_folder())).await;
     let mut status = library.subscribe();
     // Those begun and not whole yet. Dropping one deletes what came of it.
     let mut begun: HashMap<String, Fetch> = HashMap::new();
@@ -149,6 +151,16 @@ async fn cancelled(library: &Library, path: &str) {
     }
 }
 
+/// Deletes what saves cut off by the app's end left in `folder`: no [`Fetch`] was there to.
+fn clear_left(folder: &std::path::Path) {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    for file in files.map(|f| f.path()).filter(|f| saves::is_part(f)) {
+        if let Err(err) = std::fs::remove_file(&file) {
+            tracing::warn!(%err, file = %file.display(), "can't delete what a save left");
+        }
+    }
+}
+
 /// Asks the source for `song`'s file, to be fetched into the save folder.
 fn begin(library: &Library, sources: &Sources, song: &Saving) -> Result<Fetch, NotSaved> {
     let track = &song.song.track;
@@ -158,11 +170,7 @@ fn begin(library: &Library, sources: &Sources, song: &Saving) -> Result<Fetch, N
     let folder = std::fs::create_dir_all(&folder)
         .and_then(|()| std::fs::canonicalize(&folder))
         .map_err(|err| NotSaved::Never(format!("can't use {}: {err}", folder.display())))?;
-    let name = blake3::hash(song.path.as_bytes()).to_hex();
-    Ok(Fetch::new(
-        file,
-        folder.join(format!(".motif-{}.part", &name[..16])),
-    ))
+    Ok(Fetch::new(file, folder.join(saves::part_name(&song.path))))
 }
 
 /// Tags the whole file, puts it in its place and takes it into the library.
@@ -402,5 +410,25 @@ mod tests {
         assert_eq!(parts(&folder), 0);
         let titles: Vec<_> = tracks(&library).into_iter().map(|t| t.title).collect();
         assert_eq!(titles, [Some("Two".into())]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_a_killed_save_left_goes_and_the_users_part_files_stay() {
+        let (library, dir) = crate::files::tests::library("save-left", &[]).await;
+        let folder = dir.join("music");
+        let left = folder.join(saves::part_name("stream:shelf:1"));
+        let mine = [
+            "film.part",
+            ".motif-mine.part",
+            ".motif-0123456789abcdef.part.flac",
+        ]
+        .map(|name| folder.join(name));
+        for file in mine.iter().chain([&left]) {
+            std::fs::write(file, "half").unwrap();
+        }
+        let sources = Sources::offline(vec![]);
+        tokio::spawn(run(library.clone(), Pairing::in_memory(), sources));
+        until("the leftover gone", || !left.exists()).await;
+        assert!(mine.iter().all(|file| file.exists()));
     }
 }
