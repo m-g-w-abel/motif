@@ -64,7 +64,7 @@ pub fn run(
                 shared.update(|s| s.error = Some(err.to_string()));
             }
             // A file scanned in may hold a song added from a stream.
-            if let Err(err) = crate::streamed::retire(&conn, &shared) {
+            if let Err(err) = crate::streamed::retire(&conn, &shared, None) {
                 tracing::warn!(%err, "can't retire streamed songs");
             }
             thumbs = missing_bar_thumbs(&shared, &conn);
@@ -142,7 +142,7 @@ fn rewatch(
     *watcher = Some(new);
 }
 
-fn mtime(meta: &fs::Metadata) -> i64 {
+pub(crate) fn mtime(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -285,7 +285,7 @@ pub(crate) fn scan(shared: &Shared, conn: &mut Connection) -> crate::Result<()> 
     Ok(())
 }
 
-fn store(
+pub(crate) fn store(
     tx: &rusqlite::Transaction<'_>,
     path: &Path,
     path_str: &str,

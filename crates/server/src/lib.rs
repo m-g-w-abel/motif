@@ -24,6 +24,7 @@ mod online_art;
 mod pairing;
 pub mod playback;
 mod resolver;
+mod saves;
 mod servers;
 pub mod settings;
 mod sync;
@@ -129,6 +130,11 @@ pub async fn bind(
     let (tunnels, tunnelled) = tunnel::serve(app.clone());
     if let Some(library) = &library {
         tokio::spawn(downloads::run(library.clone(), pairing.clone()));
+        tokio::spawn(saves::run(
+            library.clone(),
+            pairing.clone(),
+            sources.clone(),
+        ));
         tokio::spawn(servers::run(sources, library.clone()));
     }
     tokio::spawn(listen::run(engine.clone(), pairing.clone()));
@@ -614,8 +620,15 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         });
     }
     let library = state.library.clone().ok_or("this engine has no library")?;
+    if let LibraryQuery::SaveAsFiles { songs } = &query {
+        let mut from = songs.iter().filter_map(library::saves::stream_of);
+        if let Some((source, _)) = from.find(|(source, _)| !state.sources.saves(source)) {
+            return Err(format!("songs from {source} can't be saved as files"));
+        }
+    }
     // Covers found online are known only till the engine stops: keep added songs' now.
     let added: Vec<_> = match &query {
+        LibraryQuery::SaveAsFiles { songs } => songs.iter().map(|s| &s.track).collect(),
         LibraryQuery::AddStreamed { songs } => songs.iter().map(|s| &s.track).collect(),
         LibraryQuery::ImportPlaylist { songs, .. } => songs.iter().map(|s| &s.track).collect(),
         _ => Vec::new(),

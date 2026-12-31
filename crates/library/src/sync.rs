@@ -585,7 +585,9 @@ fn apply(conn: &Connection, op: &Op, stamp: &Stamp, here: Option<&str>) -> Resul
         Op::Matched { .. } | Op::WrongMatch { .. } | Op::Pin { .. } => {
             crate::matches::apply(conn, op, stamp)?
         }
-        Op::Streamed { at, track } => crate::streamed::apply(conn, at, track.as_deref(), stamp)?,
+        Op::Streamed { at, track } => {
+            crate::streamed::apply(conn, at, track.as_deref(), stamp, here)?
+        }
         Op::ArtistId { name, musicbrainz } => {
             crate::artists::apply(conn, name, musicbrainz.as_deref(), stamp)?
         }

@@ -135,28 +135,42 @@ const MATCHED: &str = "tracks.path, tracks.device, nullif(tracks.audio_hash, '')
     coalesce(album_artist, artist), album, disc_no, track_no, title, codec, bitrate, duration_ms";
 
 fn matched(r: &Row) -> rusqlite::Result<Matched> {
-    let part = |i: usize| -> rusqlite::Result<String> {
-        let text: Option<String> = r.get(i)?;
-        Ok(safe(text.as_deref().unwrap_or("Unknown")))
-    };
-    let (disc, number): (Option<u32>, Option<u32>) = (r.get(6)?, r.get(7)?);
-    let title = match (disc, number) {
-        (Some(d), Some(n)) if d > 1 => format!("{d}-{n:02} {}", part(8)?),
-        (_, Some(n)) => format!("{n:02} {}", part(8)?),
-        _ => part(8)?,
-    };
+    let text = |i: usize| r.get::<_, Option<String>>(i);
+    let number = (r.get(6)?, r.get(7)?);
     Ok(Matched {
         path: r.get(0)?,
         device: r.get(1)?,
         hash: r.get(2)?,
         missing: r.get(3)?,
-        name: [part(4)?, part(5)?, title].iter().collect(),
+        name: file_name(
+            text(4)?.as_deref(),
+            text(5)?.as_deref(),
+            number,
+            text(8)?.as_deref(),
+        ),
         codec: r.get(9)?,
         bitrate: r.get(10)?,
         length: r
             .get::<_, Option<u32>>(11)?
             .map(|ms| std::time::Duration::from_millis(ms.into())),
     })
+}
+
+/// Where a song's file goes in its folder, without an extension:
+/// `Artist/Album/01 Title`. `number` is its disc and track.
+pub(crate) fn file_name(
+    artist: Option<&str>,
+    album: Option<&str>,
+    number: (Option<u32>, Option<u32>),
+    title: Option<&str>,
+) -> PathBuf {
+    let part = |text: Option<&str>| safe(text.unwrap_or("Unknown"));
+    let title = match number {
+        (Some(d), Some(n)) if d > 1 => format!("{d}-{n:02} {}", part(title)),
+        (_, Some(n)) => format!("{n:02} {}", part(title)),
+        _ => part(title),
+    };
+    [part(artist), part(album), title].iter().collect()
 }
 
 /// `name` as one file or folder name anywhere: no separators, nothing
@@ -827,23 +841,29 @@ impl Library {
 
     /// Says how far track `source` is downloading; `None`: it no longer is.
     pub fn set_download_fetching(&self, source: &str, percent: Option<u8>) {
-        self.shared.status.send_if_modified(|s| {
-            let fetching = &mut s.downloads.fetching;
-            let at = fetching.iter().position(|f| f.source == source);
-            match (at, percent) {
-                (Some(i), Some(percent)) if fetching[i].percent != percent => {
-                    fetching[i].percent = percent
-                }
-                (Some(i), None) => drop(fetching.remove(i)),
-                (None, Some(percent)) => fetching.push(Fetching {
-                    source: source.into(),
-                    percent,
-                }),
-                _ => return false,
-            }
-            true
-        });
+        self.shared
+            .status
+            .send_if_modified(|s| set_fetching(&mut s.downloads.fetching, source, percent));
     }
+}
+
+/// Sets how far `source` is in `fetching` (`None`: no longer in it); whether that changed it.
+pub(crate) fn set_fetching(
+    fetching: &mut Vec<Fetching>,
+    source: &str,
+    percent: Option<u8>,
+) -> bool {
+    let at = fetching.iter().position(|f| f.source == source);
+    match (at, percent) {
+        (Some(i), Some(percent)) if fetching[i].percent != percent => fetching[i].percent = percent,
+        (Some(i), None) => drop(fetching.remove(i)),
+        (None, Some(percent)) => fetching.push(Fetching {
+            source: source.into(),
+            percent,
+        }),
+        _ => return false,
+    }
+    true
 }
 
 /// An Opus file in the download folder that no download is noted for.
@@ -1184,11 +1204,16 @@ pub(crate) fn folder(conn: &Connection) -> PathBuf {
 }
 
 fn default_folder() -> PathBuf {
+    music_folder().join("Motif")
+}
+
+/// The user's Music folder, where the system keeps it.
+pub(crate) fn music_folder() -> PathBuf {
     if cfg!(target_os = "android") {
-        return PathBuf::from("/storage/emulated/0/Music/Motif");
+        return PathBuf::from("/storage/emulated/0/Music");
     }
     let music = dirs::audio_dir().or_else(|| Some(dirs::home_dir()?.join("Music")));
-    music.unwrap_or_default().join("Motif")
+    music.unwrap_or_default()
 }
 
 #[cfg(test)]

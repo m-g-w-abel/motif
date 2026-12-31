@@ -16,7 +16,7 @@ use crate::{
 pub(crate) const STREAM: &str = "stream";
 
 /// The path of the library song streamed from `at`.
-fn path(at: &Where) -> String {
+pub(crate) fn path(at: &Where) -> String {
     format!("{STREAM}:{}:{}", at.source.as_str(), at.id.as_str())
 }
 
@@ -30,7 +30,7 @@ pub struct Listed {
 }
 
 /// Where the library song at `path` streams from, if it is a streamed one.
-fn at(path: &str) -> Option<Where> {
+pub(crate) fn at(path: &str) -> Option<Where> {
     let (source, id) = path.strip_prefix("stream:")?.split_once(':')?;
     Some(Where {
         source: Named::new(source)?,
@@ -70,11 +70,13 @@ fn stamp_key(at: &Where) -> String {
 }
 
 /// Applies an [`Op::Streamed`]; whether it changed anything. Last writer wins.
+/// `here` is the file that takes a retired song's place, if this engine retired it.
 pub(crate) fn apply(
     conn: &Connection,
     at: &Where,
     track: Option<&CatalogTrack>,
     stamp: &sync::Stamp,
+    here: Option<&str>,
 ) -> Result<bool> {
     let key = stamp_key(at);
     if !sync::wins(conn, &key, stamp)? {
@@ -89,9 +91,10 @@ pub(crate) fn apply(
         }
         None => {
             // Its plays become those of the file or copy that took its place, if any.
-            if let Some(held) =
-                sync::track_at(conn, &path)?.and_then(|t| sync::locate_held(conn, &t))
-            {
+            let track = sync::track_at(conn, &path)?;
+            let held =
+                track.and_then(|t| here.map(Into::into).or_else(|| sync::locate_held(conn, &t)));
+            if let Some(held) = held {
                 conn.execute(
                     "UPDATE OR IGNORE plays SET track_path = ?2, hash = ?3 WHERE track_path = ?1",
                     rusqlite::params![path, held, sync::hash_of(conn, &held)?],
@@ -114,8 +117,13 @@ fn held_item(item: &str) -> String {
 /// Retires every streamed song that a file here or a linked engine's copy
 /// now holds (a scan or a sync found it): its favourite, rating and
 /// playlist entries go to that song, through synced ops, and its plays with
-/// it. Safe to repeat.
-pub(crate) fn retire(conn: &Connection, shared: &crate::Shared) -> Result<()> {
+/// it. Safe to repeat. `saved` is a streamed song and the file made of it,
+/// which takes its place even if its length turned out another.
+pub(crate) fn retire(
+    conn: &Connection,
+    shared: &crate::Shared,
+    saved: Option<(&str, &str)>,
+) -> Result<()> {
     let device = shared.device.lock().unwrap().clone();
     let mut retired = false;
     {
@@ -128,7 +136,8 @@ pub(crate) fn retire(conn: &Connection, shared: &crate::Shared) -> Result<()> {
             let (Some(at), Some(track)) = (at(&path), sync::track_at(&tx, &path)?) else {
                 continue;
             };
-            let Some(held) = sync::locate_held(&tx, &track) else {
+            let file = saved.filter(|(of, _)| *of == path).map(|(_, f)| f.into());
+            let Some(held) = file.or_else(|| sync::locate_held(&tx, &track)) else {
                 continue;
             };
             let Some(found) = sync::track_at(&tx, &held)? else {
@@ -269,7 +278,7 @@ impl Library {
     /// Retires every streamed song that a file here or a linked engine's copy
     /// now holds ([`retire`]). Safe to repeat.
     pub(crate) fn retire_streamed(&self) -> Result<()> {
-        retire(&self.db(), &self.shared)
+        retire(&self.db(), &self.shared, None)
     }
 
     /// The streamed songs of `source` in the library, as (id, title, artist,

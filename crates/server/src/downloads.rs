@@ -145,11 +145,18 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
 
 /// Waits until downloads are `allowed` on this network: not metered, or
 /// mobile data is allowed ([`protocol::NetState::downloads_on_metered`]).
-async fn network(pairing: &Pairing, allowed: bool) {
+pub(crate) async fn network(pairing: &Pairing, allowed: bool) {
     let mut state = pairing.subscribe();
-    let _ = state
-        .wait_for(|p| (!p.net.metered || p.net.downloads_on_metered) == allowed)
-        .await;
+    let _ = state.wait_for(|p| free_to(&p.net) == allowed).await;
+}
+
+fn free_to(net: &protocol::NetState) -> bool {
+    !net.metered || net.downloads_on_metered
+}
+
+/// Whether downloads are allowed on this network now.
+pub(crate) fn allowed(pairing: &Pairing) -> bool {
+    free_to(&pairing.subscribe().borrow().net)
 }
 
 /// The linked engine and its id for the catalog row `source`.
@@ -238,13 +245,7 @@ async fn download(
     let folder = library.download_folder();
     let (library, wanted, store) = (library.clone(), wanted.clone(), pairing.store());
     tokio::task::spawn_blocking(move || {
-        let to =
-            save(&fetched, &folder, &wanted.name, &ext, encoded).map_err(|(to, err)| match err
-                .kind()
-            {
-                std::io::ErrorKind::StorageFull => "the disk is full".to_string(),
-                _ => format!("can't save {}: {err}", to.display()),
-            })?;
+        let to = save(&fetched, &folder, &wanted.name, &ext, encoded).map_err(unsaved)?;
         match encoded {
             true => {
                 let _ = std::fs::remove_file(fetched.with_extension("have"));
@@ -303,9 +304,17 @@ async fn cover(
     image
 }
 
+/// Why [`save`] failed, for the user.
+pub(crate) fn unsaved((to, err): (PathBuf, std::io::Error)) -> String {
+    match err.kind() {
+        std::io::ErrorKind::StorageFull => "the disk is full".to_string(),
+        _ => format!("can't save {}: {err}", to.display()),
+    }
+}
+
 /// Saves `fetched` as `folder/name.ext`, or under the next [`free`] name:
 /// where it went, or where it failed to.
-fn save(
+pub(crate) fn save(
     fetched: &Path,
     folder: &Path,
     name: &Path,

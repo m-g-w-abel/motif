@@ -20,6 +20,7 @@ mod loudness;
 mod lyrics;
 mod matches;
 mod playlists;
+pub mod saves;
 mod scan;
 mod servers;
 mod streamed;
@@ -168,6 +169,7 @@ impl Library {
             scanner,
         };
         library.set_download_status(0, None);
+        library.saves_changed(&library.db())?;
         Ok(library)
     }
 
@@ -546,12 +548,18 @@ impl Library {
                     "the sources look albums and artists up".into(),
                 ));
             }
-            // Not built yet: no source is offered for saving till it is.
-            LibraryQuery::SaveAsFiles { .. }
-            | LibraryQuery::CancelSaves { .. }
-            | LibraryQuery::Saves => {
-                return Err(Error::Other("saving as files isn't here yet".into()));
+            LibraryQuery::SaveAsFiles { songs } => {
+                drop(conn);
+                self.save_as_files(&songs)?
             }
+            LibraryQuery::CancelSaves { paths } => {
+                drop(conn);
+                self.cancel_saves(&paths)?;
+                QueryResult::Done
+            }
+            LibraryQuery::Saves => QueryResult::Saves {
+                saves: saves::list(&conn)?,
+            },
             LibraryQuery::SetArtistId { name, musicbrainz } => {
                 drop(conn);
                 self.set_artist_id(&name, musicbrainz.as_deref())?;
