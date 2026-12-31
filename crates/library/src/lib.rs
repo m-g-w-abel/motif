@@ -276,7 +276,8 @@ impl Library {
                 )?;
                 let mut stmt = conn.prepare(&format!(
                     "SELECT {key} AS k, coalesce(album, ''), coalesce(album_artist, artist, ''), min(coalesce(original_year, year)),
-                            count(*), sum(coalesce(duration_ms, 0)), {art}, {ALBUM_DEVICES}, max(device = ''), max(device = 'stream')
+                            count(*), sum(coalesce(duration_ms, 0)), {art}, {ALBUM_DEVICES}, max(device = ''), max(device = 'stream'),
+                            {ALBUM_SOURCES}
                      FROM tracks WHERE {filter} GROUP BY k {order} LIMIT ?2 OFFSET ?3",
                     key = db::ALBUM_KEY,
                     art = db::ALBUM_ART,
@@ -539,6 +540,12 @@ impl Library {
                 return Err(Error::Other(
                     "the sources look albums and artists up".into(),
                 ));
+            }
+            // Not built yet: no source is offered for saving till it is.
+            LibraryQuery::SaveAsFiles { .. }
+            | LibraryQuery::CancelSaves { .. }
+            | LibraryQuery::Saves => {
+                return Err(Error::Other("saving as files isn't here yet".into()));
             }
             LibraryQuery::SetArtistId { name, musicbrainz } => {
                 drop(conn);
@@ -1372,6 +1379,10 @@ fn words_match(search: &[String], text: &str) -> bool {
 }
 
 /// An album's [`LibraryAlbum::devices`]: its rows from linked engines' catalogs.
+/// An album's [`LibraryAlbum::sources`]: from its songs' `stream:<source>:<id>` paths.
+pub(crate) const ALBUM_SOURCES: &str = "group_concat(DISTINCT CASE device WHEN 'stream'
+    THEN substr(path, 8, instr(substr(path, 8), ':') - 1) END)";
+
 pub(crate) const ALBUM_DEVICES: &str =
     "group_concat(DISTINCT nullif(nullif(device, ''), 'stream'))";
 
@@ -1396,6 +1407,10 @@ fn library_album(r: &Row<'_>) -> rusqlite::Result<LibraryAlbum> {
         },
         here: r.get(8)?,
         streamed: r.get(9)?,
+        sources: (r.get::<_, Option<String>>(10)?.iter())
+            .flat_map(|s| s.split(','))
+            .map(str::to_string)
+            .collect(),
     })
 }
 

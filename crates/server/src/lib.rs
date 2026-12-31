@@ -739,6 +739,7 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::Playlists
             | LibraryQuery::PlaylistTracks { .. }
             | LibraryQuery::Downloaded
+            | LibraryQuery::Saves
             | LibraryQuery::Heard => None,
             // The host looks it up on the web, as it would play the songs.
             LibraryQuery::AlbumOnline { .. }
@@ -760,6 +761,8 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::WrongMatch { .. }
             | LibraryQuery::AddStreamed { .. }
             | LibraryQuery::RemoveStreamed { .. }
+            | LibraryQuery::SaveAsFiles { .. }
+            | LibraryQuery::CancelSaves { .. }
             | LibraryQuery::ImportPlaylist { .. }
             | LibraryQuery::CreatePlaylist { .. }
             | LibraryQuery::RenamePlaylist { .. }

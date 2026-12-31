@@ -16,4 +16,8 @@ here: boolean,
 /**
  * Some of its songs are streamed from a source, not files (#376).
  */
-streamed: boolean, };
+streamed: boolean, 
+/**
+ * The sources those stream from ([`SourceInfo::id`]).
+ */
+sources: Array<string>, };
