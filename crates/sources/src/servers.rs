@@ -871,8 +871,10 @@ pub(crate) mod tests {
                             "range" => {
                                 range = value
                                     .strip_prefix("bytes=")
-                                    .and_then(|r| r.strip_suffix('-'))
-                                    .and_then(|r| r.parse::<usize>().ok())
+                                    .and_then(|r| r.split_once('-'))
+                                    .and_then(|(from, to)| {
+                                        Some((from.parse::<usize>().ok()?, to.parse().ok()))
+                                    })
                             }
                             _ => {}
                         }
@@ -883,13 +885,15 @@ pub(crate) mod tests {
                         route(method, target, &auth, &String::from_utf8_lossy(&body));
                     let (mut status, mut extra) = (status, String::new());
                     let unsized_ = kind == "audio/unsized";
-                    if let (Some(from), 200, false) = (range, status, unsized_) {
+                    if let (Some((from, to)), 200, false) = (range, status, unsized_) {
                         let total = reply.len();
+                        let to: usize = to.unwrap_or(total);
+                        reply.truncate(to.saturating_add(1));
                         reply.drain(..from.min(total));
                         status = 206;
                         extra = format!(
                             "Content-Range: bytes {from}-{}/{total}\r\n",
-                            total.max(1) - 1
+                            to.min(total.max(1) - 1)
                         );
                     }
                     let mut stream = stream;

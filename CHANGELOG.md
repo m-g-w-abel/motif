@@ -6,6 +6,10 @@ the second release of phase 8.
 
 ## Phase 8: Streaming
 
+- **Concert recordings from a public web archive**: Search online now finds
+  live shows and other recordings a large public archive keeps for free, as
+  albums to play or add to your library, lossless where it has them. Turn it
+  off in Settings → Sources.
 - **Playlists by link**: paste a playlist's link from the video site into
   search, look through its songs, and add it as a playlist of your own. Add the
   same link again later to get its new songs; your own changes stay.
