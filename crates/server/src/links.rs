@@ -518,7 +518,8 @@ async fn keep_in_step(
         return std::future::pending().await;
     };
     let synced = |s: &LibraryStatus| match alpn {
-        Alpn::Catalog => (s.revision, 0, 0, 0),
+        // Hashes come after the scan that found their songs: sent once all are here.
+        Alpn::Catalog => (s.revision, u64::from(s.hashing == 0), 0, 0),
         _ => (s.playlists, s.plays, s.ratings, s.sources),
     };
     let mut changes = library.subscribe();
@@ -1162,6 +1163,44 @@ mod tests {
                 paths: vec![],
             })
             .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_song_hashed_after_its_catalog_was_sent_is_sent_again() {
+        let (a, b) = (Pairing::in_memory(), Pairing::in_memory());
+        for p in [&a, &b] {
+            p.command(protocol::PairingCommand::SetInternet { allowed: false })
+                .unwrap();
+        }
+        let ((library_a, dir_a), (library_b, dir_b)) = (library("late-a"), library("late-b"));
+        library_a.set_device(a.engine_key()).unwrap();
+        library_b.set_device(b.engine_key()).unwrap();
+        b.link("A", a.engine_key(), &[]).unwrap();
+        tokio::spawn(run(b.clone(), 0, Some(library_b.clone()), None));
+        let at_b = format!("127.0.0.1:{}", bound(&b).await);
+        a.link("B", b.engine_key(), &[at_b]).unwrap();
+        tokio::spawn(run(a.clone(), 0, Some(library_a.clone()), None));
+
+        library_a.hold_background(true);
+        let music = dir_a.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::write(music.join("tone.wav"), wav()).unwrap();
+        let path = music.to_string_lossy().into_owned();
+        library_a
+            .query(protocol::LibraryQuery::AddRoot { path })
+            .unwrap();
+        let hashed = |l: &Library| {
+            let tracks = crate::files::tests::tracks(l);
+            tracks.first().map(|t| t.keys.audio_hash.is_some())
+        };
+        until("catalog", &library_b, |l| hashed(l) == Some(false)).await;
+        // B syncs once more for having changed itself, which would carry the hash.
+        tokio::time::sleep(4 * SETTLE).await;
+        library_a.hold_background(false);
+        until("its hash", &library_b, |l| hashed(l) == Some(true)).await;
+        for dir in [dir_a, dir_b] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Sync goes both ways or not at all: lowering either side below Full
