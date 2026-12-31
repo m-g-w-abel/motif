@@ -238,6 +238,13 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
          CREATE TRIGGER tracks_catalog_ad AFTER DELETE ON tracks WHEN old.device = '' BEGIN
              {next} INSERT OR REPLACE INTO catalog_gone (id, version) VALUES (old.id, {now});
          END;
+         -- So is measuring one, which its catalog row carries: setting a column of
+         -- it to itself numbers each file of that audio by the trigger above.
+         DROP TRIGGER IF EXISTS loudness_catalog_ai;
+         CREATE TRIGGER loudness_catalog_ai AFTER INSERT ON loudness BEGIN
+             UPDATE tracks SET rg_track_gain = rg_track_gain
+             WHERE device = '' AND audio_hash = new.hash;
+         END;
          -- One row of each audio shows ([`SHADOWED`]).
          DROP TRIGGER IF EXISTS tracks_shadow_ai;
          CREATE TRIGGER tracks_shadow_ai AFTER INSERT ON tracks WHEN coalesce(new.audio_hash, '') != '' BEGIN
@@ -298,7 +305,7 @@ pub fn resolve(file: &str, hash: &str) -> String {
 
 /// Bumped when the scanner reads files better, so rows it got wrong are
 /// re-read at the next scan, or when the table changes.
-const VERSION: i32 = 18;
+const VERSION: i32 = 19;
 
 fn upgrade(conn: &Connection) -> rusqlite::Result<()> {
     let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -319,7 +326,17 @@ fn upgrade(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
-    // Steps for later versions go here, e.g. `if version < 19 { UPDATE tracks SET mtime = -1 … }`.
+    if version < 19 {
+        // Catalogs carry measurements now: those made before are sent as changes
+        // of their tracks, and linked engines' catalogs are asked for once more
+        // from the start, for what this engine read past until now.
+        conn.execute_batch(
+            "UPDATE tracks SET rg_track_gain = rg_track_gain
+             WHERE device = '' AND audio_hash IN (SELECT hash FROM loudness);
+             UPDATE catalogs SET version = 0;",
+        )?;
+    }
+    // Steps for later versions go here, e.g. `if version < 20 { UPDATE tracks SET mtime = -1 … }`.
     if version < VERSION {
         conn.pragma_update(None, "user_version", VERSION)?;
     }

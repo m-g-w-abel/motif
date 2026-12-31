@@ -1000,6 +1000,19 @@ mod tests {
             .wrong_match(&track, at("sc", "220"), true)
             .unwrap();
         until("the fix on B", || plays_from(&resolver) == "yt:440").await;
+
+        // What A measures of its file reaches B, before B plays it.
+        let gain = |library: &Library| library.replay_gain(Path::new(&track.id));
+        assert_eq!(gain(&library_b).track_gain, None);
+        library_b.take_measured();
+        let file = dir_a.join("music").join("a.wav");
+        library_a.measure(vec![file.clone()]);
+        until("A's measurement on B", || {
+            gain(&library_b).track_gain.is_some()
+        })
+        .await;
+        assert!(library_b.take_measured(), "the engine is told");
+        assert_eq!(gain(&library_b), library_a.replay_gain(&file));
         let _ = std::fs::remove_dir_all(dir_a);
     }
 

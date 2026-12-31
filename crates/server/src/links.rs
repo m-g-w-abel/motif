@@ -518,7 +518,7 @@ async fn keep_in_step(
         return std::future::pending().await;
     };
     let synced = |s: &LibraryStatus| match alpn {
-        Alpn::Catalog => (s.revision, 0, 0, 0),
+        Alpn::Catalog => (s.revision, s.loudness, 0, 0),
         _ => (s.playlists, s.plays, s.ratings, s.sources),
     };
     let mut changes = library.subscribe();
