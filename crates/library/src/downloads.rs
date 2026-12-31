@@ -1205,6 +1205,12 @@ mod tests {
         library
             .set_download_folder(folder.to_str().unwrap())
             .unwrap();
+        // Its own scanner ends, once its scan at start-up is over, so it can't race a test's
+        // rows or status; the test scans when it wants ([`scan_now`]).
+        let (stopped, wait) = std::sync::mpsc::channel();
+        let stop = crate::scan::Request::Stop(stopped);
+        library.scanner.send(stop).unwrap();
+        wait.recv().unwrap();
         (library, dir)
     }
 
@@ -1247,15 +1253,6 @@ mod tests {
             saved.push(path);
         }
         saved
-    }
-
-    /// Ends the library's own scanner, waiting out its scan at start-up, so it can't race a
-    /// test's rows or status; the test scans when it wants ([`scan_now`]).
-    fn quiet(library: &Library) {
-        let (stopped, wait) = std::sync::mpsc::channel();
-        let stop = crate::scan::Request::Stop(stopped);
-        library.scanner.send(stop).unwrap();
-        wait.recv().unwrap();
     }
 
     /// Like [`download`], but the files are never made.
@@ -1356,7 +1353,6 @@ mod tests {
     #[test]
     fn a_copy_whose_file_vanished_is_dropped_so_its_source_shows_and_it_downloads_again() {
         let (library, dir) = library("vanished");
-        quiet(&library);
         let source = remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
@@ -1405,7 +1401,6 @@ mod tests {
     #[test]
     fn a_copy_lists_the_engine_it_came_from_even_when_their_hashes_differ() {
         let (library, dir) = library("source-device");
-        quiet(&library);
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
@@ -1438,7 +1433,6 @@ mod tests {
     #[test]
     fn a_copy_scanned_with_its_own_hash_takes_the_one_its_source_gave_it() {
         let (library, dir) = library("adopt");
-        quiet(&library);
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
@@ -1464,7 +1458,6 @@ mod tests {
     fn a_copy_the_storage_put_in_a_folder_of_another_case_takes_its_sources_hash() {
         // Android's storage ignores case: saved under "Band", found under "band" (#421).
         let (library, dir) = library("case");
-        quiet(&library);
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
@@ -1492,7 +1485,6 @@ mod tests {
     #[test]
     fn a_copy_downloaded_without_a_source_hash_takes_the_one_its_source_has_now() {
         let (library, dir) = library("adopt-late");
-        quiet(&library);
         let source = remote(&library, 1, "One", "Alpha", "h1");
         // The source had no hash when the copy was fetched.
         library
@@ -1619,7 +1611,6 @@ mod tests {
     #[test]
     fn a_new_database_takes_back_the_copies_an_old_one_made() {
         let (library, dir) = library("adopt-new");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         minute(&library, 2, "Two", "Alpha");
         let one = old_copy(&library, 1, "One", "Alpha", "Motif");
@@ -1646,7 +1637,6 @@ mod tests {
     #[test]
     fn part_of_an_album_comes_back_as_its_songs_and_fetches_no_more() {
         let (library, dir) = library("adopt-part");
-        quiet(&library);
         let one = minute(&library, 1, "One", "Alpha");
         minute(&library, 2, "Two", "Alpha");
         old_copy(&library, 1, "One", "Alpha", "Motif");
@@ -1662,7 +1652,6 @@ mod tests {
     #[test]
     fn a_copy_taken_back_for_a_member_already_there_adds_none() {
         let (library, dir) = library("adopt-member");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         let band = Downloadable::Artist {
             name: "Band".into(),
@@ -1681,7 +1670,6 @@ mod tests {
     #[test]
     fn only_a_sure_match_that_motif_made_is_taken_back() {
         let (library, dir) = library("adopt-unsure");
-        quiet(&library);
         // The user's own encode.
         minute(&library, 1, "One", "Alpha");
         old_copy(&library, 1, "One", "Alpha", "Other");
@@ -1737,7 +1725,6 @@ mod tests {
     #[test]
     fn copies_taken_back_outlive_the_link_to_their_engine() {
         let (library, dir) = library("adopt-unlinked");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         let copy = old_copy(&library, 1, "One", "Alpha", "Motif");
         // The scanner hasn't hashed it yet.
@@ -1760,7 +1747,6 @@ mod tests {
     #[test]
     fn a_download_whose_source_was_never_hashed_outlives_the_link() {
         let (library, dir) = library("unhashed-unlinked");
-        quiet(&library);
         let path = remote(&library, 1, "One", "Alpha", "");
         let song = Downloadable::Track { path: path.clone() };
         library.set_downloaded(&song, true, None).unwrap();
@@ -1778,7 +1764,6 @@ mod tests {
     #[test]
     fn songs_of_an_album_that_arrive_later_are_not_fetched() {
         let (library, dir) = library("adopt-later");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         old_copy(&library, 1, "One", "Alpha", "Motif");
         assert_eq!(library.adopt_copies().unwrap(), 1);
@@ -1793,7 +1778,6 @@ mod tests {
     #[test]
     fn a_song_on_more_devices_is_still_a_sure_match() {
         let (library, dir) = library("adopt-devices");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         also_on(&library, 1, "f", "remote:f:1", "h1");
         also_on(&library, 1, "server:nd", "server:nd:1", "");
@@ -1809,7 +1793,6 @@ mod tests {
     #[test]
     fn a_song_taken_out_is_not_taken_back() {
         let (library, dir) = library("adopt-settled");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         old_copy(&library, 1, "One", "Alpha", "Motif");
         run(
@@ -1823,7 +1806,6 @@ mod tests {
     #[test]
     fn two_copies_of_a_song_come_back_and_go_as_one() {
         let (library, dir) = library("adopt-twins");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         let one = old_copy(&library, 1, "One", "Alpha", "Motif");
         let twin = one.with_file_name("01 One (2).opus");
@@ -1854,7 +1836,6 @@ mod tests {
     #[test]
     fn a_song_added_from_one_engine_and_fetched_from_another_can_be_taken_out() {
         let (library, dir) = library("two-engines");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         also_on(&library, 1, "f", "remote:f:1", "h1");
         let song = Downloadable::Track {
@@ -1882,7 +1863,6 @@ mod tests {
     #[test]
     fn a_member_whose_engine_is_gone_shows_as_its_copy_and_can_be_taken_out() {
         let (library, dir) = library("gone-members");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         let copy = old_copy(&library, 1, "One", "Alpha", "Motif");
         assert_eq!(library.adopt_copies().unwrap(), 1);
@@ -1906,7 +1886,6 @@ mod tests {
     #[test]
     fn a_playlists_copies_outlive_the_link_unless_taken_out() {
         let (library, dir) = library("playlist-unlinked");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         let copy = old_copy(&library, 1, "One", "Alpha", "Motif");
         run(
@@ -1936,7 +1915,6 @@ mod tests {
     #[test]
     fn auto_filled_copies_outlive_the_link_while_the_auto_fill_is_on() {
         let (library, dir) = library("auto-unlinked");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         let copy = old_copy(&library, 1, "One", "Alpha", "Motif");
         run(
@@ -1967,7 +1945,6 @@ mod tests {
     #[test]
     fn the_newest_mark_wins_when_a_copy_is_taken_back() {
         let (library, dir) = library("adopt-newest");
-        quiet(&library);
         // Before any mark, as the app does: it stamps those it finds anew.
         library.set_device("me").unwrap();
         let rate = |path: &str, rating| library.set_rating(&[path.into()], rating).unwrap();
@@ -2007,7 +1984,6 @@ mod tests {
     #[test]
     fn nothing_is_taken_back_during_a_scan() {
         let (library, dir) = library("adopt-scanning");
-        quiet(&library);
         minute(&library, 1, "One", "Alpha");
         old_copy(&library, 1, "One", "Alpha", "Motif");
         library.shared.update(|s| s.scanning = true);
@@ -2020,7 +1996,6 @@ mod tests {
     #[test]
     fn a_copy_taken_back_brings_its_marks_and_leaves_newer_ones() {
         let (library, dir) = library("adopt-marks");
-        quiet(&library);
         let mark = |path: &str, favourite, rating| {
             let path = [path.to_string()];
             library.set_favourite(&path, favourite).unwrap();
@@ -2116,7 +2091,6 @@ mod tests {
     }
 
     fn emptied(library: Library, dir: PathBuf) {
-        quiet(&library);
         remote(&library, 1, "One", "Alpha", "h1");
         library.set_downloaded(&album("Alpha"), true, None).unwrap();
         let saved = download_unseen(&library);
@@ -2139,7 +2113,6 @@ mod tests {
     #[test]
     fn a_missing_row_in_the_download_folder_with_no_download_behind_it_is_dropped() {
         let (library, dir) = library("orphan");
-        quiet(&library);
         let folder = library.download_folder();
         let orphan = folder.join("Band/Alpha/01 One.opus");
         scanned_copy(&library, &orphan, "own");
@@ -2439,7 +2412,6 @@ mod tests {
     #[test]
     fn transfer_rates_are_the_bytes_moved_per_second_and_drop_to_nothing_when_idle() {
         let (library, dir) = library("rates");
-        quiet(&library);
         let transfers = Transfers::default();
         let rates = |l: &Library| {
             let d = l.status().downloads;

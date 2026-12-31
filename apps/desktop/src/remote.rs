@@ -27,8 +27,12 @@ pub struct Found {
     addresses: Vec<String>,
 }
 
-fn found(service: &ResolvedService) -> Option<Found> {
-    let id = service.get_property_val_str("id")?.to_owned();
+/// The engine `service` is; `None` for this app's own, whose key is `own`.
+fn found(service: &ResolvedService, own: Option<&str>) -> Option<Found> {
+    let id = service
+        .get_property_val_str("id")
+        .filter(|id| Some(*id) != own)?
+        .to_owned();
     let mut addresses: Vec<Ipv4Addr> = service
         .get_addresses()
         .iter()
@@ -56,7 +60,7 @@ fn found(service: &ResolvedService) -> Option<Found> {
     })
 }
 
-fn browse() -> Result<Vec<Found>, String> {
+fn browse(own: Option<&str>) -> Result<Vec<Found>, String> {
     let daemon = ServiceDaemon::new().map_err(|e| e.to_string())?;
     let events = daemon
         .browse("_motif._tcp.local.")
@@ -65,7 +69,7 @@ fn browse() -> Result<Vec<Found>, String> {
     let mut engines = BTreeMap::new();
     while let Ok(event) = events.recv_deadline(end) {
         if let ServiceEvent::ServiceResolved(service) = event
-            && let Some(engine) = found(&service)
+            && let Some(engine) = found(&service, own)
         {
             engines.insert(engine.id.clone(), engine);
         }
@@ -74,10 +78,11 @@ fn browse() -> Result<Vec<Found>, String> {
     Ok(engines.into_values().collect())
 }
 
-/// The engines answering on the LAN right now.
+/// The other engines answering on the LAN right now.
 #[tauri::command]
-pub async fn discover_engines() -> Result<Vec<Found>, String> {
-    tauri::async_runtime::spawn_blocking(browse)
+pub async fn discover_engines(own: tauri::State<'_, OwnEngine>) -> Result<Vec<Found>, String> {
+    let own = own.0.as_ref().map(|p| p.engine_key().to_owned());
+    tauri::async_runtime::spawn_blocking(move || browse(own.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -510,7 +515,7 @@ mod tests {
     fn an_engine_is_its_key_name_and_ipv4_addresses() {
         let service = resolved("192.168.1.20,169.254.3.3,fe80::1", Some("abcd1234ef"));
         assert_eq!(
-            found(&service),
+            found(&service, None),
             Some(Found {
                 id: "abcd1234ef".into(),
                 name: "Motif abcd1234".into(),
@@ -522,13 +527,21 @@ mod tests {
     #[test]
     fn an_engine_is_the_name_it_advertises() {
         let service = named("192.168.1.20", Some("abcd1234ef"), Some("Desk"));
-        assert_eq!(found(&service).unwrap().name, "Desk");
+        assert_eq!(found(&service, None).unwrap().name, "Desk");
+    }
+
+    #[test]
+    fn this_apps_own_engine_is_not_found_but_one_of_the_same_name_is() {
+        let own = named("192.168.1.20", Some("abcd1234ef"), Some("Phone"));
+        let other = named("192.168.1.21", Some("ffff0000aa"), Some("Phone"));
+        assert_eq!(found(&own, Some("abcd1234ef")), None);
+        assert!(found(&other, Some("abcd1234ef")).is_some());
     }
 
     #[test]
     fn services_without_a_key_or_an_address_are_skipped() {
-        assert_eq!(found(&resolved("192.168.1.20", None)), None);
-        assert_eq!(found(&resolved("169.254.3.3", Some("k"))), None);
+        assert_eq!(found(&resolved("192.168.1.20", None), None), None);
+        assert_eq!(found(&resolved("169.254.3.3", Some("k")), None), None);
     }
 
     /// A server on a free loopback port that allows every device by itself,
@@ -686,7 +699,7 @@ mod tests {
         pairing.start();
         let mut engine = None;
         for _ in 0..4 {
-            let seen = tauri::async_runtime::spawn_blocking(browse)
+            let seen = tauri::async_runtime::spawn_blocking(|| browse(None))
                 .await
                 .unwrap()
                 .unwrap();
@@ -697,5 +710,10 @@ mod tests {
         }
         let engine = engine.expect("the engine shows up in the browse");
         assert!(!engine.addresses.is_empty());
+        let others = tauri::async_runtime::spawn_blocking(move || browse(Some(&key)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(others.iter().all(|e| e.id != engine.id));
     }
 }

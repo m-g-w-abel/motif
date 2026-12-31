@@ -16,7 +16,7 @@ import type { Playlists } from './playlists.svelte';
 import type { RatingStyle } from './ratings';
 import type { SongListData } from './sources.svelte';
 import { sourcesItem } from './songSources';
-import { addStreamed, pickedStreams, removeItems, streamedFrom, type AlbumRow } from './streamed';
+import { addStreamed, pickedStreams, removeItems, skippedNote, streamedFrom, type AlbumRow } from './streamed';
 import { toasts } from './toast.svelte';
 
 async function copy(text: string) {
@@ -66,19 +66,20 @@ export function playRowsFrom(engine: EngineClient, rows: AlbumRow[], start: numb
 /**
  * Queues tracks next or at the end and says so; `tracks` may have to be
  * fetched first. `label` names them in the toast (an album), else the
- * track's title or the count.
+ * track's title or the count. `skipped` as in `Picking`.
  */
 export async function queueTracks(
   engine: EngineClient,
   tracks: TrackRef[] | Promise<TrackRef[]>,
   next = false,
   label?: string,
+  skipped?: () => string[],
 ) {
   if (!engine.canAdd) return;
   try {
     const list = await tracks;
     if (!list.length) return;
-    const what = label ?? (list.length === 1 ? trackTitle(list[0]) : `${list.length} tracks`);
+    const what = (label ?? (list.length === 1 ? trackTitle(list[0]) : `${list.length} tracks`)) + skippedNote(skipped?.());
     if (engine.guest) {
       if (await engine.addToJam(list)) toasts.show(`${engine.jamRules?.options.approve_adds ? 'Sent to the host' : 'Added to the jam'}: ${what}`);
       return;

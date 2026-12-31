@@ -4,7 +4,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -18,8 +21,13 @@ fn temp_dir(name: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("motif-test-{name}-{}-{nanos}", std::process::id()));
+    // The time alone isn't enough: macOS's clock ticks in microseconds, and tests run side by side.
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "motif-test-{name}-{}-{nanos}-{n}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).unwrap();
     // Resolved, as the library stores its folders: macOS's temp folder is behind a link.
     fs::canonicalize(dir).unwrap()

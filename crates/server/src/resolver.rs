@@ -967,7 +967,13 @@ mod tests {
             Some(library_a.clone()),
             None,
         ));
-        until("A's catalog on B", || tracks(&library_b).len() == 1).await;
+        // Untagged, it is known by its hash alone, which comes after it does.
+        until("A's hashed song on B", || {
+            tracks(&library_b)
+                .iter()
+                .any(|t| t.keys.audio_hash.is_some())
+        })
+        .await;
         let track = tracks(&library_b).remove(0);
         let key = a.engine_key().to_owned();
         until("A on the LAN", || b.on_lan(&key)).await;

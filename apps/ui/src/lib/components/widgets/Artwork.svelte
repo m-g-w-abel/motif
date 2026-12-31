@@ -83,15 +83,17 @@
   // In the sheet: every image of the playing album, listed when it opens (#18): each distinct
   // track cover, then the track's other images (back, booklet, disc…). Listed once per album, so
   // skipping tracks within it keeps the same cards and only slides.
-  const albumId = $derived(!expands && !isDemo && track?.source === 'local' ? (track.album ? albumKey(track) : track.id) : null);
-  /** Listed once the sheet opens; the cards stay while it closes. */
-  const album = $derived(sheet.open ? albumId : null);
+
   /** The album the cards are for. */
   let listed = $state<string | null>(null);
   let covers = $state<{ key: string; titles: string[]; shared: boolean }[]>([]);
   let images = $state<TrackImage[]>([]);
   /** Each album track's cover, as listed with the cards (the details cache can be older). */
   let artOf = $state.raw(new Map<string, string>());
+  // A track the listed cards know is of their album: its details, which say the album artist, can still be on their way.
+  const albumId = $derived(!expands && !isDemo && track?.source === 'local' ? (track.album ? (artOf.has(track.id) ? listed : shownKey) : track.id) : null);
+  /** Listed once the sheet opens; the cards stay while it closes. */
+  const album = $derived(sheet.open ? albumId : null);
   $effect(() => {
     const a = album;
     const t = untrack(() => track);

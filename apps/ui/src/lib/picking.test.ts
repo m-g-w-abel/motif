@@ -4,6 +4,7 @@ import { joinPicking, keyPicking, pickActions, runPick, type Picking } from './p
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
 import { toggle, type ItemAt } from './selection';
+import { toasts } from './toast.svelte';
 
 const picking = (over: Partial<Picking> = {}): Picking => ({ count: 2, all: false, tracks: () => [], toggleAll: () => {}, done: () => {}, ...over });
 const every = { playback: true, queue: true, playlist: true };
@@ -102,6 +103,19 @@ describe('joinPicking', () => {
     expect(joinPicking(songs(), 5, also).adds).toBeUndefined();
     const both = joinPicking(songs({ adds: () => [streamed('s')] }), 5, { ...also, adds: async () => [streamed('a')] });
     expect((await both.adds!()).map((s) => s.track.id)).toEqual(['s', 'a']);
+  });
+
+  it('says which of the albums were skipped, whatever is done with the picks', async () => {
+    const show = vi.spyOn(toasts, 'show');
+    const also = { count: 2, total: 2, tracks: async () => [song('a'), song('b')], adds: async () => [streamed('a'), streamed('b')], skipped: () => ['Lost'], pickAll: () => {} };
+    const p = joinPicking(songs({ count: 0, tracks: () => [] }), 0, also);
+    const engine = { run: vi.fn(), query: vi.fn(async () => ({ type: 'ok' })), can: () => true, canAdd: true } as unknown as EngineClient;
+    runPick('queue', p, engine);
+    await vi.waitFor(() => expect(show.mock.lastCall![0]).toBe('Added to queue: 2 tracks; nothing found online for “Lost”'));
+    runPick('next', p, engine);
+    await vi.waitFor(() => expect(show.mock.lastCall![0]).toBe('Queued next: 2 tracks; nothing found online for “Lost”'));
+    runPick('add', p, engine);
+    await vi.waitFor(() => expect(show.mock.lastCall![0]).toBe('In your library: 2 songs; nothing found online for “Lost”'));
   });
 
   it('Select all picks both, and none only when everything is picked', () => {
