@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use protocol::{ImportedSong, QueryResult, StreamedSong};
+use rusqlite::Connection;
 
 use crate::{
     Error, Library, Result, db, playlists,
@@ -28,36 +29,27 @@ impl Library {
                 "a playlist to import needs its source, its id and songs".into(),
             ));
         }
+        let songs = self.new_there(&format!("{source}-{id}"), songs)?;
         let streamed: Vec<_> = (songs.iter())
-            .filter(|song| song.track.source != "local")
-            .map(|song| StreamedSong {
+            .filter(|(_, song)| song.track.source != "local")
+            .map(|(_, song)| StreamedSong {
                 track: song.track.clone(),
                 ..Default::default()
             })
             .collect();
         let mut added_at = self.add_streamed(&streamed)?.into_iter();
-        let paths = songs.iter().map_while(|song| match &*song.track.source {
-            "local" => Some(song.track.id.clone()),
-            _ => added_at.next(),
-        });
+        let paths = songs
+            .iter()
+            .map_while(|(_, song)| match &*song.track.source {
+                "local" => Some(song.track.id.clone()),
+                _ => added_at.next(),
+            });
         let device = self.device();
         let (here, made, mut added);
         {
             let conn = self.db();
             let tx = db::write_tx(&conn)?;
-            // A deleted playlist's id stays deleted on every engine: asked for
-            // again, it is the next number's.
-            let mut n = 1;
-            here = loop {
-                let id = match n {
-                    1 => format!("{source}-{id}"),
-                    _ => format!("{source}-{id}.{n}"),
-                };
-                if !sync::tombstoned(&tx, &format!("deleted/{id}"))? {
-                    break id;
-                }
-                n += 1;
-            };
+            here = id_here(&tx, &format!("{source}-{id}"))?;
             made = playlists::exists(&tx, &here).is_err();
             if made {
                 let op = Op::Name {
@@ -72,14 +64,9 @@ impl Library {
                 |r| r.get(0),
             )?;
             added = 0;
-            let mut times: HashMap<&str, u32> = HashMap::new();
-            for (i, (song, path)) in songs.iter().zip(paths).enumerate() {
-                // A song can be in a playlist more than once.
-                let id = song.listed_as.as_ref().unwrap_or(&song.track.id);
-                let time = times.entry(id).or_default();
-                let item = format!("{id}/{time}");
-                *time += 1;
-                added += playlists::put(&tx, &device, &here, item, &path, end + i as f64)? as u32;
+            for (i, ((item, _), path)) in songs.iter().zip(paths).enumerate() {
+                let (item, pos) = (item.clone(), end + i as f64);
+                added += playlists::put(&tx, &device, &here, item, &path, pos)? as u32;
             }
             tx.commit()?;
         }
@@ -94,6 +81,47 @@ impl Library {
             added,
         })
     }
+
+    /// `songs` with their entry ids, without those listed elsewhere that
+    /// playlist `id` has and the library too: another version of one, found
+    /// or chosen this time, would only go in the library, beside the first.
+    fn new_there<'s>(
+        &self,
+        id: &str,
+        songs: &'s [ImportedSong],
+    ) -> Result<Vec<(String, &'s ImportedSong)>> {
+        let conn = self.db();
+        let here = id_here(&conn, id)?;
+        let mut held = conn.prepare(
+            "SELECT 1 FROM playlist_items JOIN tracks ON path = file AND missing = 0
+             WHERE playlist = ?1 AND item = ?2",
+        )?;
+        let mut times: HashMap<&str, u32> = HashMap::new();
+        let mut new = Vec::new();
+        for song in songs {
+            // A song can be in a playlist more than once.
+            let id = song.listed_as.as_ref().unwrap_or(&song.track.id);
+            let time = times.entry(id).or_default();
+            let item = format!("{id}/{time}");
+            *time += 1;
+            if song.listed_as.is_none() || !held.exists([&here, &item])? {
+                new.push((item, song));
+            }
+        }
+        Ok(new)
+    }
+}
+
+/// The playlist id an import as `id` goes to. A deleted playlist's stays
+/// deleted on every engine: asked for again, it is the next number's.
+fn id_here(conn: &Connection, id: &str) -> Result<String> {
+    let mut here = id.to_owned();
+    let mut n = 1;
+    while sync::tombstoned(conn, &format!("deleted/{here}"))? {
+        n += 1;
+        here = format!("{id}.{n}");
+    }
+    Ok(here)
 }
 
 #[cfg(test)]
@@ -306,6 +334,30 @@ mod tests {
         assert_eq!(titles(&a), ["First", "Second", "First", "Third"]);
         assert_eq!(paths(&a)[..3], before);
         assert_eq!(library_size(&a), size + 1, "no second copy of the others");
+    }
+
+    #[test]
+    fn another_version_chosen_later_adds_nothing_to_the_library() {
+        let a = engine("a");
+        let of = |id: &str, seconds: u64| ImportedSong {
+            track: TrackRef {
+                duration_ms: Some(seconds * 1000),
+                ..song(id, "First")
+            },
+            listed_as: Some("11".into()),
+        };
+        assert_eq!(import_listed(&a, &[of("v1", 240)]), (true, 1));
+        let size = library_size(&a);
+        // The playlist has the song, by another version.
+        assert_eq!(import_listed(&a, &[of("v2", 300)]), (false, 0));
+        assert_eq!(library_size(&a), size);
+        // Taken out of the library since, it comes back with an import.
+        let path = entries(&a)[0].track.track.id.clone();
+        let gone = LibraryQuery::RemoveStreamed { paths: vec![path] };
+        a.library.query(gone).unwrap();
+        assert_eq!(library_size(&a), size - 1);
+        import_listed(&a, &[of("v1", 240)]);
+        assert_eq!(library_size(&a), size);
     }
 
     #[test]

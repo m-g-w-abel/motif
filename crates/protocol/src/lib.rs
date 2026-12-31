@@ -426,6 +426,11 @@ pub struct OnlinePlaylistSong {
     pub track: TrackRef,
     /// Why it can't play, so an import leaves it out.
     pub left_out: Option<String>,
+    /// With `left_out`: the version nearest in length that a source has, as
+    /// its source names it, for the user to choose; never imported unasked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub other_length: Option<TrackRef>,
     /// [`ImportedSong::listed_as`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

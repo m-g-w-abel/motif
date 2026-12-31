@@ -8,7 +8,7 @@
   import { playRowsFrom, playTracks, queueTracks } from '../../menus';
   import type { OnlineSong } from '../../protocol/OnlineSong';
   import { releaseKey } from '../../views.svelte';
-  import { leftOut, playlistRows, streamedSong } from '../../streamed';
+  import { leftOut, playlistRows, streamedSong, withUsed } from '../../streamed';
   import type { LibraryAlbum } from '../../protocol/LibraryAlbum';
   import type { LibraryArtist } from '../../protocol/LibraryArtist';
   import type { LibraryFolder } from '../../protocol/LibraryFolder';
@@ -180,7 +180,19 @@
     art: song.art ?? undefined,
   });
   // A pasted playlist's link (#389): its songs, and one button that adds it once all are looked for.
-  const playlist = $derived(found?.playlist);
+  const listed = $derived(found?.playlist);
+  // Its songs found only at another length, chosen to be used all the same: for this link's search only.
+  let used = $state.raw<ReadonlySet<string>>(new Set());
+  $effect(() => {
+    void searched;
+    used = new Set();
+  });
+  function use(key: string) {
+    const next = new Set(used);
+    if (!next.delete(key)) next.add(key);
+    used = next;
+  }
+  const playlist = $derived(listed && withUsed(listed, used));
   let importing = $state(false);
   async function importPlaylist() {
     if (!playlist) return;
@@ -189,9 +201,9 @@
     importing = false;
   }
   const onlineSongs = $derived.by(() => {
-    if (playlist) {
-      const rows = playlistRows(playlist);
-      return fixedData(engine, playlist.name, rows, (i) => playRowsFrom(engine, rows, i, 'list', playlist.name), '');
+    if (listed) {
+      const rows = playlistRows(listed, engine.can('library') ? use : undefined, used);
+      return fixedData(engine, listed.name, rows, (i) => playRowsFrom(engine, rows, i, 'list', listed.name), '');
     }
     // A shown song keeps its place as more arrive (the engine sees to it), so its index is its key.
     const rows = (found?.songs ?? []).map((song, i) => {

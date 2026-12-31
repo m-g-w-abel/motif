@@ -440,6 +440,13 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
     is 5.3 s longer than YouTube's (5 s are allowed). YouTube's answers vary:
     of 43 songs asked for twice, 4 got another upload. So an entry's id comes
     from Apple's song id (`ImportedSong::listed_as`), not from what plays it.
+  - A song no source has within the length allowed offers the nearest version
+    the same requests turned up (`OnlinePlaylistSong::other_length`: title and
+    artist must still pass, and the very title goes before one with more to
+    it). Its row says how far off it is and plays it; "Use it" makes it one of
+    the playlist's songs in its place. It is never added unasked, and the
+    choice is the client's, for that search only: the link pasted again offers
+    it anew, but what was added stays, once.
 - **yt-dlp add-on (#382, 2026-12-13):**
   - Desktop uses a recent system yt-dlp, else a managed copy from yt-dlp's
     GitHub release: checked against SHA2-256SUMS, whose GPG signature is

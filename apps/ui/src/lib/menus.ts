@@ -51,10 +51,15 @@ export function playTracks(engine: EngineClient, tracks: TrackRef[]) {
   if (tracks.length) engine.run({ type: 'set_context', tracks, start: 0, kind: 'list', label: null });
 }
 
-/** Plays a list's `rows` from `start`, leaving out what nothing plays (from one of those, the next that plays). */
+/**
+ * Plays a list's `rows` from `start`, leaving out what nothing plays (from one of those, the next that plays) and
+ * versions not chosen; one of those plays alone, to hear it.
+ */
 export function playRowsFrom(engine: EngineClient, rows: AlbumRow[], start: number, kind: ContextKind, label: string) {
-  const playing = rows.filter((r) => !r.error);
-  const from = rows.slice(start).find((r) => !r.error);
+  if (rows[start]?.offer?.chosen === false) return playTracks(engine, [rows[start].track]);
+  const plays = (r: AlbumRow) => !r.error && r.offer?.chosen !== false;
+  const playing = rows.filter(plays);
+  const from = rows.slice(start).find(plays);
   if (from) engine.run({ type: 'set_context', tracks: playing.map((r) => r.track), start: playing.indexOf(from), kind, label });
 }
 

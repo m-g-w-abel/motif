@@ -7,6 +7,11 @@ export type OnlinePlaylistSong = { track: TrackRef,
  */
 left_out: string | null, 
 /**
+ * With `left_out`: the version nearest in length that a source has, as
+ * its source names it, for the user to choose; never imported unasked.
+ */
+other_length?: TrackRef, 
+/**
  * [`ImportedSong::listed_as`].
  */
 listed_as?: string, };

@@ -374,6 +374,7 @@ impl Sources {
             recordings: Vec::new(),
             owned,
             unasked: &RefCell::default(),
+            nearest: None,
         };
         run.go(search);
     }
@@ -578,6 +579,16 @@ struct Search<'a> {
     owned: &'a dyn Fn(&TrackRef) -> Option<TrackRef>,
     /// Why a source couldn't be asked for a song ([`Search::ask`]).
     unasked: &'a RefCell<Option<String>>,
+    /// The song asked for, but of another length ([`Search::near`]).
+    nearest: Option<Nearest>,
+}
+
+/// A song `source` has, by how far it is from the one wanted: whether its
+/// title has more to it, then its length.
+struct Nearest {
+    off: (bool, u64),
+    source: &'static str,
+    track: Track,
 }
 
 impl Search<'_> {
@@ -720,6 +731,7 @@ impl Search<'_> {
                         .map(|(t, left_out)| OnlinePlaylistSong {
                             track: track(t),
                             left_out: left_out.map(Into::into),
+                            other_length: None,
                             listed_as: None,
                         })
                         .collect(),
@@ -783,6 +795,17 @@ impl Search<'_> {
             }
             let listed_as = Some(song.id.clone());
             let (track, left_out) = self.play_listed(service, song, &sources);
+            let nearest = self.nearest.take().filter(|_| left_out.is_some());
+            let other_length = nearest.map(|n| TrackRef {
+                source: n.source.into(),
+                id: n.track.id,
+                title: Some(n.track.title),
+                artist: Some(n.track.artist),
+                album: n.track.album,
+                duration_ms: n.track.duration_ms,
+                art: n.track.art.map(|url| self.host.art_key(url)),
+                ..Default::default()
+            });
             if !(self.wanted)() {
                 return;
             }
@@ -801,6 +824,7 @@ impl Search<'_> {
             playlist.songs.push(OnlinePlaylistSong {
                 track,
                 left_out,
+                other_length,
                 listed_as,
             });
             self.results.done = playlist.looking == 0;
@@ -845,6 +869,7 @@ impl Search<'_> {
             ..Default::default()
         };
         self.unasked.take();
+        self.nearest = None;
         for source in sources {
             if let Some(found) = self.ask(source.as_ref(), &want, &mut credit) {
                 let track = TrackRef {
@@ -856,9 +881,10 @@ impl Search<'_> {
                 return (track, None);
             }
         }
-        let why = match &*self.unasked.borrow() {
-            Some(why) => format!("Couldn’t be looked for. {why}"),
-            None => "Not found on any of your sources".into(),
+        let why = match (&*self.unasked.borrow(), &self.nearest) {
+            (Some(why), _) => format!("Couldn’t be looked for. {why}"),
+            (None, Some(_)) => "Found only at another length".into(),
+            (None, None) => "Not found on any of your sources".into(),
         };
         (track, Some(why))
     }
@@ -1027,11 +1053,11 @@ impl Search<'_> {
         let kind = Some(source.kind());
         for query in queries {
             for item in search(&query) {
-                if let Item::Track(t) = item
-                    && self.same(want, credit, &t.title, &t.artist, t.duration_ms, kind)
-                {
+                let Item::Track(t) = item else { continue };
+                if self.same(want, credit, &t.title, &t.artist, t.duration_ms, kind) {
                     return Some(t);
                 }
+                self.near(source.id(), want, credit, t);
             }
         }
         // Game music often goes by another title or credit there: find the album.
@@ -1048,17 +1074,37 @@ impl Search<'_> {
             else {
                 continue;
             };
-            let mut tracks = album.tracks.into_iter();
-            let track = tracks.find(|t| {
-                title_ok(&want.title, &t.title) && close(want.duration_ms, t.duration_ms, tolerance)
-            });
-            if let Some(track) = track {
+            for mut t in album.tracks {
                 // An album's songs may have no picture of their own.
-                let art = track.art.or(album.art);
-                return Some(Track { art, ..track });
+                t.art = t.art.or_else(|| album.art.clone());
+                if title_ok(&want.title, &t.title)
+                    && close(want.duration_ms, t.duration_ms, tolerance)
+                {
+                    return Some(t);
+                }
+                self.near(source.id(), want, credit, t);
             }
         }
         None
+    }
+
+    /// Keeps `track` of `source`, which isn't `want`, if it is that song at
+    /// another length and the nearest so far.
+    fn near(&mut self, source: &'static str, want: &OnlineSong, credit: &Credit, track: Track) {
+        let (Some(wanted), Some(length)) = (want.duration_ms, track.duration_ms) else {
+            return;
+        };
+        if !title_ok(&want.title, &track.title) || !overlaps(&credit.names, &track.artist) {
+            return;
+        }
+        // "Two Hearts" passes for "Two" too: the very title goes first.
+        let off = (
+            core(&want.title) != core(&track.title),
+            wanted.abs_diff(length),
+        );
+        if self.nearest.as_ref().is_none_or(|n| off < n.off) {
+            self.nearest = Some(Nearest { off, source, track });
+        }
     }
 
     /// Whether a source's song is `want`: the title, the length within a
@@ -2051,6 +2097,101 @@ pub(crate) mod tests {
             pairs(&[("11", "nothing"), ("12", "lacks:l2"), ("13", "plays:p3")])
         );
         assert_eq!(last.failed, ["Fake isn't working: broken"]);
+    }
+
+    /// A source answering the title search for Two (90 s, by Band) with `songs`.
+    fn with_two(id: &'static str, songs: Vec<Track>) -> Arc<Fake> {
+        let songs = songs.into_iter().map(Item::Track).collect();
+        Arc::new(Fake {
+            id,
+            answers: HashMap::from([answer("Band Two", songs)]),
+            ..Default::default()
+        })
+    }
+
+    /// The playlist's Two, as `sources` have it.
+    fn two(sources: &[Arc<Fake>]) -> OnlinePlaylistSong {
+        let (mut musicbrainz, log) = musicbrainz(&[], 0, 1);
+        musicbrainz.apple = Box::new(|_| trip(false));
+        let last = run(&host(sources, musicbrainz), LISTED).pop().unwrap();
+        assert!(last.done && log.lock().unwrap().is_empty());
+        last.playlist.unwrap().songs.swap_remove(1)
+    }
+
+    #[test]
+    fn a_song_found_only_at_another_length_is_left_out_with_the_nearest_offered() {
+        let far = with_two(
+            "far",
+            vec![
+                song("tribute", "Two", "Someone", 96.0),
+                song("other", "Three", "Band", 96.0),
+                song("live", "Two (Live)", "Band", 290.0),
+            ],
+        );
+        let near = with_two(
+            "near",
+            vec![
+                song("long", "Two", "Band", 130.0),
+                song("edit", "Two (Edit)", "Band", 80.0),
+                song("longer", "Two", "Band", 101.0),
+            ],
+        );
+        let found = two(&[far.clone(), near]);
+        assert!(found.left_out.unwrap().contains("another length"));
+        assert_eq!(found.track.source, "apple-music");
+        let offered = found.other_length.unwrap();
+        assert_eq!((&*offered.source, &*offered.id), ("near", "edit"));
+        // As its source names it, so a live version shows.
+        assert_eq!(offered.title.as_deref(), Some("Two (Edit)"));
+        assert_eq!(offered.duration_ms, Some(80_000));
+        // Nothing asked for it that wasn't before.
+        let asked = far.asked.lock().unwrap();
+        let of_two = asked.iter().filter(|q| q.contains("Two")).count();
+        assert_eq!((of_two, asked.len()), (1, 6));
+    }
+
+    #[test]
+    fn a_song_of_that_very_title_is_offered_before_one_nearer_in_length() {
+        let source = with_two(
+            "site",
+            vec![
+                song("another", "Two Hearts", "Band", 96.0),
+                song("live", "Two (Live)", "Band", 200.0),
+            ],
+        );
+        assert_eq!(two(&[source]).other_length.unwrap().id, "live");
+    }
+
+    #[test]
+    fn a_song_of_the_right_length_wins_on_any_source_and_offers_nothing() {
+        let first = with_two("first", vec![song("near", "Two", "Band", 96.0)]);
+        let second = with_two("second", vec![song("it", "Two", "Band", 91.0)]);
+        let found = two(&[first, second]);
+        assert_eq!((&*found.track.id, found.left_out), ("it", None));
+        assert_eq!(found.other_length, None);
+    }
+
+    #[test]
+    fn an_albums_song_of_another_length_is_offered_only_if_by_that_artist() {
+        let on_album = |artist| {
+            let tracks = vec![song("t", "Two", artist, 120.0)];
+            let hits = Album {
+                art: Some("https://covers/hits.jpg".into()),
+                ..album("al", "Hits", "Band", tracks)
+            };
+            let listed = Item::Album(album("al", "Hits", "Band", vec![]));
+            two(&[Arc::new(Fake {
+                id: "site",
+                answers: HashMap::from([answer("Band Hits", vec![listed])]),
+                albums: HashMap::from([("al".to_owned(), hits)]),
+                ..Default::default()
+            })])
+        };
+        let offered = on_album("Band").other_length.unwrap();
+        assert_eq!(offered.id, "t");
+        assert!(offered.art.is_some(), "the album's");
+        let found = on_album("Someone");
+        assert!(found.other_length.is_none() && found.left_out.is_some());
     }
 
     #[test]

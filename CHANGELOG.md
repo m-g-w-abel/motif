@@ -11,7 +11,9 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 - **Playlists from a streaming subscription**: a shared playlist's link from a
   big subscription service works too. Motif reads its songs and finds each one
   in your library or on your sources, says which it can't find, and adds the
-  rest as a playlist. It can read the first 300 songs of a playlist.
+  rest as a playlist. Where a source only has a song at another length, it says
+  how far off that is: listen to it, and press "Use it" to have it in the
+  playlist. It can read the first 300 songs of a playlist.
 - **Pick your app icon on Android**: Motif's new icon in white or black, in
   Settings → Interface → App icon.
 - **Android releases**: signed APKs of Motif and its yt-dlp add-on on GitHub
