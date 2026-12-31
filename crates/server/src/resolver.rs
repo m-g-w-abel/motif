@@ -175,8 +175,9 @@ impl LibraryResolver {
 
     /// What plays `candidate` here, with its gain; `None` if it can't here,
     /// `Some(Err)` with why if it can't now. A source's stream not measured
-    /// yet is measured once opened: ahead of what plays if its source fetches
-    /// it whole and [`Resolver::measure`] asked for `track`, else as it plays.
+    /// yet is measured once opened: ahead of what plays if [`Resolver::measure`]
+    /// asked for `track` and its source fetches it whole (a media server's only
+    /// for this, and not on a metered network), else as it plays.
     fn open(&self, track: &TrackRef, candidate: Candidate) -> Option<Result<Opened, String>> {
         match candidate.way {
             Way::File(path) => {
@@ -213,19 +214,36 @@ impl LibraryResolver {
                 let Some(library) = &self.library else {
                     return (source, Default::default());
                 };
-                let gain = library.stream_gain(&key);
+                // A media server says the gain of some of its songs: its row's tags.
+                let mut gain = match song.source == sources::SERVER {
+                    true => library.replay_gain(Path::new(&format!("server:{}", song.id))),
+                    false => Default::default(),
+                };
+                if gain.track_gain.is_none() {
+                    gain = library.stream_gain(&key);
+                }
                 if gain.track_gain.is_none()
                     && let Source::Stream { open, observe, .. } = &mut source
                 {
                     *observe = Some(library.loudness_observer(&key));
                     let (opens, asked) = (open.clone(), stream_key(track));
                     let (library, sources) = (library.clone(), self.sources.clone());
+                    let pairing = self.pairing.clone();
                     *open = std::sync::Arc::new(move || {
-                        let opened = opens()?;
+                        let measure = library.take_asked(&asked);
+                        // Not on mobile data, which skipping the song would waste. A
+                        // fetch going on when the network changes is finished.
+                        if measure && !pairing.as_ref().is_some_and(Pairing::metered) {
+                            sources.fetch_whole(&song);
+                        }
+                        let opened = opens().inspect_err(|_| {
+                            // Still to be measured: by the next source tried, or the next try.
+                            if measure {
+                                library.ask_streams(std::iter::once(asked.clone()));
+                            }
+                        })?;
                         // Before the engine asks the observer, which then leaves it be.
-                        if library.take_asked(&asked)
-                            && let Some(fetched) = sources.fetched(&song)
-                        {
+                        if measure && let Some(fetched) = sources.fetched(&song) {
                             library.measure_fetched(&key, fetched);
                         }
                         Ok(opened)
@@ -366,7 +384,7 @@ mod tests {
     use std::{
         sync::{
             Arc, Mutex,
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         time::Duration,
     };
@@ -720,11 +738,12 @@ mod tests {
         assert!(observe.is_none_or(|o| o().is_none()), "measured once");
     }
 
-    /// Plays the test tones, `fetches`: as a source fetching each whole into
-    /// a file. Counts the times it was opened for playing.
+    /// Plays the 440 Hz test tone, `fetches`: as a source fetching it whole
+    /// into a file, from the start or once told to. Counts the times it was
+    /// opened for playing.
     struct Fetching {
         tone: Tone,
-        fetches: bool,
+        fetches: AtomicBool,
         opened: AtomicUsize,
         /// How the fetch ended, once it has.
         ended: Arc<Mutex<Option<bool>>>,
@@ -732,23 +751,28 @@ mod tests {
 
     impl sources::Source for Fetching {
         fn id(&self) -> &'static str {
-            "yt"
+            self.tone.id()
         }
         fn name(&self) -> &'static str {
             "Fetching"
         }
-        fn open(&self, id: &str, _: Option<&str>) -> std::io::Result<engine::Opened> {
+        fn open(&self, _: &str, _: Option<&str>) -> std::io::Result<engine::Opened> {
             self.opened.fetch_add(1, Ordering::Relaxed);
-            self.tone.open(id, None)
+            self.tone.open("440", None)
         }
-        fn fetched(&self, id: &str) -> Option<sources::Fetched> {
-            let (ended, tone, id) = (self.ended.clone(), self.tone.clone(), id.to_owned());
-            self.fetches.then(|| {
+        fn fetch_whole(&self, _: &str) {
+            if self.id() == sources::SERVER {
+                self.fetches.store(true, Ordering::Relaxed);
+            }
+        }
+        fn fetched(&self, _: &str) -> Option<sources::Fetched> {
+            let (ended, tone) = (self.ended.clone(), self.tone.clone());
+            self.fetches.load(Ordering::Relaxed).then(|| {
                 Box::new(move || {
                     while ended.lock().unwrap().is_none() {
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    let open: engine::Opener = Arc::new(move || tone.open(&id, None));
+                    let open: engine::Opener = Arc::new(move || tone.open("440", None));
                     (*ended.lock().unwrap())?.then_some(open)
                 }) as sources::Fetched
             })
@@ -759,7 +783,7 @@ mod tests {
     fn fetching(name: &str, fetches: bool) -> (LibraryResolver, Arc<Fetching>) {
         let source = Arc::new(Fetching {
             tone: Tone::new("yt", false),
-            fetches,
+            fetches: AtomicBool::new(fetches),
             opened: AtomicUsize::new(0),
             ended: Arc::default(),
         });
@@ -811,6 +835,73 @@ mod tests {
         until("metered", || other.measured());
         assert!(early.track_gain.is_some() && early.track_peak.is_some());
         assert_eq!(early, gain(&other));
+    }
+
+    /// A resolver that finds `song()` first on a media server, which says
+    /// `gain` of it. It is a [`Fetching`] that fetches only when told to:
+    /// a real one's sign-in would go to the user's keyring.
+    fn served(name: &str, gain: Option<f64>) -> (LibraryResolver, Arc<Fetching>) {
+        let source = Arc::new(Fetching {
+            tone: Tone::new("server", false),
+            fetches: AtomicBool::new(false),
+            opened: AtomicUsize::new(0),
+            ended: Arc::new(Mutex::new(Some(true))),
+        });
+        let (resolver, library) = resolver(name);
+        let served = library::catalog::CatalogTrack {
+            title: Some("A".into()),
+            artist: Some("Band".into()),
+            musicbrainz_recording: Some("mb-a".into()),
+            rg_track_gain: gain,
+            ..Default::default()
+        };
+        library
+            .set_server_songs("nd", &[("440".into(), served)])
+            .unwrap();
+        let resolver = LibraryResolver {
+            pairing: Some(Pairing::in_memory()),
+            sources: sources::Sources::offline(vec![source.clone()]),
+            ..resolver
+        };
+        (resolver, source)
+    }
+
+    #[test]
+    fn a_media_servers_song_has_its_gain_before_it_plays() {
+        let (resolver, _source) = served("server-early", None);
+        resolver.measure(&[song()]);
+        assert!(!preload(&resolver), "measured from its file");
+        until("measured", || resolver.measured());
+        assert!(gain(&resolver).track_gain.is_some());
+    }
+
+    #[test]
+    fn a_media_servers_song_is_read_as_it_plays_when_metered_or_not_asked_for() {
+        let (resolver, source) = served("server-metered", None);
+        let fetches = || source.fetches.load(Ordering::Relaxed);
+        assert!(preload(&resolver), "ReplayGain off: metered as it plays");
+        assert!(!fetches(), "and written nowhere");
+
+        let pairing = resolver.pairing.clone().unwrap();
+        pairing.set_metered(true);
+        resolver.measure(&[song()]);
+        assert!(preload(&resolver), "metered as it plays");
+        assert!(!fetches());
+
+        // The network is asked about when the song opens, not when it is queued.
+        resolver.measure(&[song()]);
+        pairing.set_metered(false);
+        assert!(!preload(&resolver));
+        assert!(fetches());
+    }
+
+    #[test]
+    fn a_media_servers_own_gain_is_used_and_the_song_not_measured() {
+        let (resolver, source) = served("server-tagged", Some(-7.25));
+        assert_eq!(gain(&resolver).track_gain, Some(-7.25));
+        resolver.measure(&[song()]);
+        assert!(!preload(&resolver), "nothing to measure");
+        assert!(!source.fetches.load(Ordering::Relaxed));
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod addon;
 mod album;
 mod apple_playlist;
 mod artist;
+mod kept;
 mod links;
 mod online;
 mod radio;
@@ -248,6 +249,11 @@ pub trait Source: Send + Sync + 'static {
     /// Opens song `id` at its beginning. Called on the decode thread, so
     /// stream URLs are found here, not when the song is queued.
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened>;
+
+    /// Fetches song `id` whole into a file from now on, for
+    /// [`Source::open`] to play and [`Source::fetched`] to wait for, where
+    /// songs are otherwise read as they play. Where it can't, they still are.
+    fn fetch_whole(&self, _id: &str) {}
 
     /// Song `id`'s fetch, if this source fetches songs whole into files and
     /// has it open. `None` where opening it again would fetch it twice.
@@ -543,6 +549,13 @@ impl Sources {
                 observe: None,
             }
         }))
+    }
+
+    /// `track`'s [`Source::fetch_whole`]. Blocks on the network.
+    pub fn fetch_whole(&self, track: &TrackRef) {
+        if let Some(source) = self.find(&track.source) {
+            source.fetch_whole(&track.id);
+        }
     }
 
     /// `track`'s [`Source::fetched`].
