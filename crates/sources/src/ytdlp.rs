@@ -597,12 +597,17 @@ pub struct Download {
     done: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
-impl Download {
-    /// How the fetch ended, if it has.
-    pub fn ended(&self) -> Option<Result<(), String>> {
+impl Fetch for Download {
+    fn ended(&self) -> Option<Result<(), String>> {
         self.done.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    fn is_whole(&self) -> bool {
+        self.here() >= self.len
+    }
+}
+
+impl Download {
     /// A reader of the song from its start.
     pub fn reader(self: &Arc<Self>) -> Reader {
         Reader {
@@ -644,16 +649,24 @@ impl Download {
     }
 }
 
-/// Songs being fetched by yt-dlp, by key, each with what its source keeps
-/// of it (`T`), shared by every stream of each.
-pub struct Fetches<T> {
+/// A song being fetched whole into a file, which goes with it.
+pub trait Fetch {
+    /// How the fetch ended, if it has.
+    fn ended(&self) -> Option<Result<(), String>>;
+    /// Whether all of the song is in the file, once the fetch ended well.
+    fn is_whole(&self) -> bool;
+}
+
+/// Songs being fetched, by key, each with what its source keeps of it
+/// (`T`), shared by every stream of each.
+pub struct Fetches<T, D = Download> {
     /// Where songs are fetched to.
     dir: PathBuf,
-    songs: Mutex<HashMap<String, (Weak<Download>, T)>>,
+    songs: Mutex<HashMap<String, (Weak<D>, T)>>,
     /// The songs opened last, kept a while with no stream open: the engine
     /// opens a song, drops it and opens it again to find its decoder, and
     /// going back a song or two should not fetch it again.
-    kept: Mutex<VecDeque<Arc<Download>>>,
+    kept: Mutex<VecDeque<Arc<D>>>,
     /// One fetch starting per song at a time: a second open (a preload and
     /// a play, a retry) waits for it and shares it.
     starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -661,7 +674,7 @@ pub struct Fetches<T> {
     pub(crate) count: AtomicU64,
 }
 
-impl<T: Clone> Fetches<T> {
+impl<T: Clone, D: Fetch> Fetches<T, D> {
     /// Fetches songs into `dir`, emptied first (a crash leaves files there).
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::remove_dir_all(&dir);
@@ -679,23 +692,16 @@ impl<T: Clone> Fetches<T> {
     pub fn get(
         &self,
         key: &str,
-        start: impl FnOnce(&Path) -> io::Result<(Download, T)>,
-    ) -> io::Result<(Arc<Download>, T)> {
+        start: impl FnOnce(&Path) -> io::Result<(D, T)>,
+    ) -> io::Result<(Arc<D>, T)> {
         let gate = {
             let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
             starting.retain(|_, gate| Arc::strong_count(gate) > 1);
             starting.entry(key.to_owned()).or_default().clone()
         };
         let _one = gate.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((download, kept)) = songs.get(key)
-                && let Some(download) = download.upgrade()
-                && !matches!(download.ended(), Some(Err(_)))
-            {
-                self.keep(&download);
-                return Ok((download, kept.clone()));
-            }
+        if let Some(held) = self.held(key) {
+            return Ok(held);
         }
         let (download, kept) = start(&self.scratch()?)?;
         let download = Arc::new(download);
@@ -707,13 +713,22 @@ impl<T: Clone> Fetches<T> {
         Ok((download, kept))
     }
 
+    /// Song `key`, if it is being fetched or kept and that hasn't failed.
+    pub fn held(&self, key: &str) -> Option<(Arc<D>, T)> {
+        let songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
+        let (download, kept) = songs.get(key)?;
+        let download = download.upgrade()?;
+        if matches!(download.ended(), Some(Err(_))) {
+            return None;
+        }
+        self.keep(&download);
+        Some((download, kept.clone()))
+    }
+
     /// Song `key`, if it is being fetched or kept: call what it gives to wait
     /// for all of it to be here. Waiting doesn't keep the fetch going; `None`
     /// if it fails, comes short or is let go of.
-    pub fn fetched(
-        &self,
-        key: &str,
-    ) -> Option<impl FnOnce() -> Option<(Arc<Download>, T)> + use<T>> {
+    pub fn fetched(&self, key: &str) -> Option<impl FnOnce() -> Option<(Arc<D>, T)> + use<T, D>> {
         let songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
         let (download, kept) = songs.get(key)?.clone();
         Some(move || {
@@ -721,7 +736,7 @@ impl<T: Clone> Fetches<T> {
                 {
                     let download = download.upgrade()?;
                     match download.ended() {
-                        Some(Ok(())) if download.here() >= download.len => {
+                        Some(Ok(())) if download.is_whole() => {
                             return Some((download, kept));
                         }
                         Some(_) => return None,
@@ -741,7 +756,7 @@ impl<T: Clone> Fetches<T> {
     }
 
     /// Keeps `download` as the newest of the last three songs opened.
-    fn keep(&self, download: &Arc<Download>) {
+    fn keep(&self, download: &Arc<D>) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         kept.retain(|d| !Arc::ptr_eq(d, download));
         kept.push_back(download.clone());

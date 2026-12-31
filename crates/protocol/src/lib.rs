@@ -1998,6 +1998,10 @@ pub struct LibraryStatus {
     #[serde(default)]
     #[ts(type = "number")]
     pub sources: u64,
+    /// Bumped whenever a file's loudness is measured: linked engines are sent
+    /// it with the catalog. Not for clients.
+    #[serde(skip)]
+    pub loudness: u64,
     pub error: Option<String>,
     #[serde(default)]
     pub downloads: DownloadStatus,

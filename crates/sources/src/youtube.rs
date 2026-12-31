@@ -75,6 +75,9 @@ impl YouTube {
                 .map_err(|e| e.to_string())?;
             let pipe = RustyPipe::builder()
                 .no_storage()
+                // Its reports go to the folder Motif was started from, with the
+                // search's words and YouTube's visitor id.
+                .no_reporter()
                 // Bot-check solvers (PO tokens) aren't run: search needs none.
                 .no_botguard()
                 .build()
