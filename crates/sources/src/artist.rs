@@ -328,7 +328,7 @@ impl Sources {
         let name = page.name.clone();
         let known: Vec<String> = names.iter().map(|n| norm(n)).collect();
         let sources: Vec<_> = (self.0.sources.iter())
-            .filter(|s| self.ready(s.as_ref()).is_ok())
+            .filter(|s| s.stands_in() && self.ready(s.as_ref()).is_ok())
             .cloned()
             .collect();
         let from_musicbrainz = page.musicbrainz.is_some();

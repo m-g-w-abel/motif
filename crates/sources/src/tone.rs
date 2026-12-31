@@ -19,6 +19,7 @@ pub struct Tone {
     fails: bool,
     needs_add_on: bool,
     links: bool,
+    itself: bool,
     /// How long opening the first song takes, as fetching it whole with
     /// yt-dlp does (opened again, it is there).
     slow: std::time::Duration,
@@ -34,6 +35,7 @@ impl Tone {
             fails: false,
             needs_add_on: false,
             links: false,
+            itself: false,
             slow: std::time::Duration::ZERO,
             opened: std::sync::Arc::new(std::sync::Once::new()),
         }
@@ -65,6 +67,14 @@ impl Tone {
         }
     }
 
+    /// The same, but its songs play only as themselves ([`Source::stands_in`]).
+    pub fn only_itself(self) -> Self {
+        Self {
+            itself: true,
+            ..self
+        }
+    }
+
     /// The same, but the first song opened taking `slow` to.
     pub fn slow(self, slow: std::time::Duration) -> Self {
         Self { slow, ..self }
@@ -91,6 +101,10 @@ impl Source for Tone {
 
     fn kind(&self) -> SourceKind {
         self.kind
+    }
+
+    fn stands_in(&self) -> bool {
+        !self.itself
     }
 
     fn status(&self) -> SourceStatus {

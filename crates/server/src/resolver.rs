@@ -150,8 +150,14 @@ impl LibraryResolver {
         let mut own_listed = false;
         for found in matches {
             // Thrown out ("Wrong match"): never plays, its own source's song neither.
-            own_listed |= (found.source.as_str(), found.id.as_str()) == own;
-            let Some(kind) = self.sources.kind(&found.source).filter(|_| !found.wrong) else {
+            let listed = (found.source.as_str(), found.id.as_str()) == own;
+            own_listed |= listed;
+            // Added to the library, its id is its row's path.
+            let itself = listed || track.id == format!("stream:{}:{}", found.source, found.id);
+            // A live recording's match is only by the studio's artist and title.
+            let fits = itself || found.pinned || self.sources.stands_in(&found.source);
+            let Some(kind) = (self.sources.kind(&found.source)).filter(|_| !found.wrong && fits)
+            else {
                 continue;
             };
             let song = TrackRef {
@@ -261,6 +267,7 @@ impl LibraryResolver {
     fn pick(&self, track: &TrackRef) -> Result<Playable, String> {
         let (candidates, unreachable) = self.candidates(track);
         let metered = self.pairing.as_ref().is_some_and(Pairing::metered);
+        self.sources.set_metered(metered);
         let mut ranked = rank(candidates, &self.sources.ranking(), metered);
         ranked.extend(unreachable);
         // Cheap: nothing is opened until the decode thread asks.
@@ -595,6 +602,56 @@ mod tests {
             "sc:220",
             "taken back, it plays again"
         );
+    }
+
+    #[test]
+    fn a_live_recording_plays_only_as_itself_or_pinned() {
+        let (mut resolver, library) = resolver("tapes");
+        let dir = std::env::temp_dir().join(format!("motif-resolver-tapes-{}", std::process::id()));
+        resolver.sources = sources::Sources::open(
+            &dir,
+            vec![
+                Arc::new(
+                    Tone::new("tapes", false)
+                        .ranked_as(LosslessWeb)
+                        .only_itself(),
+                ),
+                Arc::new(Tone::new("yt", false).ranked_as(YouTube)),
+            ],
+        );
+        // Two nights' tapes of the song, known as the studio's is: by artist and title.
+        for id in ["220", "880"] {
+            library.add_match(&song(), found("tapes", id)).unwrap();
+        }
+        assert_eq!(
+            plays_from(&resolver),
+            "yt:440",
+            "though the tapes rank first"
+        );
+        let tape = |source: &str, id: &str| {
+            let tape = TrackRef {
+                source: source.into(),
+                id: id.into(),
+                ..song()
+            };
+            match resolver.resolve(&tape) {
+                Ok(Playable::File(source, _)) => source.name(),
+                other => panic!("{other:?}"),
+            }
+        };
+        for id in ["220", "880"] {
+            let itself = format!("tapes:{id}");
+            assert_eq!(tape("tapes", id), itself, "found online");
+            assert_eq!(
+                tape("local", &format!("stream:tapes:{id}")),
+                itself,
+                "added"
+            );
+        }
+        library
+            .pin_source(&song(), Some(at("tapes", "880")))
+            .unwrap();
+        assert_eq!(plays_from(&resolver), "tapes:880", "the user's own pick");
     }
 
     #[test]

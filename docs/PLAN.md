@@ -533,6 +533,44 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
     swapped match turns the title round for every client; no match leaves the
     title as sent and the station's picture. Nothing runs while paused (the
     title only changes as the decoder reads).
+- **Internet Archive (#387, 2026-12-31):** `crates/sources/src/archive.rs`
+  - An item is an album (search returns items only; songs show on its page).
+    A song's id is `<item>/<file name without its extension>`: the archive
+    keeps each in several formats, and which plays is picked when it opens:
+    FLAC, then WAV / AIFF / ALAC, then lossy ones (the uploaded file before
+    those made from it, the bigger first). Shorten isn't decoded, so those
+    concerts play the archive's MP3; its listed lengths of `.shn` files are
+    wrong and aren't used. With mobile data at "Lowest quality" on a metered
+    network the smallest file plays.
+  - Search asks for every word in the title or the creator, most downloaded
+    first. The archive's plain search also reads descriptions: "grateful
+    dead" then found mostly podcasts. Left out: `access-restricted-item`
+    (lending, and the soundboards the Grateful Dead allow to be streamed but
+    not downloaded) and the podcast, audiobook, radio, sermon and news
+    collections. Audiobooks people upload to the community collection can't be
+    told from music, and remain.
+  - Never matched by itself (`Source::stands_in`): not asked for MusicBrainz's
+    recordings or albums, an artist's page or a playlist by link, and an item
+    opens as it is, not as the record of that title. In the library a song
+    without identity keys is known by artist and title, so every night's
+    "Dark Star" would share its matches: a concert's songs get " (Live
+    <date>)", and the resolver plays such a source's match only for the song
+    itself or where the user pinned it.
+  - One API request at a time, 10 s at most, answers kept for the session. A
+    failure or an answer of another shape shows the source as not working, and
+    it is left alone for 30 s or as long as it says (Retry-After).
+  - A request takes the archive 0.5 to 2 s, at times 9, and opening a FLAC
+    made six (start, end and start again, twice), a seek seven more:
+    `ranged.rs` keeps the 4 MiB read last, shared by every opening of the
+    file, and fetches 256 KiB before a jump, where the decoder's next halving
+    steps land. It also asks for the rest where the archive hung up, as it
+    does on a song paused for two minutes. A concert's FLAC then starts after
+    3.7 s and seeks in 0.9 s (8 and 12.5 before).
+  - **Saving as files isn't built:** nothing calls `Source::save` yet. It needs
+    a command and menu item, a job with progress and retries (the Downloaded
+    group's downloader only fetches from linked engines), tags and the cover
+    written into the file, and a place in a library folder, where the scan then
+    retires the streamed song by itself.
 
 ## UI rework decisions (2026-11-08)
 

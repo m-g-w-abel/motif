@@ -6,11 +6,13 @@
 mod addon;
 mod album;
 mod apple_playlist;
+mod archive;
 mod artist;
 mod kept;
 mod links;
 mod online;
 mod radio;
+mod ranged;
 mod servers;
 mod tone;
 mod youtube;
@@ -46,12 +48,14 @@ pub use youtube::YouTube;
 const FILE: &str = "sources.json";
 
 /// The sources this build has, with `dir` the data directory: YouTube
-/// Music, other sites' links, and the test tone in dev builds.
+/// Music, the Internet Archive, other sites' links, radio, and the test tone
+/// in dev builds.
 pub fn built_in(dir: &Path) -> Vec<Arc<dyn Source>> {
     addon::init(dir.join("addons").join("yt-dlp"));
     let dir = dir.join("sources");
     let mut sources: Vec<Arc<dyn Source>> = vec![
         Arc::new(YouTube::new(dir.join("youtube"))),
+        Arc::new(archive::Archive::online()),
         Arc::new(Links::new(dir.join("links"))),
         Arc::new(radio::Radio::default()),
     ];
@@ -174,6 +178,13 @@ pub trait Source: Send + Sync + 'static {
     /// Whether it plays only once signed in.
     fn needs_sign_in(&self) -> bool {
         false
+    }
+
+    /// Whether its songs may play for a song known from elsewhere, found by
+    /// artist and title. Not where live recordings go by the studio's titles:
+    /// its songs then play only as themselves, or where the user pins one.
+    fn stands_in(&self) -> bool {
+        true
     }
 
     /// The sign-in Settings offers: a password where it
@@ -307,6 +318,8 @@ struct Host {
     /// Whether Search online is on in Settings: nothing is asked of the
     /// network on a song's account (radio's covers) while it is off.
     online: std::sync::atomic::AtomicBool,
+    /// Whether this device's network is metered, as the resolver last saw it.
+    metered: std::sync::atomic::AtomicBool,
     /// The media servers (#381), where settings are kept: also one of `sources`.
     servers: Option<Arc<servers::Servers>>,
 }
@@ -371,6 +384,7 @@ impl Sources {
             online_art: Mutex::default(),
             art_rests: Mutex::default(),
             online: Default::default(),
+            metered: Default::default(),
             state: watch::Sender::new(SourcesState {
                 sources: Vec::new(),
                 ranking: Ranking::default(),
@@ -407,6 +421,19 @@ impl Sources {
 
     pub(crate) fn online_search(&self) -> bool {
         self.0.online.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the network is metered: told before a song is opened.
+    pub fn set_metered(&self, metered: bool) {
+        self.0
+            .metered
+            .store(metered, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether a source with several files of a song should open the smallest.
+    pub(crate) fn wants_smallest(&self) -> bool {
+        self.0.metered.load(std::sync::atomic::Ordering::Relaxed)
+            && self.ranking().mobile_data == protocol::MobileData::LowestQuality
     }
 
     /// The sources as Settings shows them, now and whenever they change.
@@ -506,6 +533,11 @@ impl Sources {
     /// Where source `id` goes in the order, if it is one of these.
     pub fn kind(&self, id: &str) -> Option<SourceKind> {
         self.find(id).map(|s| s.kind())
+    }
+
+    /// Source `id`'s [`Source::stands_in`], if it is one of these.
+    pub fn stands_in(&self, id: &str) -> bool {
+        self.find(id).is_some_and(|s| s.stands_in())
     }
 
     /// Whether radio station `id` was found to send "Title - Artist".
