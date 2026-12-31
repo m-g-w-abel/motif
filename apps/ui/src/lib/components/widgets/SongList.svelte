@@ -444,13 +444,13 @@
           <button disabled={!picking.count} onclick={() => withPicked((tracks) => playTracks(engine, tracks))}>Play</button>
         {/if}
         {#if engine.can('queue')}
-          <button disabled={!picking.count} onclick={() => queueTracks(engine, picking.tracks(), true)}>Queue next</button>
+          <button disabled={!picking.count} onclick={() => queueTracks(engine, picking.tracks(), true, undefined, picking.skipped)}>Queue next</button>
         {/if}
         {#if engine.canAdd}
-          <button disabled={!picking.count} onclick={() => queueTracks(engine, picking.tracks())}>{engine.addLabel}</button>
+          <button disabled={!picking.count} onclick={() => queueTracks(engine, picking.tracks(), false, undefined, picking.skipped)}>{engine.addLabel}</button>
         {/if}
         {#if picking.adds && engine.can('library')}
-          <button onclick={() => picking.adds && addPicked(engine, picking.adds())}>Add to library</button>
+          <button onclick={() => picking.adds && addPicked(engine, picking.adds(), picking.skipped)}>Add to library</button>
         {/if}
         {#if playlists.canAdd(chosen()) || (also?.count && engine.can('library'))}
           <button aria-haspopup="menu" onclick={addToPlaylist}>Add to playlist…</button>

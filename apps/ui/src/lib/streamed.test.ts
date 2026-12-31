@@ -3,7 +3,7 @@ import type { EngineClient } from './engine.svelte';
 import type { OnlinePlaylistSong } from './protocol/OnlinePlaylistSong';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
-import { addStreamed, allMatches, leftOut, missingTracks, playlistRows, removeItems, streamedFrom, withMissing } from './streamed';
+import { addPicked, addStreamed, allMatches, leftOut, missingTracks, playlistRows, removeItems, streamedFrom, withMissing } from './streamed';
 import { toasts } from './toast.svelte';
 
 const online = (id: string, title: string, track_no: number): StreamedSong => ({
@@ -130,6 +130,23 @@ describe('streamed songs', () => {
     // Several songs (an album's) offer nothing more.
     await addStreamed(engine, [online('1', 'One', 1), online('2', 'Two', 2)]);
     expect(show.mock.lastCall![2]).toBeUndefined();
+  });
+
+  it('added from several albums say which albums nothing was found for', async () => {
+    const show = vi.spyOn(toasts, 'show');
+    const engine = { query: vi.fn(async () => ({ type: 'done' })) } as unknown as EngineClient;
+    const songs = [online('1', 'One', 1), online('2', 'Two', 2)];
+    const skipped: string[] = [];
+    const looked = async () => (skipped.push('Lost'), songs);
+    // Known only once the albums are looked up.
+    await addPicked(engine, looked(), () => skipped);
+    expect(show.mock.lastCall![0]).toBe('In your library: 2 songs; nothing found online for “Lost”');
+    await addPicked(engine, songs, () => ['Lost', 'Gone']);
+    expect(show.mock.lastCall![0]).toBe('In your library: 2 songs; nothing found online for 2 albums');
+    await addPicked(engine, [songs[0]], () => ['Lost']);
+    expect(show.mock.lastCall![0]).toBe('In your library: One; nothing found online for “Lost”');
+    await addPicked(engine, songs, () => []);
+    expect(show.mock.lastCall![0]).toBe('In your library: 2 songs');
   });
 
   it('removed are only the streamed ones, saying how many files stayed', async () => {

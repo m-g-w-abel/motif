@@ -23,6 +23,8 @@ export interface Picking {
   members?: () => Downloadable[];
   /** Add to library: the picks' songs the library lacks, which a source streams; absent when it has them all. */
   adds?: () => StreamedSong[] | Promise<StreamedSong[]>;
+  /** The titles of picked albums no songs were found for online; known once `tracks` or `adds` have come. */
+  skipped?: () => string[];
   /** Delete: takes the picks out of the list (a playlist's entries). */
   remove?: () => void;
   /** Leaves select mode, as every action but Select all does once it has run. */
@@ -59,7 +61,7 @@ export function runPick(id: Exclude<PickAction['id'], 'playlist'>, p: Picking, e
   if (id === 'all') return p.toggleAll();
   if (!p.count) return;
   if (id === 'add') {
-    if (p.adds) void addPicked(engine, p.adds());
+    if (p.adds) void addPicked(engine, p.adds(), p.skipped);
     return p.done();
   }
   const tracks = p.tracks();
@@ -67,8 +69,8 @@ export function runPick(id: Exclude<PickAction['id'], 'playlist'>, p: Picking, e
     void Promise.resolve(tracks)
       .then((list) => playTracks(engine, list))
       .catch((e: Error) => (engine.error = e.message));
-  else if (id === 'queue') void queueTracks(engine, tracks);
-  else if (id === 'next') void queueTracks(engine, tracks, true);
+  else if (id === 'queue') void queueTracks(engine, tracks, false, undefined, p.skipped);
+  else if (id === 'next') void queueTracks(engine, tracks, true, undefined, p.skipped);
   else p.remove?.();
   p.done();
 }
@@ -90,6 +92,7 @@ export interface AlsoPicked {
   total: number;
   tracks: () => Promise<TrackRef[]>;
   adds?: Picking['adds'];
+  skipped?: Picking['skipped'];
   /** Picks all of them, or none. */
   pickAll: (on: boolean) => void;
 }
@@ -107,6 +110,7 @@ export function joinPicking(songs: Picking, total: number, also: AlsoPicked): Pi
       return [...new Map(list.map((t) => [`${t.source}\n${t.id}`, t])).values()];
     },
     adds: adds.length ? async () => (await Promise.all(adds.map((f) => f()))).flat() : undefined,
+    skipped: also.skipped,
     toggleAll: () => {
       if (total && songs.all === all) songs.toggleAll();
       also.pickAll(!all);
