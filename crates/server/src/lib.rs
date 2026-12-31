@@ -617,7 +617,7 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
     // Covers found online are known only till the engine stops: keep added songs' now.
     let added: Vec<_> = match &query {
         LibraryQuery::AddStreamed { songs } => songs.iter().map(|s| &s.track).collect(),
-        LibraryQuery::ImportPlaylist { songs, .. } => songs.iter().collect(),
+        LibraryQuery::ImportPlaylist { songs, .. } => songs.iter().map(|s| &s.track).collect(),
         _ => Vec::new(),
     };
     if state.integrations.borrow().online_search {
@@ -1310,9 +1310,13 @@ fn spawn_online_search(
     let (found, mut results) = watch::channel(protocol::OnlineResults::default());
     results.mark_unchanged();
     let (sources, settings) = (state.sources.clone(), state.integrations.subscribe());
+    let library = state.library.clone();
     let link = search.trim();
     let on_playlist = sources.playlist_link(link).map(|(_, on)| on);
-    let playlists = matches!(on_playlist, Some(sources::PlaylistLink::Playlist(_)));
+    let playlists = matches!(
+        on_playlist,
+        Some(sources::PlaylistLink::Playlist(_) | sources::PlaylistLink::Listed(_))
+    );
     if sources::is_link(link) && !playlists && !sources.takes_links_here() {
         // No yt-dlp here: a linked engine with it looks the link up (#382).
         let (pairing, link) = (state.pairing.clone(), link.to_owned());
@@ -1324,7 +1328,9 @@ fn spawn_online_search(
                     failed: vec![err],
                     in_playlist: on_playlist.and_then(|on| match on {
                         sources::PlaylistLink::Song { playlist, .. } => playlist,
-                        sources::PlaylistLink::Playlist(_) => None,
+                        sources::PlaylistLink::Playlist(_) | sources::PlaylistLink::Listed(_) => {
+                            None
+                        }
                     }),
                     musicbrainz: protocol::MusicBrainzStatus::Done,
                     done: true,
@@ -1340,7 +1346,8 @@ fn spawn_online_search(
     }
     tokio::task::spawn_blocking(move || {
         let wanted = || !found.is_closed() && settings.borrow().online_search;
-        sources.search_online(&search, &wanted, &mut |r| {
+        let owned = |track: &protocol::TrackRef| library.as_ref()?.held(track);
+        sources.search_online(&search, &owned, &wanted, &mut |r| {
             found.send_replace(r.clone());
         });
     });

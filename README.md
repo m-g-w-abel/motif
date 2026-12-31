@@ -162,6 +162,12 @@ Desktop builds aren't released yet; build them from source (below).
   Songs the site no longer plays are listed greyed out and left out. Adding
   the same link again only brings its new songs, and never undoes a rename, a
   new order or a removal. The playlist syncs to linked devices.
+- A shared playlist's link from a big subscription service works too, though
+  nothing of that service plays in Motif: each song is found in the library or
+  on the sources, by title, artist and length, and shown as it is found (30 of
+  31 songs of a real playlist in about 20 s). Songs with no match are listed
+  and left out. The service's page lists 300 songs at most; Motif says so when
+  a playlist is longer.
 - yt-dlp is an optional add-on. It plays the video site's songs, and a link
   from any site it knows (video sites, mix and audio-sharing sites), pasted
   into search, plays at once. A recent system yt-dlp is used if there is

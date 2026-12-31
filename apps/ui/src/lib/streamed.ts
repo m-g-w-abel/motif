@@ -49,10 +49,10 @@ export async function addedPaths(engine: EngineClient, songs: StreamedSong[]): P
   return r.paths;
 }
 
-/** A source's playlist (#389) as a list's rows: a song it can't play says why, and is no source's to add. */
+/** A playlist by link (#389) as a list's rows: a song nothing plays says why, and is no source's to add; nor is one the library has. */
 export const playlistRows = (playlist: OnlinePlaylist): AlbumRow[] =>
   playlist.songs.map(({ track, left_out }, i) =>
-    left_out ? { track: { ...track, source: 'none', id: `nowhere:${i}` }, item: `${i}`, error: left_out } : { track, item: `${i}`, streamed: streamedSong(track) },
+    left_out ? { track: { ...track, source: 'none', id: `nowhere:${i}` }, item: `${i}`, error: left_out } : { track, item: `${i}`, streamed: canAddStreamed(track) ? streamedSong(track) : undefined },
   );
 
 /** What an import of `playlist` leaves out, in words; null when nothing. */

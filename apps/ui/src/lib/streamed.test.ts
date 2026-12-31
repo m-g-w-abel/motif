@@ -17,7 +17,7 @@ const owned = (title: string, track_no: number | null, disc_no: number | null = 
 
 describe('a playlist by link', () => {
   const song = (id: string, left_out: string | null = null) => ({ track: online(id, id, 1).track, left_out });
-  const playlist = (songs: ReturnType<typeof song>[], hidden = 0) => ({ source: 'youtube', id: 'PL1', name: 'Trip', songs, hidden });
+  const playlist = (songs: ReturnType<typeof song>[], hidden = 0) => ({ source: 'youtube', id: 'PL1', name: 'Trip', songs, hidden, looking: 0 });
 
   it('lists its songs in order, each a row of its own, those it can’t play saying why', () => {
     const rows = playlistRows(playlist([song('a'), song('b', 'Gone'), song('a')]));
@@ -29,6 +29,12 @@ describe('a playlist by link', () => {
     expect(new Set(rows.map((r) => r.item)).size).toBe(3);
     // No source's, so nothing offers to add it.
     expect(rows[1].track.source).toBe('none');
+  });
+
+  it('offers no adding of a song the library has', () => {
+    const [row] = playlistRows(playlist([{ track: { ...online('/m/a.flac', 'A', 1).track, source: 'local' }, left_out: null }]));
+    expect(row.track.id).toBe('/m/a.flac');
+    expect(row.streamed).toBeUndefined();
   });
 
   it('says what is left out, and nothing when nothing is', () => {

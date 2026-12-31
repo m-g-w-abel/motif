@@ -1,11 +1,12 @@
-//! Playlists of a source, imported by link (#389): a playlist here of songs
-//! streamed from there. Its id and its entries' come from the source's, so
+//! Playlists of a source or another service, imported by link (#389): a
+//! playlist here of songs streamed, or in the library already. Its id and its
+//! entries' come from the ones there, whatever plays them, so
 //! importing again, or on another linked engine, meets the same playlist
 //! and only adds what is new.
 
 use std::collections::HashMap;
 
-use protocol::{QueryResult, StreamedSong, TrackRef};
+use protocol::{ImportedSong, QueryResult, StreamedSong};
 
 use crate::{
     Error, Library, Result, db, playlists,
@@ -19,7 +20,7 @@ impl Library {
         source: &str,
         id: &str,
         name: &str,
-        songs: &[TrackRef],
+        songs: &[ImportedSong],
     ) -> Result<QueryResult> {
         let name = playlists::name(name)?;
         if source.is_empty() || id.is_empty() || songs.is_empty() {
@@ -27,13 +28,18 @@ impl Library {
                 "a playlist to import needs its source, its id and songs".into(),
             ));
         }
-        let streamed: Vec<_> = (songs.iter().cloned())
-            .map(|track| StreamedSong {
-                track,
+        let streamed: Vec<_> = (songs.iter())
+            .filter(|song| song.track.source != "local")
+            .map(|song| StreamedSong {
+                track: song.track.clone(),
                 ..Default::default()
             })
             .collect();
-        let paths = self.add_streamed(&streamed)?;
+        let mut added_at = self.add_streamed(&streamed)?.into_iter();
+        let paths = songs.iter().map_while(|song| match &*song.track.source {
+            "local" => Some(song.track.id.clone()),
+            _ => added_at.next(),
+        });
         let device = self.device();
         let (here, made, mut added);
         {
@@ -67,12 +73,13 @@ impl Library {
             )?;
             added = 0;
             let mut times: HashMap<&str, u32> = HashMap::new();
-            for (i, (song, path)) in songs.iter().zip(&paths).enumerate() {
+            for (i, (song, path)) in songs.iter().zip(paths).enumerate() {
                 // A song can be in a playlist more than once.
-                let time = times.entry(&song.id).or_default();
-                let item = format!("{}/{time}", song.id);
+                let id = song.listed_as.as_ref().unwrap_or(&song.track.id);
+                let time = times.entry(id).or_default();
+                let item = format!("{id}/{time}");
                 *time += 1;
-                added += playlists::put(&tx, &device, &here, item, path, end + i as f64)? as u32;
+                added += playlists::put(&tx, &device, &here, item, &path, end + i as f64)? as u32;
             }
             tx.commit()?;
         }
@@ -91,7 +98,7 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{LibraryQuery, Playlist, PlaylistEntry};
+    use protocol::{LibraryQuery, Playlist, PlaylistEntry, TrackRef};
 
     use super::*;
     use crate::sync::tests::{Engine, engine, meet};
@@ -111,6 +118,14 @@ mod tests {
     /// Imports playlist `PL1`, "Trip", of `songs`: whether it was made, and
     /// how many songs it gained.
     fn import(engine: &Engine, songs: &[TrackRef]) -> (bool, u32) {
+        let own = |track: &TrackRef| ImportedSong {
+            track: track.clone(),
+            listed_as: None,
+        };
+        import_listed(engine, &songs.iter().map(own).collect::<Vec<_>>())
+    }
+
+    fn import_listed(engine: &Engine, songs: &[ImportedSong]) -> (bool, u32) {
         let query = LibraryQuery::ImportPlaylist {
             source: "youtube".into(),
             id: "PL1".into(),
@@ -253,6 +268,64 @@ mod tests {
             Some("The Album"),
             "its tags stay"
         );
+    }
+
+    fn library_size(engine: &Engine) -> i64 {
+        (engine.library.db())
+            .query_row("SELECT count(*) FROM tracks WHERE missing = 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_song_listed_elsewhere_is_known_by_its_id_there_whatever_plays_it() {
+        let a = engine("a");
+        let listed = |id: &str, track: TrackRef| ImportedSong {
+            track,
+            listed_as: Some(id.into()),
+        };
+        let songs = [
+            listed("11", song("v1", "First")),
+            listed("12", song("v2", "Second")),
+            listed("11", song("v1", "First")),
+        ];
+        assert_eq!(import_listed(&a, &songs), (true, 3));
+        let size = library_size(&a);
+        let paths =
+            |e: &Engine| -> Vec<_> { entries(e).into_iter().map(|e| e.track.track.id).collect() };
+        let before = paths(&a);
+        // Found on other videos since, and one song new.
+        let songs = [
+            listed("11", song("v8", "First")),
+            listed("12", song("v9", "Second")),
+            listed("11", song("v8", "First")),
+            listed("13", song("v3", "Third")),
+        ];
+        assert_eq!(import_listed(&a, &songs), (false, 1));
+        assert_eq!(titles(&a), ["First", "Second", "First", "Third"]);
+        assert_eq!(paths(&a)[..3], before);
+        assert_eq!(library_size(&a), size + 1, "no second copy of the others");
+    }
+
+    #[test]
+    fn a_song_the_library_has_goes_in_as_it_is() {
+        let a = engine("a");
+        let mut owned = song("", "A");
+        owned.artist = Some("Band".into());
+        owned.duration_ms = Some(1000);
+        let owned = a.library.held(&owned).unwrap();
+        assert!(owned.source == "local" && owned.id.ends_with(".flac"));
+        let mut gone = owned.clone();
+        gone.id = "/not/in/the/library.flac".into();
+        let listed = [("11", owned), ("12", gone)].map(|(id, track)| ImportedSong {
+            track,
+            listed_as: Some(id.into()),
+        });
+        let size = library_size(&a);
+        assert_eq!(import_listed(&a, &listed), (true, 1));
+        assert_eq!(titles(&a), ["A"]);
+        assert_eq!(library_size(&a), size);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 mod addon;
 mod album;
+mod apple_playlist;
 mod artist;
 mod links;
 mod online;
@@ -123,6 +124,9 @@ pub struct Playlist {
 pub enum PlaylistLink {
     /// The playlist of this id.
     Playlist(String),
+    /// One of a service that plays nothing here, by its page's address: its
+    /// songs are looked for on the sources.
+    Listed(String),
     /// A song opened from a playlist: the song's own link, and the
     /// playlist's, if others can see it.
     Song {
@@ -550,10 +554,16 @@ impl Sources {
         (self.0.sources.iter()).any(|s| s.takes_links() && self.ready(s.as_ref()).is_ok())
     }
 
-    /// What `link` is and whose, if it names a source's playlist (#389): its
-    /// source reads that itself, even where it can't play.
+    /// What `link` is and whose, if it names a playlist (#389): a source's,
+    /// which reads it itself even where it can't play, or Apple Music's.
     pub fn playlist_link(&self, link: &str) -> Option<(&'static str, PlaylistLink)> {
-        (self.0.sources.iter()).find_map(|s| Some((s.id(), s.playlist_link(link)?)))
+        let apple = || {
+            let page = apple_playlist::link(link)?;
+            Some((apple_playlist::ID, PlaylistLink::Listed(page)))
+        };
+        (self.0.sources.iter())
+            .find_map(|s| Some((s.id(), s.playlist_link(link)?)))
+            .or_else(apple)
     }
 
     /// Internet radio stations named like `search` (the popular ones if

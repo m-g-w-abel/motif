@@ -136,7 +136,7 @@ export class Playlists {
   /** Makes a playlist of a source's (#389), or gives the one made before what is new there; `open` shows it. */
   async importOnline({ source, id, name, songs }: OnlinePlaylist, open: (id: string, name: string) => void) {
     try {
-      const tracks = songs.filter((s) => !s.left_out).map((s) => s.track);
+      const tracks = songs.filter((s) => !s.left_out).map((s) => ({ ...s.track, listed_as: s.listed_as }));
       const r = await this.engine.query({ type: 'import_playlist', source, id, name, songs: tracks });
       if (r.type !== 'playlist_imported') return;
       const gained = `${r.added} ${r.made ? '' : 'new '}${r.added === 1 ? 'song' : 'songs'}`;

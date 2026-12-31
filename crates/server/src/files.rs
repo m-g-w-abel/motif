@@ -245,7 +245,7 @@ async fn answer_look_up(
             return Err("no yt-dlp on this engine either".into());
         }
         let mut found = protocol::OnlineResults::default();
-        sources.search_online(&link, &|| true, &mut |r| found = r.clone());
+        sources.search_online(&link, &|_| None, &|| true, &mut |r| found = r.clone());
         Ok(found)
     })
     .await

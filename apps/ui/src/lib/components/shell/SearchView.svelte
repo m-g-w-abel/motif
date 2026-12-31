@@ -179,7 +179,7 @@
     duration_ms: song.duration_ms,
     art: song.art ?? undefined,
   });
-  // A pasted playlist's link (#389): its songs, and one button that adds it.
+  // A pasted playlist's link (#389): its songs, and one button that adds it once all are looked for.
   const playlist = $derived(found?.playlist);
   let importing = $state(false);
   async function importPlaylist() {
@@ -203,6 +203,7 @@
   });
   const onlineStatus = $derived.by(() => {
     if (!found && pastedLink) return 'Looking the link up…';
+    if (playlist?.looking && !found?.done) return `Looking for its songs on your sources: ${playlist.songs.length} of ${playlist.songs.length + playlist.looking}…`;
     const mb = found?.musicbrainz;
     if (!found || mb?.type === 'searching') return 'Searching MusicBrainz…';
     if (mb?.type === 'busy') return `MusicBrainz is busy; asking again in ${mb.retry_s} s`;
@@ -267,7 +268,7 @@
       <h2>{playlist.name}</h2>
       <p>{count} {count === 1 ? 'song' : 'songs'}{without ? `. ${without}.` : ''}</p>
       {#if engine.can('library')}
-        <button class="button primary" disabled={!count || importing} aria-busy={importing} onclick={importPlaylist}>{importing ? 'Adding…' : 'Add playlist'}</button>
+        <button class="button primary" disabled={!count || importing || playlist.looking > 0} aria-busy={importing} onclick={importPlaylist}>{importing ? 'Adding…' : 'Add playlist'}</button>
       {/if}
     </div>
   {/if}

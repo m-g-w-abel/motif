@@ -5,4 +5,8 @@ export type OnlinePlaylistSong = { track: TrackRef,
 /**
  * Why it can't play, so an import leaves it out.
  */
-left_out: string | null, };
+left_out: string | null, 
+/**
+ * [`ImportedSong::listed_as`].
+ */
+listed_as?: string, };

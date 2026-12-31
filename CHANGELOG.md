@@ -8,6 +8,10 @@ out). Motif has no releases yet, so changes are grouped by phase of the plan.
 - **Playlists by link**: paste a playlist's link from the video site into
   search, look through its songs, and add it as a playlist of your own. Add the
   same link again later to get its new songs; your own changes stay.
+- **Playlists from a streaming subscription**: a shared playlist's link from a
+  big subscription service works too. Motif reads its songs and finds each one
+  in your library or on your sources, says which it can't find, and adds the
+  rest as a playlist. It can read the first 300 songs of a playlist.
 - **Pick your app icon on Android**: Motif's new icon in white or black, in
   Settings → Interface → App icon.
 - **Android releases**: signed APKs of Motif and its yt-dlp add-on on GitHub
