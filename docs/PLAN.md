@@ -357,7 +357,8 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   first play; since 2026-12-31, those yt-dlp fetches whole are measured from
   the fetched file instead, a queued one before it starts. This second
   decode took 0.7 s for each of two 4-minute YouTube songs (desktop, dev
-  build).
+  build). Media servers' songs follow the same way: see "Loudness of media
+  servers' and linked songs".
 - **YouTube:** rustypipe on desktop and Android (search, artist and album
   data, playback). yt-dlp is an optional add-on for other sites (Niconico,
   Mixcloud, Bilibili), pasted URLs and a fallback: a recent system yt-dlp if
@@ -989,6 +990,35 @@ passed on), when a link comes up and after each library change, and again
   while it runs waits up to ~0.5 s a query.
 - Not done: other engines' artwork (follow-up ticket; their tracks show the
   placeholder), playing them (#243) and the UI mark (#242).
+
+### Loudness of media servers' and linked songs (2026-12-31)
+
+- **Media servers** (`crates/sources/src/kept.rs`): the gain the server says
+  (Jellyfin's `NormalizationGain`, Subsonic's `replayGain`) is used, and such
+  a song is read as it plays, as is any with ReplayGain off or already
+  measured. One still to be measured goes into a temporary file in
+  `sources/servers`, once: playback reads it as it fills, a seek past what
+  has come moves the fetch there with a new range request and the gap is
+  filled after, and the whole file is then measured as yt-dlp's are. The last
+  three stay (emptied at start), and one over 200 MB isn't kept, so at most
+  about 600 MB. On a metered network, asked about as the song opens, it is
+  read as it plays; a fetch already going is finished. If the disk is full or
+  the connection keeps dropping, the reader goes on from the server itself.
+- **Measured** (desktop, dev build, mock server, FLACs of 25 and 21 MB): the
+  second song started at its measured gain; the process wrote 46.5 MB for
+  45.5 MB of songs (1 MB before, when nothing was kept). On one 2 MB/s link
+  with 80 ms of latency the first second was decoded after 0.33 s (0.60 s
+  read as it plays, as each decoder's probe asks anew) and a seek past what
+  had come took 0.82 s (1.04 s).
+- **Linked engines**: a catalog track carries what its owner measured
+  (`CatalogTrack::measured`); the listener keeps it in its own `loudness` by
+  audio hash, so album gain and "a tag wins" work as for files here. A new
+  measurement numbers its tracks as a change (a trigger on `loudness`), so
+  only those are sent. Older engines read past the field. On upgrading
+  (database version 19) an engine sends what it had measured, and asks each
+  linked engine for its catalog once more from the start. On one machine a
+  measurement reached the listener 1.2 s after its owner started the song. A
+  song its owner hasn't measured plays at the untagged level until the owner plays it.
 
 ### Playing from linked engines (#243, 2026-11-24)
 
