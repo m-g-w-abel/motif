@@ -8,9 +8,9 @@ use engine::Opened;
 use protocol::SourceStatus;
 
 use crate::{
-    Album, Item, Source, Track,
+    Album, Fetched, Item, Source, Track,
     online::is_link,
-    youtube::{Skip, off_topic_while, skipping, video_id},
+    youtube::{Skip, fetched, off_topic_while, skipping, video_id},
     ytdlp::{Fetches, SignIn, YtDlp, is_youtube},
 };
 
@@ -103,6 +103,10 @@ impl Source for Links {
             }
         })?;
         skipping(download, skip)
+    }
+
+    fn fetched(&self, id: &str) -> Option<Fetched> {
+        fetched(&self.fetches, id)
     }
 }
 

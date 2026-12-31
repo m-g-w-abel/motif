@@ -153,6 +153,10 @@ pub struct SignedIn {
     pub secret: String,
 }
 
+/// Waits for a song being fetched whole to be here, without keeping its fetch
+/// going: what opens it then, or `None` if that failed or was let go of.
+pub type Fetched = Box<dyn FnOnce() -> Option<engine::Opener> + Send>;
+
 /// A place songs stream from. Every call that reaches the site may block on
 /// the network; `secret` is the one [`Source::sign_in`] kept, if any.
 pub trait Source: Send + Sync + 'static {
@@ -244,6 +248,13 @@ pub trait Source: Send + Sync + 'static {
     /// Opens song `id` at its beginning. Called on the decode thread, so
     /// stream URLs are found here, not when the song is queued.
     fn open(&self, id: &str, secret: Option<&str>) -> io::Result<Opened>;
+
+    /// Song `id`'s fetch, if this source fetches songs whole into files and
+    /// has it open. `None` where opening it again would fetch it twice.
+    fn fetched(&self, _id: &str) -> Option<Fetched> {
+        None
+    }
+
     /// The host this source is one of, told once it exists.
     fn attach(&self, _host: &Sources) {}
 
@@ -532,6 +543,11 @@ impl Sources {
                 observe: None,
             }
         }))
+    }
+
+    /// `track`'s [`Source::fetched`].
+    pub fn fetched(&self, track: &TrackRef) -> Option<Fetched> {
+        self.find(&track.source)?.fetched(&track.id)
     }
 
     /// Whether `track` is a song of a source here that is on (and signed

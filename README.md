@@ -198,9 +198,10 @@ Desktop builds aren't released yet; build them from source (below).
   streaming); a pinned source comes first, and a stream that fails to open
   falls back to the next. Matches, pins and "Wrong match" marks (which can
   be taken back, last word winning) are ops in the synced log, so no linked
-  device searches again. A streamed song's loudness is measured from what
-  the engine decodes the first time it plays through, without fetching it
-  twice.
+  device searches again. A streamed song that is fetched whole (YouTube,
+  pasted links) has its loudness measured from that file, for a queued song
+  before it starts; one read as it plays is measured the first time it plays
+  through. Neither is fetched twice.
 - Search online finds songs, albums and artists that aren't in the library.
   Every song and album shown is one a source has: the sources answer first,
   then MusicBrainz finds and names more, each of its recordings looked for on

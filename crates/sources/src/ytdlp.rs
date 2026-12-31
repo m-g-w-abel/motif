@@ -30,6 +30,8 @@ const OLDEST_NODE: u32 = 22;
 const STALL: Duration = Duration::from_secs(30);
 /// How often a read waiting for bytes looks again.
 const POLL: Duration = Duration::from_millis(25);
+/// How often [`Fetches::fetched`] looks whether a fetch has ended.
+const FETCH_POLL: Duration = Duration::from_millis(250);
 /// The most of a song of no known size fetched whole before it plays: a
 /// stream that goes on (a live one slipping past) mustn't fill the disk.
 const MAX_WHOLE: u64 = 1 << 30;
@@ -703,6 +705,32 @@ impl<T: Clone> Fetches<T> {
         drop(songs);
         self.keep(&download);
         Ok((download, kept))
+    }
+
+    /// Song `key`, if it is being fetched or kept: call what it gives to wait
+    /// for all of it to be here. Waiting doesn't keep the fetch going; `None`
+    /// if it fails, comes short or is let go of.
+    pub fn fetched(
+        &self,
+        key: &str,
+    ) -> Option<impl FnOnce() -> Option<(Arc<Download>, T)> + use<T>> {
+        let songs = self.songs.lock().unwrap_or_else(|e| e.into_inner());
+        let (download, kept) = songs.get(key)?.clone();
+        Some(move || {
+            loop {
+                {
+                    let download = download.upgrade()?;
+                    match download.ended() {
+                        Some(Ok(())) if download.here() >= download.len => {
+                            return Some((download, kept));
+                        }
+                        Some(_) => return None,
+                        None => {}
+                    }
+                }
+                std::thread::sleep(FETCH_POLL);
+            }
+        })
     }
 
     /// A new file's path in the folder, for a fetch or a sign-in's cookies.
@@ -1429,5 +1457,53 @@ mod tests {
         let err = reader.read_to_end(&mut got).unwrap_err();
         assert_eq!(got, [1, 2]);
         assert!(err.to_string().contains("403"), "{err}");
+    }
+
+    /// Songs fetched into `name`, with "song" being fetched: 8 bytes long.
+    fn fetching(name: &str) -> (Fetches<()>, Arc<Download>) {
+        let fetches = Fetches::new(scratch(name));
+        let (download, ()) = fetches
+            .get("song", |file| {
+                let download = Arc::into_inner(growing(file, 8)).unwrap();
+                Ok((download, ()))
+            })
+            .unwrap();
+        (fetches, download)
+    }
+
+    #[test]
+    fn a_song_is_fetched_only_once_all_of_it_is_here() {
+        let (fetches, download) = fetching("fetched");
+        assert!(fetches.fetched("other").is_none(), "not being fetched");
+        let wait = fetches.fetched("song").unwrap();
+        let waiting = std::thread::spawn(wait);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiting.is_finished(), "still coming");
+        std::fs::write(&download.path, [0; 8]).unwrap();
+        *download.done.lock().unwrap() = Some(Ok(()));
+        let (found, ()) = waiting.join().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&found, &download));
+    }
+
+    #[test]
+    fn a_failed_or_short_fetch_is_never_fetched() {
+        for (name, end) in [("failed", Err("HTTP Error 403".into())), ("less", Ok(()))] {
+            let (fetches, download) = fetching(name);
+            let wait = fetches.fetched("song").unwrap();
+            std::fs::write(&download.path, [0; 2]).unwrap();
+            *download.done.lock().unwrap() = Some(end);
+            assert!(wait().is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn waiting_for_a_song_doesnt_keep_its_fetch_going() {
+        let (fetches, download) = fetching("let-go");
+        let waiting = std::thread::spawn(fetches.fetched("song").unwrap());
+        let path = download.path.clone();
+        fetches.kept.lock().unwrap().clear();
+        drop(download);
+        assert!(waiting.join().unwrap().is_none());
+        assert!(!path.exists(), "stopped, and its file deleted");
     }
 }

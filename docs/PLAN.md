@@ -354,7 +354,10 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   archive.org), SoundCloud, YouTube. The user can reorder it; mobile data can
   cap it. Matches are stored and synced through the op log; any song offers
   "Wrong match" and "Pin this source". Streamed songs get loudness measured on
-  first play.
+  first play; since 2026-12-31, those yt-dlp fetches whole are measured from
+  the fetched file instead, a queued one before it starts. This second
+  decode took 0.7 s for each of two 4-minute YouTube songs (desktop, dev
+  build).
 - **YouTube:** rustypipe on desktop and Android (search, artist and album
   data, playback). yt-dlp is an optional add-on for other sites (Niconico,
   Mixcloud, Bilibili), pasted URLs and a fallback: a recent system yt-dlp if

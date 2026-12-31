@@ -78,8 +78,13 @@ pub(crate) struct Shared {
     /// Files the library's decoders can't measure (those only FFmpeg
     /// plays), so they aren't tried again on every engine change.
     unmeasurable: Mutex<HashSet<PathBuf>>,
-    /// Streamed songs measured since start ([`loudness::observer`]), by their key.
+    /// Streamed songs measured since start, or being measured from their
+    /// fetched file, by their key (see [`loudness::observer`]).
     streams: Mutex<HashSet<String>>,
+    /// Songs to measure if they are opened as a stream ([`Library::ask_streams`]).
+    asked: Mutex<HashSet<String>>,
+    /// Held while a file is decoded for its loudness: one at a time.
+    decoding: Mutex<()>,
     /// Set when a measurement is cached, until [`Library::take_measured`].
     measured: AtomicBool,
     /// When LRCLIB last failed (see [`lyrics::BACKOFF`]).
@@ -142,6 +147,8 @@ impl Library {
             measuring: Mutex::default(),
             unmeasurable: Mutex::default(),
             streams: Mutex::default(),
+            asked: Mutex::default(),
+            decoding: Mutex::default(),
             measured: AtomicBool::new(false),
             lrclib_failed: Mutex::default(),
             device: Mutex::default(),
@@ -802,8 +809,29 @@ impl Library {
         loudness::request(&self.shared, paths);
     }
 
+    /// Notes that the songs called `keys` are to be measured once opened, if
+    /// they stream: [`Self::take_asked`] then says so, once.
+    pub fn ask_streams(&self, keys: impl Iterator<Item = String>) {
+        self.shared.asked.lock().unwrap().extend(keys);
+    }
+
+    pub fn take_asked(&self, key: &str) -> bool {
+        self.shared.asked.lock().unwrap().remove(key)
+    }
+
+    /// Measures a streamed song from the file its source fetches it into, in
+    /// the background, and keeps it as `key` as [`Self::loudness_observer`]
+    /// does. `fetched` waits for the whole song, then opens it.
+    pub fn measure_fetched(
+        &self,
+        key: &str,
+        fetched: impl FnOnce() -> Option<engine::Opener> + Send + 'static,
+    ) {
+        loudness::measure_fetched(&self.shared, key, fetched);
+    }
+
     /// The track gain measured for the streamed song kept as `key`
-    /// ([`Self::loudness_observer`]), if it was.
+    /// ([`Self::loudness_observer`], [`Self::measure_fetched`]), if it was.
     pub fn stream_gain(&self, key: &str) -> protocol::ReplayGain {
         let measured: Option<(Option<f64>, f64)> = self
             .db()

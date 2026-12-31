@@ -175,8 +175,9 @@ impl LibraryResolver {
 
     /// What plays `candidate` here, with its gain; `None` if it can't here,
     /// `Some(Err)` with why if it can't now. A source's stream not measured
-    /// yet is measured as it plays.
-    fn open(&self, candidate: Candidate) -> Option<Result<Opened, String>> {
+    /// yet is measured once opened: ahead of what plays if its source fetches
+    /// it whole and [`Resolver::measure`] asked for `track`, else as it plays.
+    fn open(&self, track: &TrackRef, candidate: Candidate) -> Option<Result<Opened, String>> {
         match candidate.way {
             Way::File(path) => {
                 let gain = self.library.as_ref().map(|l| l.replay_gain(&path));
@@ -214,9 +215,21 @@ impl LibraryResolver {
                 };
                 let gain = library.stream_gain(&key);
                 if gain.track_gain.is_none()
-                    && let Source::Stream { observe, .. } = &mut source
+                    && let Source::Stream { open, observe, .. } = &mut source
                 {
                     *observe = Some(library.loudness_observer(&key));
+                    let (opens, asked) = (open.clone(), stream_key(track));
+                    let (library, sources) = (library.clone(), self.sources.clone());
+                    *open = std::sync::Arc::new(move || {
+                        let opened = opens()?;
+                        // Before the engine asks the observer, which then leaves it be.
+                        if library.take_asked(&asked)
+                            && let Some(fetched) = sources.fetched(&song)
+                        {
+                            library.measure_fetched(&key, fetched);
+                        }
+                        Ok(opened)
+                    });
                 }
                 (source, gain)
             })),
@@ -235,7 +248,7 @@ impl LibraryResolver {
         // Cheap: nothing is opened until the decode thread asks.
         let (mut opened, mut why) = (Vec::new(), Vec::new());
         for candidate in ranked {
-            match self.open(candidate) {
+            match self.open(track, candidate) {
                 Some(Ok(found)) => opened.push(found),
                 Some(Err(err)) => why.push(err),
                 None => {}
@@ -336,8 +349,9 @@ impl Resolver for LibraryResolver {
     }
 
     fn measure(&self, tracks: &[TrackRef]) {
-        // Streamed songs are measured as they play (Self::open).
         if let Some(library) = &self.library {
+            // Those that stream are measured once the engine opens them (Self::open).
+            library.ask_streams(tracks.iter().map(stream_key));
             library.measure(tracks.iter().filter_map(|t| self.path(t)).collect());
         }
     }
@@ -349,7 +363,13 @@ impl Resolver for LibraryResolver {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use SourceKind::*;
     use engine::audio::decoder;
@@ -698,6 +718,133 @@ mod tests {
             panic!()
         };
         assert!(observe.is_none_or(|o| o().is_none()), "measured once");
+    }
+
+    /// Plays the test tones, `fetches`: as a source fetching each whole into
+    /// a file. Counts the times it was opened for playing.
+    struct Fetching {
+        tone: Tone,
+        fetches: bool,
+        opened: AtomicUsize,
+        /// How the fetch ended, once it has.
+        ended: Arc<Mutex<Option<bool>>>,
+    }
+
+    impl sources::Source for Fetching {
+        fn id(&self) -> &'static str {
+            "yt"
+        }
+        fn name(&self) -> &'static str {
+            "Fetching"
+        }
+        fn open(&self, id: &str, _: Option<&str>) -> std::io::Result<engine::Opened> {
+            self.opened.fetch_add(1, Ordering::Relaxed);
+            self.tone.open(id, None)
+        }
+        fn fetched(&self, id: &str) -> Option<sources::Fetched> {
+            let (ended, tone, id) = (self.ended.clone(), self.tone.clone(), id.to_owned());
+            self.fetches.then(|| {
+                Box::new(move || {
+                    while ended.lock().unwrap().is_none() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    let open: engine::Opener = Arc::new(move || tone.open(&id, None));
+                    (*ended.lock().unwrap())?.then_some(open)
+                }) as sources::Fetched
+            })
+        }
+    }
+
+    /// A resolver whose library finds `song()` on a [`Fetching`] only.
+    fn fetching(name: &str, fetches: bool) -> (LibraryResolver, Arc<Fetching>) {
+        let source = Arc::new(Fetching {
+            tone: Tone::new("yt", false),
+            fetches,
+            opened: AtomicUsize::new(0),
+            ended: Arc::default(),
+        });
+        let (resolver, library) = resolver(name);
+        library.wrong_match(&song(), at("sc", "220"), true).unwrap();
+        let resolver = LibraryResolver {
+            sources: sources::Sources::offline(vec![source.clone()]),
+            ..resolver
+        };
+        (resolver, source)
+    }
+
+    /// Opens `song()` as the engine does to preload it, and asks its
+    /// observer: whether what plays would be metered.
+    fn preload(resolver: &LibraryResolver) -> bool {
+        let Ok(Playable::File(source, _)) = resolver.resolve(&song()) else {
+            panic!("resolved")
+        };
+        let Source::Stream { open, observe, .. } = source else {
+            panic!("a stream")
+        };
+        open().unwrap();
+        observe.is_some_and(|observe| observe().is_some())
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed().as_secs() < 10, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_fetched_song_has_its_gain_before_it_plays() {
+        let (resolver, source) = fetching("fetched", true);
+        resolver.measure(&[song()]);
+        assert!(!preload(&resolver), "not metered again as it plays");
+        assert!(!preload(&resolver), "opened again, still measured once");
+        assert_eq!(gain(&resolver).track_gain, None, "still being fetched");
+        *source.ended.lock().unwrap() = Some(true);
+        until("measured", || resolver.measured());
+        let early = gain(&resolver);
+        assert_eq!(source.opened.load(Ordering::Relaxed), 2, "only to play");
+
+        // As loud as what plays: the same as metered while playing.
+        let (other, _) = fetching("fetched-played", false);
+        play(&other, None);
+        until("metered", || other.measured());
+        assert!(early.track_gain.is_some() && early.track_peak.is_some());
+        assert_eq!(early, gain(&other));
+    }
+
+    #[test]
+    fn a_failed_fetch_keeps_no_loudness() {
+        let (resolver, source) = fetching("fetch-failed", true);
+        resolver.measure(&[song()]);
+        assert!(!preload(&resolver), "to be measured from its file");
+        *source.ended.lock().unwrap() = Some(false);
+        until("given up: metered as it plays", || preload(&resolver));
+        assert!(!resolver.measured());
+        assert_eq!(gain(&resolver).track_gain, None);
+    }
+
+    #[test]
+    fn a_fetched_song_is_measured_early_only_when_asked() {
+        // ReplayGain off: the engine asks for no measurement.
+        let (resolver, source) = fetching("unasked", true);
+        *source.ended.lock().unwrap() = Some(true);
+        assert!(preload(&resolver), "metered if it plays through");
+        // Asked, but never opened (the rest of an album): nothing starts.
+        resolver.measure(&[song()]);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!resolver.measured());
+        assert_eq!(source.opened.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_song_read_as_it_plays_is_opened_only_to_play() {
+        let (resolver, source) = fetching("as-it-plays", false);
+        resolver.measure(&[song()]);
+        assert!(preload(&resolver), "metered as it plays");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!resolver.measured());
+        assert_eq!(source.opened.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]
