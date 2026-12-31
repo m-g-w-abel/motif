@@ -8,11 +8,11 @@ import type { PlaylistEntry } from './protocol/PlaylistEntry';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
 import { moveItem } from './reorder';
-import { addedPaths, canAddStreamed, streamedSong } from './streamed';
+import { addedPaths, canAddStreamed, skippedNote, streamedSong } from './streamed';
 import { toasts } from './toast.svelte';
 
 /** Songs to put in a playlist, asked for once one is chosen; `adds`: the streamed of them, as Add to library takes them. */
-export type Songs = Pick<Picking, 'tracks' | 'adds'>;
+export type Songs = Pick<Picking, 'tracks' | 'adds' | 'skipped'>;
 
 /** An id for a playlist or an addition, made here so a retried command finds its earlier self. */
 // crypto.randomUUID needs a secure context, which a phone browsing an engine over http isn't.
@@ -117,7 +117,7 @@ export class Playlists {
       await this.engine.query(query(paths));
       const left = list.length - paths.length;
       const without = left ? `; ${left} ${left === 1 ? 'isn’t' : 'aren’t'} on any source` : '';
-      toasts.show(`Added to ${name}${streamed ? ' and your library' : ''}${without}`);
+      toasts.show(`Added to ${name}${streamed ? ' and your library' : ''}${without}${skippedNote(songs.skipped?.())}`);
     } catch (e) {
       toasts.show(`Couldn’t add to ${name}: ${(e as Error).message}`, 'error');
     }

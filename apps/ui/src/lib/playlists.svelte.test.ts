@@ -124,6 +124,12 @@ describe('adding streamed songs to a playlist', () => {
     expect(said()).toContain('Added to Road; 1 isn’t on any source');
   });
 
+  it('says which albums nothing was found for', async () => {
+    const { playlists, said } = setup();
+    await playlists.add(list[0], { tracks: () => [local('/x.flac')], skipped: () => ['Lost'] });
+    expect(said()).toEqual(['Added to Road; nothing found online for “Lost”']);
+  });
+
   it('is offered for songs the library has or can add, where it may be changed', () => {
     const { playlists } = setup();
     expect(playlists.canAdd([online('a')])).toBe(true);

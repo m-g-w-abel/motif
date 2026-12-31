@@ -132,9 +132,9 @@ export function withMissing(rows: AlbumRow[], online: StreamedSong[]): AlbumRow[
 
 /**
  * Adds `songs` to the library and says they are in it (the engine leaves out songs it has, so "added" could be
- * wrong), or `said` instead; a single song offers its album as well. False if there was nothing to add or adding failed.
+ * wrong) and then `note`, or `said` instead; a single song offers its album as well. False if there was nothing to add or adding failed.
  */
-export async function addStreamed(engine: EngineClient, songs: StreamedSong[], said: string | null = null): Promise<boolean> {
+export async function addStreamed(engine: EngineClient, songs: StreamedSong[], said: string | null = null, note = ''): Promise<boolean> {
   if (!songs.length) return false;
   try {
     await engine.query({ type: 'add_streamed', songs });
@@ -150,20 +150,23 @@ export async function addStreamed(engine: EngineClient, songs: StreamedSong[], s
   const artist = one && (songs[0].album_artist ?? one.artist);
   const what = one ? trackTitle(one) : `${songs.length} songs`;
   if (!one?.album || !artist) {
-    toasts.show(`In your library: ${what}`);
+    toasts.show(`In your library: ${what}${note}`);
     return true;
   }
   const album = one.album;
-  toasts.show(`In your library: ${what}`, 'info', { label: 'Add album', run: () => addAlbum(engine, artist, album) });
+  toasts.show(`In your library: ${what}${note}`, 'info', { label: 'Add album', run: () => addAlbum(engine, artist, album) });
   return true;
 }
 
-/** Adds picked songs to the library; those of albums are looked up first, which can take a while. */
-export async function addPicked(engine: EngineClient, songs: StreamedSong[] | Promise<StreamedSong[]>) {
+/** The end of a message about picked albums: those among them nothing was found for (`Picking.skipped`), if any. */
+export const skippedNote = (albums: string[] = []) => (albums.length ? `; nothing found online for ${albums.length === 1 ? `“${albums[0]}”` : `${albums.length} albums`}` : '');
+
+/** Adds picked songs to the library; those of albums are looked up first, which can take a while. `skipped` as in `Picking`. */
+export async function addPicked(engine: EngineClient, songs: StreamedSong[] | Promise<StreamedSong[]>, skipped?: () => string[]) {
   if (songs instanceof Promise) toasts.show('Adding to your library…');
   try {
     const list = await songs;
-    if (list.length) await addStreamed(engine, list);
+    if (list.length) await addStreamed(engine, list, null, skippedNote(skipped?.()));
     else toasts.show('No source has these songs');
   } catch (e) {
     toasts.show(`Couldn’t add: ${(e as Error).message}`, 'error');
