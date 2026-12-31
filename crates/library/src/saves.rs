@@ -391,7 +391,9 @@ mod tests {
             .add_streamed(&[song("bh/01", "Minglewood")])
             .unwrap();
         let stream = "stream:archive:bh/01".to_string();
-        library.set_rating(&[stream.clone()], Some(8)).unwrap();
+        library
+            .set_rating(std::slice::from_ref(&stream), Some(8))
+            .unwrap();
         library
             .query(LibraryQuery::CreatePlaylist {
                 id: "p".into(),

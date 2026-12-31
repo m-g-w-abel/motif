@@ -907,7 +907,7 @@
                   {#each saves.list.slice(0, 50) as { path, song, error } (path)}
                     {@const share = saves.share(song.track)}
                     <li>
-                      <span class="what"><b>{trackTitle(song.track)}</b><span class={error ? 'error selectable' : ''}>{error ?? song.track.artist}</span></span>
+                      <span class="what"><b>{trackTitle(song.track)}</b><span class={error ? 'status error selectable' : ''}>{error ?? song.track.artist}</span></span>
                       {#if share !== null}<span aria-label="{Math.round(share * 100)} percent">{Math.round(share * 100)}% <Ring {share} size={16} /></span>{/if}
                       {#if engine.can('library')}
                         <button class="icon-button" aria-label="{error ? 'Dismiss' : 'Cancel'}: {trackTitle(song.track)}" title={error ? 'Dismiss' : 'Cancel saving'} onclick={() => saves.cancel([path])}><Icon name="close" size={16} /></button>
