@@ -6,6 +6,8 @@ import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
 import { toasts } from './toast.svelte';
 
+const NO_KEYS: TrackRef['keys'] = { musicbrainz_recording: null, isrc: null, audio_hash: null };
+
 describe('playlists', () => {
   const items = ['a', 'b', 'c'];
   it('names a drag by the entry it lands before, so a repeat lands it in the same place', () => {
@@ -17,7 +19,7 @@ describe('playlists', () => {
 
 describe('playlist choices', () => {
   const engine = () => ({ query: vi.fn(async () => ({ type: 'ok' })), can: () => true }) as unknown as EngineClient;
-  const track = { source: 'local', id: '/a.flac' } as TrackRef;
+  const track = { source: 'local', id: '/a.flac', keys: NO_KEYS } as TrackRef;
   const list = [{ id: 'p1', name: 'Road' }] as Playlist[];
 
   it('offers a new playlist, then each playlist', () => {
@@ -47,8 +49,8 @@ describe('playlist choices', () => {
 });
 
 describe('adding streamed songs to a playlist', () => {
-  const local = (id: string) => ({ source: 'local', id }) as TrackRef;
-  const online = (id: string) => ({ source: 'yt', id, title: id }) as TrackRef;
+  const local = (id: string) => ({ source: 'local', id, keys: NO_KEYS }) as TrackRef;
+  const online = (id: string) => ({ source: 'yt', id, title: id, keys: NO_KEYS }) as TrackRef;
   const list = [{ id: 'p1', name: 'Road' }] as Playlist[];
   /** An engine that has `held` in the library, and what it was asked. */
   function setup(held: Record<string, string> = {}, over: (q: { type: string }) => unknown = () => null) {
@@ -122,6 +124,31 @@ describe('adding streamed songs to a playlist', () => {
     expect(query).not.toHaveBeenCalled();
     await playlists.add(list[0], { tracks: () => [nowhere, local('/x.flac')] });
     expect(said()).toContain('Added to Road; 1 isn’t on any source');
+  });
+
+  it('puts a song that is on both a single and its album in once', async () => {
+    const keyed = (id: string, keys: Partial<TrackRef['keys']>) => ({ ...local(id), title: 'Song', keys: { ...NO_KEYS, ...keys } }) as TrackRef;
+    // The library knows both of the streamed ones as one song.
+    const { playlists, query, said } = setup({ single: '/song.flac', album: '/song.flac' });
+    const paths = () => query.mock.calls.map(([q]) => q as { type: string; paths?: string[] }).filter((q) => q.type === 'add_to_playlist').at(-1)!.paths;
+    await playlists.add(list[0], { tracks: () => [online('single'), local('/x.flac'), online('album')] });
+    expect(paths()).toEqual(['/song.flac', '/x.flac']);
+    // One left out as a repeat isn't said to be on no source.
+    expect(said()).toEqual(['Added to Road and your library']);
+    // Two files of one recording, by any of its keys.
+    for (const key of ['musicbrainz_recording', 'isrc', 'audio_hash'] as const) {
+      await playlists.add(list[0], { tracks: () => [keyed('/single.flac', { [key]: 'k' }), keyed('/album.flac', { [key]: 'k' })] });
+      expect(paths()).toEqual(['/single.flac']);
+    }
+    // The same title alone isn't the same song: a live version, a second "Intro".
+    await playlists.add(list[0], { tracks: () => [keyed('/a.flac', { isrc: 'a' }), keyed('/live.flac', { isrc: 'b' }), keyed('/c.flac', {}), keyed('/d.flac', {})] });
+    expect(paths()).toEqual(['/a.flac', '/live.flac', '/c.flac', '/d.flac']);
+  });
+
+  it('puts a song in again when it is added again', async () => {
+    const { playlists, query } = setup();
+    for (let i = 0; i < 2; i++) await playlists.add(list[0], { tracks: () => [local('/x.flac')] });
+    expect(query.mock.calls.map(([q]) => q)).toEqual(Array(2).fill(expect.objectContaining({ type: 'add_to_playlist', paths: ['/x.flac'] })));
   });
 
   it('says which albums nothing was found for', async () => {
