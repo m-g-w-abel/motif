@@ -167,7 +167,8 @@ Desktop builds aren't released yet; build them from source (below).
   on the sources, by title, artist and length, and shown as it is found (30 of
   31 songs of a real playlist in about 20 s). Songs with no match are listed
   and left out, but one found only at another length says so ("Found, but 5 s
-  shorter") and can be listened to and used all the same. The service's page lists 300 songs at most; Motif says so when
+  shorter") and can be listened to: the playlist is added with the exact matches only, or
+  with all. The service's page lists 300 songs at most; Motif says so when
   a playlist is longer.
 - yt-dlp is an optional add-on. It plays the video site's songs, and a link
   from any site it knows (video sites, mix and audio-sharing sites), pasted

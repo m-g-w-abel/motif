@@ -9,7 +9,7 @@ import type { SortRule } from './protocol/SortRule';
 import type { TrackGroup } from './protocol/TrackGroup';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
-import type { AlbumRow, Offer } from './streamed';
+import type { AlbumRow } from './streamed';
 
 /** A list of tracks the widgets can show: the browsed library (saved playlists join it later). */
 export type ListSource = 'library';
@@ -45,8 +45,8 @@ export interface TrackListData {
   error?(index: number): string | null;
   /** A row that isn't in the library: a song its album lacks, which a source streams (#376). */
   streamed?(index: number): StreamedSong | undefined;
-  /** A row that is its song at another length, for the user to choose. */
-  offer?(index: number): Offer | undefined;
+  /** How a row that is its song at another length differs. */
+  note?(index: number): string | undefined;
   /** A row's track number where its details have none. */
   number?(index: number): number | undefined;
   /** What to say when there are no rows. */
@@ -65,7 +65,7 @@ export interface TrackListData {
  */
 export type SongListData = Pick<
   TrackListData,
-  'title' | 'count' | 'loaded' | 'track' | 'details' | 'key' | 'order' | 'currentKey' | 'play' | 'error' | 'streamed' | 'offer' | 'number' | 'empty' | 'sync' | 'load'
+  'title' | 'count' | 'loaded' | 'track' | 'details' | 'key' | 'order' | 'currentKey' | 'play' | 'error' | 'streamed' | 'note' | 'number' | 'empty' | 'sync' | 'load'
 >;
 
 /** Plays from `start`, unless that song is only on devices that can't be reached now, which it reports instead. */
@@ -109,7 +109,7 @@ export function fixedData(
     play: reachable(engine, (i) => rows[i]?.details, play),
     error: (i) => rows[i]?.error ?? (rows[i]?.details?.missing ? 'File missing' : (rows[i]?.details?.problem ?? null)),
     streamed: (i) => rows[i]?.streamed,
-    offer: (i) => rows[i]?.offer,
+    note: (i) => rows[i]?.note,
     number: (i) => rows[i]?.no,
     empty: { message: empty },
   };

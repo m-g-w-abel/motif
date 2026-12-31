@@ -37,10 +37,10 @@ describe('markItems', () => {
 });
 
 describe('playRowsFrom', () => {
-  it('leaves out a version not chosen, but plays it alone when pressed', () => {
+  it('leaves out a song at another length, but plays it alone when pressed', () => {
     const run = vi.fn();
-    const row = (id: string, chosen?: boolean) => ({ track: { source: 'youtube', id } as TrackRef, offer: chosen === undefined ? undefined : { note: '', chosen } });
-    const rows = [row('a'), row('b', false), row('c', true)];
+    const row = (id: string, note?: string) => ({ track: { source: 'youtube', id } as TrackRef, note });
+    const rows = [row('a'), row('b', 'Found, but 5 s shorter'), row('c')];
     const played = (start: number) => {
       playRowsFrom({ run } as unknown as EngineClient, rows, start, 'list', 'Trip');
       const { tracks, start: at } = run.mock.lastCall![0];

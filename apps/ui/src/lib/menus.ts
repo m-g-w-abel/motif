@@ -53,11 +53,11 @@ export function playTracks(engine: EngineClient, tracks: TrackRef[]) {
 
 /**
  * Plays a list's `rows` from `start`, leaving out what nothing plays (from one of those, the next that plays) and
- * versions not chosen; one of those plays alone, to hear it.
+ * songs at another length; one of those plays alone, to hear it.
  */
 export function playRowsFrom(engine: EngineClient, rows: AlbumRow[], start: number, kind: ContextKind, label: string) {
-  if (rows[start]?.offer?.chosen === false) return playTracks(engine, [rows[start].track]);
-  const plays = (r: AlbumRow) => !r.error && r.offer?.chosen !== false;
+  if (rows[start]?.note) return playTracks(engine, [rows[start].track]);
+  const plays = (r: AlbumRow) => !r.error && !r.note;
   const playing = rows.filter(plays);
   const from = rows.slice(start).find(plays);
   if (from) engine.run({ type: 'set_context', tracks: playing.map((r) => r.track), start: playing.indexOf(from), kind, label });

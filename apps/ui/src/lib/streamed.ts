@@ -57,35 +57,25 @@ function lengthOff(want: number | null, got: number | null): string {
   return `${[min && `${min} min`, s && `${s} s`].filter(Boolean).join(' ')} ${got < want ? 'shorter' : 'longer'}`;
 }
 
-/** The version a playlist's `i`th song can be chosen at, by its place there: a search again may find another. */
-const versionKey = (i: number, other: TrackRef) => `${i}\n${other.source}\n${other.id}`;
-
-/** That version of `track`, named as the playlist has it. */
+/** `track` as the version `other` of it, named as the playlist has it. */
 const versionOf = (track: TrackRef, { source, id, duration_ms, art }: TrackRef): TrackRef => ({ ...track, source, id, duration_ms, art });
 
-/** `playlist` with the versions of another length in `used` (by the keys {@link playlistRows} gives) as songs of it. */
-export const withUsed = (playlist: OnlinePlaylist, used: ReadonlySet<string>): OnlinePlaylist => ({
+/** `playlist` with its songs found only at another length in it, at that length. */
+export const allMatches = (playlist: OnlinePlaylist): OnlinePlaylist => ({
   ...playlist,
-  songs: playlist.songs.map((song, i) =>
-    song.other_length && used.has(versionKey(i, song.other_length)) ? { ...song, track: versionOf(song.track, song.other_length), left_out: null, other_length: undefined } : song,
-  ),
+  songs: playlist.songs.map((song) => (song.other_length ? { ...song, track: versionOf(song.track, song.other_length), left_out: null, other_length: undefined } : song)),
 });
 
 /**
  * A playlist by link (#389) as a list's rows: a song nothing plays says why, and is no source's to add; nor is one the
- * library has. One found only at another length is that version, to listen to; `use` hears its key when it is chosen
- * or let go, and `used` holds the chosen ones'.
+ * library has. One found only at another length is that version, to listen to, and says how it differs.
  */
-export const playlistRows = (playlist: OnlinePlaylist, use?: (key: string) => void, used: ReadonlySet<string> = new Set()): AlbumRow[] =>
+export const playlistRows = (playlist: OnlinePlaylist): AlbumRow[] =>
   playlist.songs.map(({ track, left_out, other_length: other }, i) => {
     const item = `${i}`;
-    if (left_out && other) {
-      const key = versionKey(i, other);
-      const chosen = used.has(key);
+    if (other) {
       const named = plain(other.title) === plain(track.title) ? '' : `: “${other.title}”`;
-      const version = versionOf(track, other);
-      const note = `Found, but ${lengthOff(track.duration_ms, other.duration_ms)}${named}`;
-      return { track: version, item, streamed: chosen ? streamedSong(version) : undefined, offer: { note, chosen, toggle: use && (() => use(key)) } };
+      return { track: versionOf(track, other), item, note: `Found, but ${lengthOff(track.duration_ms, other.duration_ms)}${named}` };
     }
     if (left_out) return { track: { ...track, source: 'none', id: `nowhere:${i}` }, item, error: left_out };
     return { track, item, streamed: canAddStreamed(track) ? streamedSong(track) : undefined };
@@ -98,7 +88,7 @@ export function leftOut(playlist: OnlinePlaylist): string | null {
   const grey = out.length - other;
   const parts = [
     grey && `${grey} can’t play and ${grey === 1 ? 'is' : 'are'} left out (greyed below)`,
-    other && `${other} ${other === 1 ? 'was' : 'were'} found only at another length and ${other === 1 ? 'is' : 'are'} left out unless you use ${other === 1 ? 'it' : 'them'}`,
+    other && `${other} more ${other === 1 ? 'was' : 'were'} found only at another length`,
     playlist.hidden && `${playlist.hidden} more ${playlist.hidden === 1 ? 'is' : 'are'} private or deleted, and not named`,
   ].filter(Boolean);
   return parts.join('; ') || null;
@@ -113,13 +103,6 @@ export function missingTracks(online: StreamedSong[], owned: Pick<TrackRef, 'tit
   return online.filter((s) => !have.has(plain(s.track.title)));
 }
 
-/** A version of a song to choose: how it differs, and what chooses it or lets it go, where that may be done. */
-export interface Offer {
-  note: string;
-  chosen: boolean;
-  toggle?: () => void;
-}
-
 /** An album page's row: a library song, or a `streamed` one it lacks. */
 export interface AlbumRow {
   track: TrackRef;
@@ -130,8 +113,8 @@ export interface AlbumRow {
   no?: number;
   /** Why it can't play (nothing has the song). */
   error?: string;
-  /** It is the song at another length, which the list leaves out until it is chosen. */
-  offer?: Offer;
+  /** It is the song at another length, and how it differs: played only when pressed itself. */
+  note?: string;
 }
 
 /**

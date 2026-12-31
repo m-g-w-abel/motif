@@ -443,10 +443,10 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
   - A song no source has within the length allowed offers the nearest version
     the same requests turned up (`OnlinePlaylistSong::other_length`: title and
     artist must still pass, and the very title goes before one with more to
-    it). Its row says how far off it is and plays it; "Use it" makes it one of
-    the playlist's songs in its place. It is never added unasked, and the
-    choice is the client's, for that search only: the link pasted again offers
-    it anew, but what was added stays, once.
+    it). Its row says how far off it is and plays it. The header then has two
+    buttons: "Exact matches only" leaves these out, "All matches" has them in
+    their places. All after exact adds just these, at the end as anything new
+    is; exact after all adds nothing.
 - **yt-dlp add-on (#382, 2026-12-13):**
   - Desktop uses a recent system yt-dlp, else a managed copy from yt-dlp's
     GitHub release: checked against SHA2-256SUMS, whose GPG signature is

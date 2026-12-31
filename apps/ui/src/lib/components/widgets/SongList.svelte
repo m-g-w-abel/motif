@@ -346,12 +346,11 @@
         {@const error = data.error?.(i)}
         <!-- A song of the album the library lacks (#376), streamed: marked with its source. -->
         {@const online = data.streamed?.(i)}
-        {@const offer = data.offer?.(i)}
+        {@const note = data.note?.(i)}
         {@const mark = online ? onlineMark(online) : deviceMark(details, engine.linked, engine.sources?.sources, engine.sources?.servers)}
         {@const song = track ? downloads.song(track) : null}
         <li
           class:movable
-          class:offered={!!offer?.toggle}
           class:dragging={drag.lifted === i}
           class:apart={apart === i}
           style:top={apart === i ? `${i * rowHeight}px` : undefined}
@@ -362,12 +361,12 @@
               class:playing={track.id === data.currentKey}
               class:picked={picked.has(key)}
               class:unplayable={!!error}
-              class:left-out={offer?.chosen === false}
+              class:left-out={!!note}
               class:away={mark?.away}
               data-index={i}
               tabindex={i === tabStop ? 0 : -1}
               aria-pressed={selecting ? picked.has(key) : undefined}
-              title={error ?? offer?.note}
+              title={error ?? note}
               onfocus={() => (cursor = i)}
               onkeydown={(e) => onKey(e, i)}
               onpointerdown={(e) => press(e, i)}
@@ -393,7 +392,7 @@
               {:else}
                 <span class="text">
                   <span class="title">{trackTitle(track)}</span>
-                  {#if offer}<span class="artist">{offer.note}</span>{:else if !inAlbum}<span class="artist">{track.artist || 'Unknown artist'}</span>{/if}
+                  {#if note}<span class="artist">{note}</span>{:else if !inAlbum}<span class="artist">{track.artist || 'Unknown artist'}</span>{/if}
                 </span>
                 {#if song?.kind === 'downloading'}<span class="device" title="Downloading" aria-label="Downloading"><Ring share={song.share} size={13} /></span>{:else if mark && !song}<span class="device" title={mark.title} aria-label={mark.title}><Icon name="cloud" size={13} /></span>{/if}
                 {#if settings.current.ratings === 'hearts' ? details?.favourite : details?.rating}
@@ -404,18 +403,6 @@
                 <span class="info">{error ?? songInfo(track, details, inAlbum)}</span>
               {/if}
             </button>
-            {#if offer?.toggle && !grid}
-              <button
-                class="button use"
-                class:primary={offer.chosen}
-                aria-pressed={offer.chosen}
-                aria-label="Use it: {trackTitle(track)}. {offer.note}"
-                tabindex={i === tabStop ? 0 : -1}
-                onfocus={() => (cursor = i)}
-                onkeydown={(e) => onKey(e, i)}
-                onclick={offer.toggle}>Use it</button
-              >
-            {/if}
             {#if movable}
               <DragGrip {drag} index={i} label={trackTitle(track)} tabindex={i === tabStop ? 0 : -1} onkeydown={(e) => onKey(e, i)} />
             {/if}
@@ -503,8 +490,7 @@
     list-style: none;
   }
 
-  .movable,
-  .offered {
+  .movable {
     position: relative;
   }
 
@@ -530,21 +516,6 @@
 
   .rows .movable .song {
     padding-right: 48px;
-  }
-
-  /* Beside the song's button, in the room it leaves. */
-  .offered .use {
-    position: absolute;
-    top: 50%;
-    right: var(--space-3);
-    width: 68px;
-    height: 40px;
-    margin-top: -20px;
-    padding: 0;
-  }
-
-  .rows .offered .song {
-    padding-right: 92px;
   }
 
   .rows {
