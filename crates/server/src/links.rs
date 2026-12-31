@@ -519,7 +519,7 @@ async fn keep_in_step(
     };
     let synced = |s: &LibraryStatus| match alpn {
         // Hashes come after the scan that found their songs: sent once all are here.
-        Alpn::Catalog => (s.revision, u64::from(s.hashing == 0), 0, 0),
+        Alpn::Catalog => (s.revision, s.loudness, u64::from(s.hashing == 0), 0),
         _ => (s.playlists, s.plays, s.ratings, s.sources),
     };
     let mut changes = library.subscribe();

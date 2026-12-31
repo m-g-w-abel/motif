@@ -199,9 +199,11 @@ Desktop builds aren't released yet; build them from source (below).
   falls back to the next. Matches, pins and "Wrong match" marks (which can
   be taken back, last word winning) are ops in the synced log, so no linked
   device searches again. A streamed song that is fetched whole (YouTube,
-  pasted links) has its loudness measured from that file, for a queued song
-  before it starts; one read as it plays is measured the first time it plays
-  through. Neither is fetched twice.
+  pasted links, a media server's song with no gain of its own) has its
+  loudness measured from that file, for a queued song before it starts; one
+  read as it plays (a server's on mobile data) is measured the first time it
+  plays through. Neither is fetched twice. A linked device's song comes with
+  the loudness its owner measured.
 - Search online finds songs, albums and artists that aren't in the library.
   Every song and album shown is one a source has: the sources answer first,
   then MusicBrainz finds and names more, each of its recordings looked for on
@@ -255,7 +257,9 @@ Desktop builds aren't released yet; build them from source (below).
   library already has (by MusicBrainz id, ISRC, or title, artist and
   duration) shows once and plays from the nearest copy; a server ranks
   between linked engines on the LAN and over the internet. Its files stream
-  as they are, through range requests, so they seek.
+  as they are, through range requests, so they seek. A song still to be
+  measured fills a temporary file on the way, wherever you seek first; the
+  last three are kept.
 - Streamed songs join the library: a song added from search online is a
   library song without a file, marked with its source, and an ordinary
   synced change (an op in the log, with the source as its match), so it goes
