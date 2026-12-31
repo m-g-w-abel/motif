@@ -402,17 +402,22 @@ pub struct OnlineResults {
     pub in_playlist: Option<String>,
 }
 
-/// A source's playlist, whole ([`LibraryQuery::ImportPlaylist`] adds it).
+/// A playlist by link ([`LibraryQuery::ImportPlaylist`] adds it once whole).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct OnlinePlaylist {
-    /// [`SourceInfo::id`].
+    /// The [`SourceInfo::id`] of whose playlist it is, or a name for a
+    /// service that is no source: its songs are then found on the sources.
     pub source: String,
     pub id: String,
     pub name: String,
     pub songs: Vec<OnlinePlaylistSong>,
     /// Songs the source counts but doesn't name: private or deleted ones.
     pub hidden: u32,
+    /// How many more songs `songs` will gain, one by one, as each is looked
+    /// for on the sources: not to be imported until 0.
+    #[serde(default)]
+    pub looking: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -421,6 +426,29 @@ pub struct OnlinePlaylistSong {
     pub track: TrackRef,
     /// Why it can't play, so an import leaves it out.
     pub left_out: Option<String>,
+    /// With `left_out`: the version nearest in length that a source has, as
+    /// its source names it, for the user to choose; never imported unasked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub other_length: Option<TrackRef>,
+    /// [`ImportedSong::listed_as`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub listed_as: Option<String>,
+}
+
+/// A song of [`LibraryQuery::ImportPlaylist`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ImportedSong {
+    /// What plays it: a source's song, or one the library has (`local`).
+    #[serde(flatten)]
+    pub track: TrackRef,
+    /// Its id in the playlist, where that isn't the track's: what plays it
+    /// can change, and importing again must still know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub listed_as: Option<String>,
 }
 
 /// Where MusicBrainz is in an online search.
@@ -1490,7 +1518,7 @@ pub enum LibraryQuery {
         source: String,
         id: String,
         name: String,
-        songs: Vec<TrackRef>,
+        songs: Vec<ImportedSong>,
     },
     /// Takes the streamed songs at `paths` out of the library, here and on
     /// linked engines. Other paths are left alone. Safe to repeat.

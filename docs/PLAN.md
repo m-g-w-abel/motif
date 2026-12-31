@@ -423,6 +423,30 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
     its song, so importing again (or on two linked devices) adds only what is
     new, at the end, and leaves renames, order and removals alone. One deleted
     in Motif is made anew. 461 songs import in 0.2 s (debug build).
+- **Apple Music playlists by link (2026-12-31):**
+  - Apple Music is no source (nothing of it plays), so it isn't in Settings or
+    the ranking: `Sources::playlist_link` knows its links beside the sources'
+    (`PlaylistLink::Listed`), and `apple_playlist.rs` reads the public page's
+    JSON, from `music.apple.com` over https only, redirects too.
+  - The page holds at most 300 songs, and its own count then says 300 as well:
+    only `nextIntent` tells that there are more. The rest is on an API that
+    wants the web player's token, which Motif doesn't take, so it says that the
+    playlist goes on and offers the first 300.
+  - Each song is the library's if it has it, else the first match on the
+    sources in the user's order (`Search::ask`, the matcher of search online).
+    0.5 to 0.6 s a song; the button waits until all are looked for, and three
+    songs in a row that couldn't be asked for stop it.
+  - 30 of the 31 songs of a real playlist matched, none wrongly; the one missed
+    is 5.3 s longer than YouTube's (5 s are allowed). YouTube's answers vary:
+    of 43 songs asked for twice, 4 got another upload. So an entry's id comes
+    from Apple's song id (`ImportedSong::listed_as`), not from what plays it.
+  - A song no source has within the length allowed offers the nearest version
+    the same requests turned up (`OnlinePlaylistSong::other_length`: title and
+    artist must still pass, and the very title goes before one with more to
+    it). Its row says how far off it is and plays it. The header then has two
+    buttons: "Exact matches only" leaves these out, "All matches" has them in
+    their places. All after exact adds just these, at the end as anything new
+    is; exact after all adds nothing.
 - **yt-dlp add-on (#382, 2026-12-13):**
   - Desktop uses a recent system yt-dlp, else a managed copy from yt-dlp's
     GitHub release: checked against SHA2-256SUMS, whose GPG signature is

@@ -134,7 +134,7 @@ describe('adding streamed songs to a playlist', () => {
 
 describe('importing a playlist by link', () => {
   const track = (id: string) => ({ source: 'youtube', id, title: id }) as TrackRef;
-  const found = { source: 'youtube', id: 'PL1', name: 'Trip', hidden: 0, songs: [{ track: track('a'), left_out: null }, { track: track('b'), left_out: 'Gone' }] };
+  const found = { source: 'youtube', id: 'PL1', name: 'Trip', hidden: 0, looking: 0, songs: [{ track: track('a'), left_out: null }, { track: track('b'), left_out: 'Gone' }] };
   const setup = (answer: object | Error) => {
     const query = vi.fn(async () => {
       if (answer instanceof Error) throw answer;
@@ -152,6 +152,12 @@ describe('importing a playlist by link', () => {
     expect(said().message).toBe('Made Mine now: 1 song');
     said().action!.run();
     expect(open).toHaveBeenCalledWith('here', 'Mine now');
+  });
+
+  it('sends the id a song has there where something else plays it', async () => {
+    const { query, playlists } = setup({ made: true, added: 1 });
+    await playlists.importOnline({ ...found, source: 'apple-music', songs: [{ track: track('a'), left_out: null, listed_as: '11' }] }, vi.fn());
+    expect(query).toHaveBeenCalledWith(expect.objectContaining({ songs: [{ ...track('a'), listed_as: '11' }] }));
   });
 
   it('says what one imported before gained', async () => {

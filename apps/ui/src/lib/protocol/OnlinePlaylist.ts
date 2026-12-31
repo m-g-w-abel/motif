@@ -2,14 +2,20 @@
 import type { OnlinePlaylistSong } from "./OnlinePlaylistSong";
 
 /**
- * A source's playlist, whole ([`LibraryQuery::ImportPlaylist`] adds it).
+ * A playlist by link ([`LibraryQuery::ImportPlaylist`] adds it once whole).
  */
 export type OnlinePlaylist = { 
 /**
- * [`SourceInfo::id`].
+ * The [`SourceInfo::id`] of whose playlist it is, or a name for a
+ * service that is no source: its songs are then found on the sources.
  */
 source: string, id: string, name: string, songs: Array<OnlinePlaylistSong>, 
 /**
  * Songs the source counts but doesn't name: private or deleted ones.
  */
-hidden: number, };
+hidden: number, 
+/**
+ * How many more songs `songs` will gain, one by one, as each is looked
+ * for on the sources: not to be imported until 0.
+ */
+looking: number, };

@@ -49,17 +49,46 @@ export async function addedPaths(engine: EngineClient, songs: StreamedSong[]): P
   return r.paths;
 }
 
-/** A source's playlist (#389) as a list's rows: a song it can't play says why, and is no source's to add. */
+/** "3 min 10 s longer": how `got`'s length differs from `want`'s; a source needn't say its songs'. */
+function lengthOff(want: number | null, got: number | null): string {
+  if (want === null || got === null) return 'its length isn’t known';
+  const seconds = Math.max(1, Math.round(Math.abs(got - want) / 1000));
+  const [min, s] = [Math.floor(seconds / 60), seconds % 60];
+  return `${[min && `${min} min`, s && `${s} s`].filter(Boolean).join(' ')} ${got < want ? 'shorter' : 'longer'}`;
+}
+
+/** `track` as the version `other` of it, named as the playlist has it. */
+const versionOf = (track: TrackRef, { source, id, duration_ms, art }: TrackRef): TrackRef => ({ ...track, source, id, duration_ms, art });
+
+/** `playlist` with its songs found only at another length in it, at that length. */
+export const allMatches = (playlist: OnlinePlaylist): OnlinePlaylist => ({
+  ...playlist,
+  songs: playlist.songs.map((song) => (song.other_length ? { ...song, track: versionOf(song.track, song.other_length), left_out: null, other_length: undefined } : song)),
+});
+
+/**
+ * A playlist by link (#389) as a list's rows: a song nothing plays says why, and is no source's to add; nor is one the
+ * library has. One found only at another length is that version, to listen to, and says how it differs.
+ */
 export const playlistRows = (playlist: OnlinePlaylist): AlbumRow[] =>
-  playlist.songs.map(({ track, left_out }, i) =>
-    left_out ? { track: { ...track, source: 'none', id: `nowhere:${i}` }, item: `${i}`, error: left_out } : { track, item: `${i}`, streamed: streamedSong(track) },
-  );
+  playlist.songs.map(({ track, left_out, other_length: other }, i) => {
+    const item = `${i}`;
+    if (other) {
+      const named = plain(other.title) === plain(track.title) ? '' : `: “${other.title}”`;
+      return { track: versionOf(track, other), item, note: `Found, but ${lengthOff(track.duration_ms, other.duration_ms)}${named}` };
+    }
+    if (left_out) return { track: { ...track, source: 'none', id: `nowhere:${i}` }, item, error: left_out };
+    return { track, item, streamed: canAddStreamed(track) ? streamedSong(track) : undefined };
+  });
 
 /** What an import of `playlist` leaves out, in words; null when nothing. */
 export function leftOut(playlist: OnlinePlaylist): string | null {
-  const grey = playlist.songs.filter((s) => s.left_out).length;
+  const out = playlist.songs.filter((s) => s.left_out);
+  const other = out.filter((s) => s.other_length).length;
+  const grey = out.length - other;
   const parts = [
     grey && `${grey} can’t play and ${grey === 1 ? 'is' : 'are'} left out (greyed below)`,
+    other && `${other} more ${other === 1 ? 'was' : 'were'} found only at another length`,
     playlist.hidden && `${playlist.hidden} more ${playlist.hidden === 1 ? 'is' : 'are'} private or deleted, and not named`,
   ].filter(Boolean);
   return parts.join('; ') || null;
@@ -84,6 +113,8 @@ export interface AlbumRow {
   no?: number;
   /** Why it can't play (nothing has the song). */
   error?: string;
+  /** It is the song at another length, and how it differs: played only when pressed itself. */
+  note?: string;
 }
 
 /**

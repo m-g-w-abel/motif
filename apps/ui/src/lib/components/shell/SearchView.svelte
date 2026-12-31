@@ -6,9 +6,10 @@
   import { formatTime } from '../../format';
   import { type LibraryTracks, type Shown } from '../../library.svelte';
   import { playRowsFrom, playTracks, queueTracks } from '../../menus';
+  import type { OnlinePlaylist } from '../../protocol/OnlinePlaylist';
   import type { OnlineSong } from '../../protocol/OnlineSong';
   import { releaseKey } from '../../views.svelte';
-  import { leftOut, playlistRows, streamedSong } from '../../streamed';
+  import { allMatches, leftOut, playlistRows, streamedSong } from '../../streamed';
   import type { LibraryAlbum } from '../../protocol/LibraryAlbum';
   import type { LibraryArtist } from '../../protocol/LibraryArtist';
   import type { LibraryFolder } from '../../protocol/LibraryFolder';
@@ -179,11 +180,10 @@
     duration_ms: song.duration_ms,
     art: song.art ?? undefined,
   });
-  // A pasted playlist's link (#389): its songs, and one button that adds it.
+  // A pasted playlist's link (#389): its songs, and what adds it once all are looked for.
   const playlist = $derived(found?.playlist);
   let importing = $state(false);
-  async function importPlaylist() {
-    if (!playlist) return;
+  async function importPlaylist(playlist: OnlinePlaylist) {
     importing = true;
     await playlists.importOnline(playlist, (id, name) => views.open({ kind: 'playlist', id, name }));
     importing = false;
@@ -203,6 +203,7 @@
   });
   const onlineStatus = $derived.by(() => {
     if (!found && pastedLink) return 'Looking the link up…';
+    if (playlist?.looking && !found?.done) return `Looking for its songs on your sources: ${playlist.songs.length} of ${playlist.songs.length + playlist.looking}…`;
     const mb = found?.musicbrainz;
     if (!found || mb?.type === 'searching') return 'Searching MusicBrainz…';
     if (mb?.type === 'busy') return `MusicBrainz is busy; asking again in ${mb.retry_s} s`;
@@ -267,7 +268,17 @@
       <h2>{playlist.name}</h2>
       <p>{count} {count === 1 ? 'song' : 'songs'}{without ? `. ${without}.` : ''}</p>
       {#if engine.can('library')}
-        <button class="button primary" disabled={!count || importing} aria-busy={importing} onclick={importPlaylist}>{importing ? 'Adding…' : 'Add playlist'}</button>
+        {@const waits = importing || playlist.looking > 0}
+        {@const all = playlist.songs.filter((s) => !s.left_out || s.other_length).length}
+        {#if all > count}
+          <div class="adds" role="group" aria-labelledby="add-playlist" aria-busy={importing}>
+            <span id="add-playlist">{importing ? 'Adding…' : 'Add playlist'}</span>
+            <button class="button" disabled={!count || waits} onclick={() => importPlaylist(playlist)}>Exact matches only ({count})</button>
+            <button class="button" disabled={waits} onclick={() => importPlaylist(allMatches(playlist))}>All matches ({all})</button>
+          </div>
+        {:else}
+          <button class="button primary" disabled={!count || waits} aria-busy={importing} onclick={() => importPlaylist(playlist)}>{importing ? 'Adding…' : 'Add playlist'}</button>
+        {/if}
       {/if}
     </div>
   {/if}
@@ -618,6 +629,17 @@
 
   .playlist .button {
     height: 36px;
+  }
+
+  .adds {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .adds span {
+    flex-basis: 100%;
+    font-weight: 600;
   }
 
   .kind {

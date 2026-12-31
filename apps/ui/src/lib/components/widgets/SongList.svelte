@@ -346,6 +346,7 @@
         {@const error = data.error?.(i)}
         <!-- A song of the album the library lacks (#376), streamed: marked with its source. -->
         {@const online = data.streamed?.(i)}
+        {@const note = data.note?.(i)}
         {@const mark = online ? onlineMark(online) : deviceMark(details, engine.linked, engine.sources?.sources, engine.sources?.servers)}
         {@const song = track ? downloads.song(track) : null}
         <li
@@ -360,11 +361,12 @@
               class:playing={track.id === data.currentKey}
               class:picked={picked.has(key)}
               class:unplayable={!!error}
+              class:left-out={!!note}
               class:away={mark?.away}
               data-index={i}
               tabindex={i === tabStop ? 0 : -1}
               aria-pressed={selecting ? picked.has(key) : undefined}
-              title={error ?? undefined}
+              title={error ?? note}
               onfocus={() => (cursor = i)}
               onkeydown={(e) => onKey(e, i)}
               onpointerdown={(e) => press(e, i)}
@@ -390,7 +392,7 @@
               {:else}
                 <span class="text">
                   <span class="title">{trackTitle(track)}</span>
-                  {#if !inAlbum}<span class="artist">{track.artist || 'Unknown artist'}</span>{/if}
+                  {#if note}<span class="artist">{note}</span>{:else if !inAlbum}<span class="artist">{track.artist || 'Unknown artist'}</span>{/if}
                 </span>
                 {#if song?.kind === 'downloading'}<span class="device" title="Downloading" aria-label="Downloading"><Ring share={song.share} size={13} /></span>{:else if mark && !song}<span class="device" title={mark.title} aria-label={mark.title}><Icon name="cloud" size={13} /></span>{/if}
                 {#if settings.current.ratings === 'hearts' ? details?.favourite : details?.rating}
@@ -584,7 +586,8 @@
     font-weight: 600;
   }
 
-  .song.unplayable .title {
+  .song.unplayable .title,
+  .song.left-out .title {
     color: var(--text-muted);
   }
 

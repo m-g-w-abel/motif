@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EngineClient } from './engine.svelte';
 import type { LibraryClient } from './library.svelte';
-import { albumMenu, markItems } from './menus';
+import { albumMenu, markItems, playRowsFrom } from './menus';
 import type { TrackRef } from './protocol/TrackRef';
 
 const track = { source: 'local', id: '/a.flac' } as TrackRef;
@@ -33,6 +33,22 @@ describe('markItems', () => {
     const other = { source: 'other', id: 'x' } as TrackRef;
     expect(markItems(engine(false), library() as unknown as LibraryClient, 'hearts', [track])).toEqual([]);
     expect(markItems(engine(), library() as unknown as LibraryClient, 'hearts', [other])).toEqual([]);
+  });
+});
+
+describe('playRowsFrom', () => {
+  it('leaves out a song at another length, but plays it alone when pressed', () => {
+    const run = vi.fn();
+    const row = (id: string, note?: string) => ({ track: { source: 'youtube', id } as TrackRef, note });
+    const rows = [row('a'), row('b', 'Found, but 5 s shorter'), row('c')];
+    const played = (start: number) => {
+      playRowsFrom({ run } as unknown as EngineClient, rows, start, 'list', 'Trip');
+      const { tracks, start: at } = run.mock.lastCall![0];
+      return [tracks.map((t: TrackRef) => t.id), at];
+    };
+    expect(played(0)).toEqual([['a', 'c'], 0]);
+    expect(played(2)).toEqual([['a', 'c'], 1]);
+    expect(played(1)).toEqual([['b'], 0]);
   });
 });
 

@@ -8,6 +8,7 @@
 //! results show while MusicBrainz is slow.
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     sync::Mutex,
     time::{Duration, Instant},
@@ -19,7 +20,7 @@ use protocol::{
 };
 use serde_json::Value;
 
-use crate::{Item, PlaylistLink, Source, Sources, Track};
+use crate::{Item, PlaylistLink, Source, Sources, Track, apple_playlist};
 
 const API: &str = "https://musicbrainz.org/ws/2/";
 /// Covers of MusicBrainz releases; not MusicBrainz's host, so not paced.
@@ -39,6 +40,9 @@ pub(crate) enum Refused {
 
 pub(crate) type Fetch = Box<dyn Fn(&str) -> Result<String, Refused> + Send + Sync>;
 
+/// Gives the web page at an address, or why it can't.
+type Page = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
 /// The MusicBrainz web service, shared by every search on this device.
 pub struct MusicBrainz {
     fetch: Fetch,
@@ -47,6 +51,8 @@ pub struct MusicBrainz {
     cache: Mutex<HashMap<String, Value>>,
     /// Whether a cover exists at a URL (asked before showing one).
     pub(crate) covers: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// An Apple Music playlist's page, by its address.
+    pub(crate) apple: Page,
 }
 
 #[derive(Default)]
@@ -78,10 +84,11 @@ impl MusicBrainz {
 
     /// Every request fails.
     pub(crate) fn offline() -> Self {
-        Self::new(
-            Box::new(|_| Err(Refused::Failed("offline".into()))),
-            SPACING,
-        )
+        let offline = Box::new(|_: &str| Err(Refused::Failed("offline".into())));
+        Self {
+            apple: Box::new(|_| Err("offline".into())),
+            ..Self::new(offline, SPACING)
+        }
     }
 
     pub(crate) fn new(fetch: Fetch, spacing: Duration) -> Self {
@@ -93,6 +100,7 @@ impl MusicBrainz {
             covers: Box::new(|url| {
                 client().is_ok_and(|c| c.head(url).send().is_ok_and(|r| r.status().is_success()))
             }),
+            apple: Box::new(apple_playlist::fetch),
         }
     }
 
@@ -245,25 +253,25 @@ pub(crate) fn client() -> Result<&'static reqwest::blocking::Client, String> {
     use std::sync::OnceLock;
     static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     CLIENT
-        .get_or_init(|| {
-            // Fails harmlessly once a provider is installed.
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let builder = reqwest::blocking::Client::builder()
-                .user_agent(concat!(
-                    "Motif/",
-                    env!("CARGO_PKG_VERSION"),
-                    " ( https://github.com/m-g-w-abel/motif )"
-                ))
-                .timeout(Duration::from_secs(15));
-            match library::tls_roots() {
-                Some(roots) => builder.tls_certs_only(roots),
-                None => builder,
-            }
-            .build()
-            .map_err(|e| e.to_string())
-        })
+        .get_or_init(|| client_builder().build().map_err(|e| e.to_string()))
         .as_ref()
         .map_err(Clone::clone)
+}
+
+pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
+    // Fails harmlessly once a provider is installed.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let builder = reqwest::blocking::Client::builder()
+        .user_agent(concat!(
+            "Motif/",
+            env!("CARGO_PKG_VERSION"),
+            " ( https://github.com/m-g-w-abel/motif )"
+        ))
+        .timeout(Duration::from_secs(15));
+    match library::tls_roots() {
+        Some(roots) => builder.tls_certs_only(roots),
+        None => builder,
+    }
 }
 
 /// What MusicBrainz knows a radio's "first - second" to be.
@@ -345,10 +353,13 @@ impl Sources {
 
     /// Searches online for `search`, calling `publish` with everything found
     /// so far whenever it finds more, until done or no longer `wanted`
-    /// (checked before every request). Blocks on the network.
+    /// (checked before every request). `owned` gives a song as the library
+    /// has it, asked for a playlist's songs before the sources are. Blocks on
+    /// the network.
     pub fn search_online(
         &self,
         search: &str,
+        owned: &dyn Fn(&TrackRef) -> Option<TrackRef>,
         wanted: &dyn Fn() -> bool,
         publish: &mut dyn FnMut(&OnlineResults),
     ) {
@@ -361,6 +372,9 @@ impl Sources {
                 ..Default::default()
             },
             recordings: Vec::new(),
+            owned,
+            unasked: &RefCell::default(),
+            nearest: None,
         };
         run.go(search);
     }
@@ -562,6 +576,19 @@ struct Search<'a> {
     results: OnlineResults,
     /// MusicBrainz's recordings not shown yet, with who credits them.
     recordings: Vec<(OnlineSong, Credit)>,
+    owned: &'a dyn Fn(&TrackRef) -> Option<TrackRef>,
+    /// Why a source couldn't be asked for a song ([`Search::ask`]).
+    unasked: &'a RefCell<Option<String>>,
+    /// The song asked for, but of another length ([`Search::near`]).
+    nearest: Option<Nearest>,
+}
+
+/// A song `source` has, by how far it is from the one wanted: whether its
+/// title has more to it, then its length.
+struct Nearest {
+    off: (bool, u64),
+    source: &'static str,
+    track: Track,
 }
 
 impl Search<'_> {
@@ -577,6 +604,7 @@ impl Search<'_> {
         let of_song;
         match on_playlist {
             Some((source, PlaylistLink::Playlist(id))) => return self.playlist(source, &id),
+            Some((service, PlaylistLink::Listed(page))) => return self.listed(service, &page),
             Some((_, PlaylistLink::Song { link, playlist })) => {
                 self.results.in_playlist = playlist;
                 of_song = link;
@@ -703,9 +731,12 @@ impl Search<'_> {
                         .map(|(t, left_out)| OnlinePlaylistSong {
                             track: track(t),
                             left_out: left_out.map(Into::into),
+                            other_length: None,
+                            listed_as: None,
                         })
                         .collect(),
                     hidden: found.hidden,
+                    looking: 0,
                 });
             }
             Err(why) => self.results.failed.push(why),
@@ -713,6 +744,149 @@ impl Search<'_> {
         self.results.musicbrainz = MusicBrainzStatus::Done;
         self.results.done = true;
         self.show();
+    }
+
+    /// Shows the playlist at `page` of `service`, which plays nothing here:
+    /// each song as the library has it, else as the first source in the
+    /// user's order streams it, shown as it is found.
+    fn listed(&mut self, service: &str, page: &str) {
+        self.results.musicbrainz = MusicBrainzStatus::Done;
+        let page = (self.host.0.musicbrainz.apple)(page);
+        let found = match page.and_then(|page| apple_playlist::read(&page)) {
+            Ok(found) => found,
+            Err(why) => {
+                self.results.failed.push(why);
+                self.results.done = true;
+                return self.show();
+            }
+        };
+        if found.cut {
+            self.results.failed.push(format!(
+                "This playlist goes on, but Apple Music's page shows only its first {} songs: the rest can't be added",
+                found.songs.len()
+            ));
+        }
+        // One lacking its add-on is asked too, after the others: its songs
+        // play once it has it, or on a linked engine.
+        let host = &self.host.0;
+        let mut sources = host.sources.clone();
+        sources.retain(|s| self.host.usable(&**s).is_ok());
+        let order = self.host.ranking().order;
+        sources.sort_by_cached_key(|s| {
+            let ready = self.host.ready(&**s);
+            let late = ready.is_err();
+            self.results.failed.extend(ready.err());
+            (late, order.iter().position(|k| *k == s.kind()))
+        });
+        let mut playlist = OnlinePlaylist {
+            source: service.into(),
+            id: found.id,
+            name: found.name,
+            songs: Vec::new(),
+            hidden: found.hidden,
+            looking: found.songs.len() as u32,
+        };
+        self.results.playlist = Some(playlist.clone());
+        self.show();
+        let mut unanswered = 0;
+        for song in found.songs {
+            if !(self.wanted)() {
+                return;
+            }
+            let listed_as = Some(song.id.clone());
+            let (track, left_out) = self.play_listed(service, song, &sources);
+            let nearest = self.nearest.take().filter(|_| left_out.is_some());
+            let other_length = nearest.map(|n| TrackRef {
+                source: n.source.into(),
+                id: n.track.id,
+                title: Some(n.track.title),
+                artist: Some(n.track.artist),
+                album: n.track.album,
+                duration_ms: n.track.duration_ms,
+                art: n.track.art.map(|url| self.host.art_key(url)),
+                ..Default::default()
+            });
+            if !(self.wanted)() {
+                return;
+            }
+            match self.unasked.take().filter(|_| left_out.is_some()) {
+                // One song can fail alone; in a row, the source is out of reach.
+                Some(why) if unanswered == 2 => {
+                    self.results.failed.push(format!(
+                        "Stopped looking for this playlist's songs: try its link again later. {why}"
+                    ));
+                    break;
+                }
+                Some(_) => unanswered += 1,
+                None => unanswered = 0,
+            }
+            playlist.looking -= 1;
+            playlist.songs.push(OnlinePlaylistSong {
+                track,
+                left_out,
+                other_length,
+                listed_as,
+            });
+            self.results.done = playlist.looking == 0;
+            self.results.playlist = Some(playlist.clone());
+            self.show();
+        }
+        if !self.results.done {
+            self.results.done = true;
+            self.show();
+        }
+    }
+
+    /// What plays `song` of a playlist of `service`, named as it is there,
+    /// or why nothing does.
+    fn play_listed(
+        &mut self,
+        service: &str,
+        song: apple_playlist::Song,
+        sources: &[std::sync::Arc<dyn Source>],
+    ) -> (TrackRef, Option<String>) {
+        let track = TrackRef {
+            source: service.into(),
+            id: song.id,
+            title: Some(song.title.clone()),
+            artist: Some(song.artist.clone()),
+            album: song.album.clone(),
+            duration_ms: song.duration_ms,
+            ..Default::default()
+        };
+        if let Some(held) = (self.owned)(&track) {
+            return (held, None);
+        }
+        let want = OnlineSong {
+            title: song.title,
+            artist: song.artist.clone(),
+            duration_ms: song.duration_ms,
+            ..Default::default()
+        };
+        let mut credit = Credit {
+            names: song.artists.into_iter().chain([song.artist]).collect(),
+            release: song.album,
+            ..Default::default()
+        };
+        self.unasked.take();
+        self.nearest = None;
+        for source in sources {
+            if let Some(found) = self.ask(source.as_ref(), &want, &mut credit) {
+                let track = TrackRef {
+                    source: source.id().into(),
+                    id: found.id,
+                    art: found.art.map(|url| self.host.art_key(url)),
+                    ..track
+                };
+                return (track, None);
+            }
+        }
+        let why = match (&*self.unasked.borrow(), &self.nearest) {
+            (Some(why), _) => format!("Couldn’t be looked for. {why}"),
+            (None, Some(_)) => "Found only at another length".into(),
+            (None, None) => "Not found on any of your sources".into(),
+        };
+        (track, Some(why))
     }
 
     fn show(&mut self) {
@@ -859,13 +1033,17 @@ impl Search<'_> {
         want: &OnlineSong,
         credit: &mut Credit,
     ) -> Option<Track> {
+        let unasked = self.unasked;
         let search = |query: &str| -> Vec<Item> {
             if !(self.wanted)() {
                 return Vec::new();
             }
             self.host
                 .call(source.id(), |s, secret| s.search(query, secret))
-                .unwrap_or_default()
+                .unwrap_or_else(|why| {
+                    unasked.replace(Some(format!("{}: {why}", source.name())));
+                    Vec::new()
+                })
         };
         let mut queries = Vec::new();
         if let (true, Some(isrc)) = (source.searches_isrc(), &want.isrc) {
@@ -875,11 +1053,11 @@ impl Search<'_> {
         let kind = Some(source.kind());
         for query in queries {
             for item in search(&query) {
-                if let Item::Track(t) = item
-                    && self.same(want, credit, &t.title, &t.artist, t.duration_ms, kind)
-                {
+                let Item::Track(t) = item else { continue };
+                if self.same(want, credit, &t.title, &t.artist, t.duration_ms, kind) {
                     return Some(t);
                 }
+                self.near(source.id(), want, credit, t);
             }
         }
         // Game music often goes by another title or credit there: find the album.
@@ -896,14 +1074,37 @@ impl Search<'_> {
             else {
                 continue;
             };
-            let track = album.tracks.into_iter().find(|t| {
-                title_ok(&want.title, &t.title) && close(want.duration_ms, t.duration_ms, tolerance)
-            });
-            if track.is_some() {
-                return track;
+            for mut t in album.tracks {
+                // An album's songs may have no picture of their own.
+                t.art = t.art.or_else(|| album.art.clone());
+                if title_ok(&want.title, &t.title)
+                    && close(want.duration_ms, t.duration_ms, tolerance)
+                {
+                    return Some(t);
+                }
+                self.near(source.id(), want, credit, t);
             }
         }
         None
+    }
+
+    /// Keeps `track` of `source`, which isn't `want`, if it is that song at
+    /// another length and the nearest so far.
+    fn near(&mut self, source: &'static str, want: &OnlineSong, credit: &Credit, track: Track) {
+        let (Some(wanted), Some(length)) = (want.duration_ms, track.duration_ms) else {
+            return;
+        };
+        if !title_ok(&want.title, &track.title) || !overlaps(&credit.names, &track.artist) {
+            return;
+        }
+        // "Two Hearts" passes for "Two" too: the very title goes first.
+        let off = (
+            core(&want.title) != core(&track.title),
+            wanted.abs_diff(length),
+        );
+        if self.nearest.as_ref().is_none_or(|n| off < n.off) {
+            self.nearest = Some(Nearest { off, source, track });
+        }
     }
 
     /// Whether a source's song is `want`: the title, the length within a
@@ -1362,7 +1563,7 @@ pub(crate) mod tests {
 
     fn run(sources: &Sources, search: &str) -> Vec<OnlineResults> {
         let mut seen = Vec::new();
-        sources.search_online(search, &|| true, &mut |r| seen.push(r.clone()));
+        sources.search_online(search, &|_| None, &|| true, &mut |r| seen.push(r.clone()));
         seen
     }
 
@@ -1727,6 +1928,325 @@ pub(crate) mod tests {
         assert_eq!(last.failed, ["the playlist is private"]);
     }
 
+    const LISTED: &str = "https://music.apple.com/gb/playlist/trip/pl.u-abc";
+
+    /// One, Two and Three by Band on an Apple Music playlist of `page`, and a
+    /// source with One and Three.
+    fn listed(page: Result<String, String>, down: bool) -> (Sources, Arc<Fake>, Log) {
+        let three = song("s3", "Three", "Band", 80.0);
+        let hits = Album {
+            art: Some("https://covers/hits.jpg".into()),
+            ..album("al", "Hits", "Band", vec![three])
+        };
+        let fake = Arc::new(Fake {
+            id: "site",
+            answers: HashMap::from([
+                answer(
+                    "Band One (feat. X) [Mix]",
+                    vec![
+                        Item::Track(song("cover", "One", "Tribute", 100.0)),
+                        Item::Track(song("s1", "One (Official Video)", "BandVEVO", 102.0)),
+                    ],
+                ),
+                // Only its album finds it.
+                answer(
+                    "Band Hits",
+                    vec![Item::Album(album("al", "Hits", "Band", vec![]))],
+                ),
+            ]),
+            albums: HashMap::from([("al".to_owned(), hits)]),
+            down,
+            ..Default::default()
+        });
+        let (mut musicbrainz, log) = musicbrainz(&[recordings()], 0, 1);
+        musicbrainz.apple = Box::new(move |url| {
+            assert_eq!(url, "https://music.apple.com/gb/playlist/pl.u-abc");
+            page.clone()
+        });
+        (host(std::slice::from_ref(&fake), musicbrainz), fake, log)
+    }
+
+    fn trip(more: bool) -> Result<String, String> {
+        let band: &[&str] = &["Band"];
+        Ok(apple_playlist::tests::page(
+            &[
+                ("11", "One (feat. X) [Mix]", band, 100),
+                ("12", "Two", band, 90),
+                ("13", "Three", band, 80),
+            ],
+            3,
+            more,
+        ))
+    }
+
+    /// What plays each song shown, by its id on the playlist.
+    fn found_on(results: &OnlineResults) -> Vec<(String, String)> {
+        (results.playlist.iter().flat_map(|p| &p.songs))
+            .map(|s| {
+                let plays = match &s.left_out {
+                    Some(_) => "nothing".to_owned(),
+                    None => format!("{}:{}", s.track.source, s.track.id),
+                };
+                (s.listed_as.clone().unwrap(), plays)
+            })
+            .collect()
+    }
+
+    fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
+        let own = |(a, b): &(&str, &str)| (a.to_string(), b.to_string());
+        want.iter().map(own).collect()
+    }
+
+    #[test]
+    fn a_playlist_nothing_here_plays_is_shown_as_its_songs_are_found_on_the_sources() {
+        let (sources, _, log) = listed(trip(false), false);
+        let seen = run(&sources, LISTED);
+        let progress: Vec<_> = (seen.iter())
+            .map(|r| {
+                let playlist = r.playlist.as_ref().unwrap();
+                (playlist.songs.len(), playlist.looking, r.done)
+            })
+            .collect();
+        assert_eq!(
+            progress,
+            [(0, 3, false), (1, 2, false), (2, 1, false), (3, 0, true)]
+        );
+        let last = seen.last().unwrap();
+        assert_eq!(
+            found_on(last),
+            pairs(&[("11", "site:s1"), ("12", "nothing"), ("13", "site:s3")])
+        );
+        let playlist = last.playlist.as_ref().unwrap();
+        assert_eq!(
+            (&*playlist.source, &*playlist.id, &*playlist.name),
+            ("apple-music", "pl.u-abc", "Trip")
+        );
+        let art = playlist.songs[2].track.art.as_ref().unwrap();
+        let art = sources.online_art(art);
+        assert_eq!(art.as_deref(), Some("https://covers/hits.jpg"));
+        // Named as the playlist has it, not as an upload is.
+        let one = &playlist.songs[0].track;
+        assert_eq!(one.title.as_deref(), Some("One (feat. X) [Mix]"));
+        assert_eq!(
+            (one.artist.as_deref(), one.album.as_deref(), one.duration_ms),
+            (Some("Band"), Some("Hits"), Some(100_000))
+        );
+        assert!(last.failed.is_empty());
+        assert!(log.lock().unwrap().is_empty(), "no MusicBrainz");
+    }
+
+    #[test]
+    fn a_playlists_song_the_library_has_is_that_one_and_no_source_is_asked() {
+        let (sources, fake, _) = listed(trip(false), false);
+        let owned = |t: &TrackRef| {
+            let held = matches!(t.title.as_deref(), Some("One (feat. X) [Mix]" | "Two"));
+            held.then(|| TrackRef {
+                source: "local".into(),
+                id: "/m/song.flac".into(),
+                ..t.clone()
+            })
+        };
+        let mut last = OnlineResults::default();
+        sources.search_online(LISTED, &owned, &|| true, &mut |r| last = r.clone());
+        assert_eq!(
+            found_on(&last),
+            pairs(&[
+                ("11", "local:/m/song.flac"),
+                ("12", "local:/m/song.flac"),
+                ("13", "site:s3")
+            ])
+        );
+        assert_eq!(
+            *fake.asked.lock().unwrap(),
+            ["Band Three", "Band Hits", "album al"]
+        );
+    }
+
+    #[test]
+    fn a_playlists_songs_are_found_on_a_source_that_lacks_its_add_on_but_last() {
+        let on = |id, broken: bool, songs: &[(&str, &str)]| {
+            let hit = |(query, id): &(&str, &str)| {
+                let title = query.strip_prefix("Band ").unwrap();
+                answer(
+                    query,
+                    vec![Item::Track(song(
+                        id,
+                        title,
+                        "Band",
+                        if broken { 85.0 } else { 80.0 },
+                    ))],
+                )
+            };
+            Arc::new(Fake {
+                id,
+                // First in the user's order.
+                kind: broken.then_some(SourceKind::YouTube),
+                broken,
+                answers: songs.iter().map(hit).collect(),
+                ..Default::default()
+            })
+        };
+        let lacks = on("lacks", true, &[("Band Two", "l2"), ("Band Three", "l3")]);
+        let plays = on("plays", false, &[("Band Three", "p3")]);
+        let (mut musicbrainz, _) = musicbrainz(&[], 0, 1);
+        musicbrainz.apple = Box::new(|_| trip(false));
+        let sources = host(&[lacks, plays], musicbrainz);
+        let last = run(&sources, LISTED).pop().unwrap();
+        assert_eq!(
+            found_on(&last),
+            pairs(&[("11", "nothing"), ("12", "lacks:l2"), ("13", "plays:p3")])
+        );
+        assert_eq!(last.failed, ["Fake isn't working: broken"]);
+    }
+
+    /// A source answering the title search for Two (90 s, by Band) with `songs`.
+    fn with_two(id: &'static str, songs: Vec<Track>) -> Arc<Fake> {
+        let songs = songs.into_iter().map(Item::Track).collect();
+        Arc::new(Fake {
+            id,
+            answers: HashMap::from([answer("Band Two", songs)]),
+            ..Default::default()
+        })
+    }
+
+    /// The playlist's Two, as `sources` have it.
+    fn two(sources: &[Arc<Fake>]) -> OnlinePlaylistSong {
+        let (mut musicbrainz, log) = musicbrainz(&[], 0, 1);
+        musicbrainz.apple = Box::new(|_| trip(false));
+        let last = run(&host(sources, musicbrainz), LISTED).pop().unwrap();
+        assert!(last.done && log.lock().unwrap().is_empty());
+        last.playlist.unwrap().songs.swap_remove(1)
+    }
+
+    #[test]
+    fn a_song_found_only_at_another_length_is_left_out_with_the_nearest_offered() {
+        let far = with_two(
+            "far",
+            vec![
+                song("tribute", "Two", "Someone", 96.0),
+                song("other", "Three", "Band", 96.0),
+                song("live", "Two (Live)", "Band", 290.0),
+            ],
+        );
+        let near = with_two(
+            "near",
+            vec![
+                song("long", "Two", "Band", 130.0),
+                song("edit", "Two (Edit)", "Band", 80.0),
+                song("longer", "Two", "Band", 101.0),
+            ],
+        );
+        let found = two(&[far.clone(), near]);
+        assert!(found.left_out.unwrap().contains("another length"));
+        assert_eq!(found.track.source, "apple-music");
+        let offered = found.other_length.unwrap();
+        assert_eq!((&*offered.source, &*offered.id), ("near", "edit"));
+        // As its source names it, so a live version shows.
+        assert_eq!(offered.title.as_deref(), Some("Two (Edit)"));
+        assert_eq!(offered.duration_ms, Some(80_000));
+        // Nothing asked for it that wasn't before.
+        let asked = far.asked.lock().unwrap();
+        let of_two = asked.iter().filter(|q| q.contains("Two")).count();
+        assert_eq!((of_two, asked.len()), (1, 6));
+    }
+
+    #[test]
+    fn a_song_of_that_very_title_is_offered_before_one_nearer_in_length() {
+        let source = with_two(
+            "site",
+            vec![
+                song("another", "Two Hearts", "Band", 96.0),
+                song("live", "Two (Live)", "Band", 200.0),
+            ],
+        );
+        assert_eq!(two(&[source]).other_length.unwrap().id, "live");
+    }
+
+    #[test]
+    fn a_song_of_the_right_length_wins_on_any_source_and_offers_nothing() {
+        let first = with_two("first", vec![song("near", "Two", "Band", 96.0)]);
+        let second = with_two("second", vec![song("it", "Two", "Band", 91.0)]);
+        let found = two(&[first, second]);
+        assert_eq!((&*found.track.id, found.left_out), ("it", None));
+        assert_eq!(found.other_length, None);
+    }
+
+    #[test]
+    fn an_albums_song_of_another_length_is_offered_only_if_by_that_artist() {
+        let on_album = |artist| {
+            let tracks = vec![song("t", "Two", artist, 120.0)];
+            let hits = Album {
+                art: Some("https://covers/hits.jpg".into()),
+                ..album("al", "Hits", "Band", tracks)
+            };
+            let listed = Item::Album(album("al", "Hits", "Band", vec![]));
+            two(&[Arc::new(Fake {
+                id: "site",
+                answers: HashMap::from([answer("Band Hits", vec![listed])]),
+                albums: HashMap::from([("al".to_owned(), hits)]),
+                ..Default::default()
+            })])
+        };
+        let offered = on_album("Band").other_length.unwrap();
+        assert_eq!(offered.id, "t");
+        assert!(offered.art.is_some(), "the album's");
+        let found = on_album("Someone");
+        assert!(found.other_length.is_none() && found.left_out.is_some());
+    }
+
+    #[test]
+    fn a_playlist_let_go_of_asks_no_more_and_is_never_done() {
+        let (sources, fake, _) = listed(trip(false), false);
+        let wanted = AtomicBool::new(true);
+        let mut seen = Vec::new();
+        sources.search_online(
+            LISTED,
+            &|_| None,
+            &|| wanted.load(Ordering::SeqCst),
+            &mut |r| {
+                let playlist = r.playlist.as_ref().unwrap();
+                seen.push((playlist.looking, r.done));
+                wanted.store(playlist.songs.is_empty(), Ordering::SeqCst);
+            },
+        );
+        assert_eq!(seen, [(3, false), (2, false)]);
+        assert_eq!(*fake.asked.lock().unwrap(), ["Band One (feat. X) [Mix]"]);
+    }
+
+    #[test]
+    fn a_playlist_stops_unfinished_when_the_sources_dont_answer() {
+        let band: &[&str] = &["Band"];
+        let many: Vec<_> = (0..9).map(|_| ("11", "Two", band, 90)).collect();
+        let page = apple_playlist::tests::page(&many, 9, false);
+        let (sources, fake, _) = listed(Ok(page), true);
+        let last = run(&sources, LISTED).pop().unwrap();
+        assert!(last.done);
+        assert!(last.playlist.unwrap().looking > 0, "not to be imported");
+        assert!(last.failed[0].contains("offline"), "{:?}", last.failed);
+        // Three songs, each by its title and by its album.
+        assert_eq!(fake.asked.lock().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn a_playlist_longer_than_its_page_says_so() {
+        let (sources, ..) = listed(trip(true), false);
+        let last = run(&sources, LISTED).pop().unwrap();
+        assert!(
+            last.failed[0].contains("first 3 songs"),
+            "{:?}",
+            last.failed
+        );
+        assert_eq!(last.playlist.unwrap().songs.len(), 3);
+    }
+
+    #[test]
+    fn a_page_that_cant_be_read_says_why() {
+        let (sources, ..) = listed(Err("no answer".into()), false);
+        let last = run(&sources, LISTED).pop().unwrap();
+        assert!(last.done && last.playlist.is_none());
+        assert_eq!(last.failed, ["no answer"]);
+    }
+
     #[test]
     fn a_songs_link_from_a_playlist_is_the_song_and_offers_the_playlist() {
         let (sources, links, _) = playlists();
@@ -2006,15 +2526,18 @@ pub(crate) mod tests {
         let (musicbrainz, log) = musicbrainz(&[recordings()], 0, 1);
         let sources = host(std::slice::from_ref(&source), musicbrainz);
         let mut published = 0;
-        sources.search_online("bad apple", &|| false, &mut |_| published += 1);
+        sources.search_online("bad apple", &|_| None, &|| false, &mut |_| published += 1);
         assert!(log.lock().unwrap().is_empty());
         assert!(source.asked.lock().unwrap().is_empty());
 
         // Let go of halfway: after the sources, before MusicBrainz.
         let wanted = AtomicBool::new(true);
-        sources.search_online("bad apple", &|| wanted.load(Ordering::SeqCst), &mut |_| {
-            wanted.store(false, Ordering::SeqCst)
-        });
+        sources.search_online(
+            "bad apple",
+            &|_| None,
+            &|| wanted.load(Ordering::SeqCst),
+            &mut |_| wanted.store(false, Ordering::SeqCst),
+        );
         assert_eq!(source.asked.lock().unwrap().len(), 1);
         assert!(log.lock().unwrap().is_empty());
     }

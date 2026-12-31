@@ -712,6 +712,16 @@ impl Library {
         path.is_file().then_some(path)
     }
 
+    /// `track` as the library has it, if it does: a file here, a linked
+    /// engine's copy or a streamed song, matched as [`Library::find`] does.
+    pub fn held(&self, track: &TrackRef) -> Option<TrackRef> {
+        Some(TrackRef {
+            source: "local".into(),
+            id: sync::locate(&self.db(), &track.into())?,
+            ..track.clone()
+        })
+    }
+
     /// The ReplayGain values for the file at `path`: its tags, else its
     /// measured loudness (album gain once every track of its album is
     /// measured or tagged). All `None` if it isn't in the library or has

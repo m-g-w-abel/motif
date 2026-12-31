@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EngineClient } from './engine.svelte';
+import type { OnlinePlaylistSong } from './protocol/OnlinePlaylistSong';
 import type { StreamedSong } from './protocol/StreamedSong';
 import type { TrackRef } from './protocol/TrackRef';
-import { addStreamed, leftOut, missingTracks, playlistRows, removeItems, streamedFrom, withMissing } from './streamed';
+import { addStreamed, allMatches, leftOut, missingTracks, playlistRows, removeItems, streamedFrom, withMissing } from './streamed';
 import { toasts } from './toast.svelte';
 
 const online = (id: string, title: string, track_no: number): StreamedSong => ({
@@ -16,8 +17,8 @@ const owned = (title: string, track_no: number | null, disc_no: number | null = 
 });
 
 describe('a playlist by link', () => {
-  const song = (id: string, left_out: string | null = null) => ({ track: online(id, id, 1).track, left_out });
-  const playlist = (songs: ReturnType<typeof song>[], hidden = 0) => ({ source: 'youtube', id: 'PL1', name: 'Trip', songs, hidden });
+  const song = (id: string, left_out: string | null = null): OnlinePlaylistSong => ({ track: online(id, id, 1).track, left_out });
+  const playlist = (songs: OnlinePlaylistSong[], hidden = 0) => ({ source: 'youtube', id: 'PL1', name: 'Trip', songs, hidden, looking: 0 });
 
   it('lists its songs in order, each a row of its own, those it can’t play saying why', () => {
     const rows = playlistRows(playlist([song('a'), song('b', 'Gone'), song('a')]));
@@ -29,6 +30,53 @@ describe('a playlist by link', () => {
     expect(new Set(rows.map((r) => r.item)).size).toBe(3);
     // No source's, so nothing offers to add it.
     expect(rows[1].track.source).toBe('none');
+  });
+
+  it('offers no adding of a song the library has', () => {
+    const [row] = playlistRows(playlist([{ track: { ...online('/m/a.flac', 'A', 1).track, source: 'local' }, left_out: null }]));
+    expect(row.track.id).toBe('/m/a.flac');
+    expect(row.streamed).toBeUndefined();
+  });
+
+  describe('with songs found only at another length', () => {
+    const named = (id: string, title: string, duration_ms: number | null) => ({ ...online(id, title, 1).track, duration_ms });
+    const wanted = { ...named('11', 'Dancing', 245_298), source: 'apple-music' };
+    const offered = (other = named('v1', 'Dancing', 240_000)) => ({ track: wanted, left_out: 'Found only at another length', other_length: other, listed_as: '11' });
+    const note = (title: string, ms: number | null) => playlistRows(playlist([offered(named('v1', title, ms))]))[0].note;
+
+    it('says how far off the length is, and which way', () => {
+      expect(note('Dancing', 240_000)).toBe('Found, but 5 s shorter');
+      expect(note('dancing', 254_400)).toBe('Found, but 9 s longer');
+      expect(note('Dancing', 425_298)).toBe('Found, but 3 min longer');
+      expect(note('Dancing', 435_298)).toBe('Found, but 3 min 10 s longer');
+      expect(note('Dancing', null)).toBe('Found, but its length isn’t known');
+    });
+
+    it('names a version whose title isn’t the song’s', () => {
+      expect(note('Dancing (Live)', 425_298)).toBe('Found, but 3 min longer: “Dancing (Live)”');
+    });
+
+    it('lists the version to listen to, but not as one of the playlist’s songs', () => {
+      const songs = playlist([song('a'), offered(), song('b')]);
+      const [, row] = playlistRows(songs);
+      expect(row).toMatchObject({ track: { source: 'youtube', id: 'v1', title: 'Dancing', duration_ms: 240_000 }, note: 'Found, but 5 s shorter' });
+      expect(row.error).toBeUndefined();
+      expect(row.streamed).toBeUndefined();
+      expect(leftOut(songs)).toBe('1 more was found only at another length');
+      expect(leftOut(playlist([offered(), offered(), song('c', 'Gone')]))).toBe('1 can’t play and is left out (greyed below); 2 more were found only at another length');
+    });
+
+    it('has them in their places among all matches, but not what nothing plays', () => {
+      const all = allMatches(playlist([song('a'), offered(), song('b', 'Gone'), offered(named('v2', 'Dancing (Live)', 400_000))]));
+      expect(all.songs.map((s) => [s.track.id, !!s.left_out, s.listed_as])).toEqual([
+        ['a', false, undefined],
+        ['v1', false, '11'],
+        ['b', true, undefined],
+        ['v2', false, '11'],
+      ]);
+      // Named as the playlist has it, its length its own.
+      expect(all.songs[3].track).toMatchObject({ source: 'youtube', title: 'Dancing', album: 'Hits', duration_ms: 400_000 });
+    });
   });
 
   it('says what is left out, and nothing when nothing is', () => {
