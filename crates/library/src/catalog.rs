@@ -167,9 +167,12 @@ impl Library {
             Some(e) if *e == epoch => seen.version as i64,
             _ => 0,
         };
-        // Missing and damaged files are gone as far as other engines go.
+        // Missing and damaged files are gone as far as other engines go. So are
+        // copies of online songs: an engine told of one would take it for the
+        // song itself, and end its streaming everywhere (streamed.rs).
         let mut stmt = conn.prepare(&format!(
-            "SELECT version, id, missing = 1 OR problem IS NOT NULL, lufs, peak, {COLUMNS}
+            "SELECT version, id, missing = 1 OR problem IS NOT NULL
+                    OR path IN (SELECT path FROM downloads WHERE source GLOB 'stream:*'), lufs, peak, {COLUMNS}
              FROM tracks LEFT JOIN loudness ON hash = audio_hash
              WHERE device = '' AND version > ?1 ORDER BY version LIMIT ?2"
         ))?;

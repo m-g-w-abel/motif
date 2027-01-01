@@ -197,7 +197,7 @@ pub fn start<R: Runtime>(
     ));
 }
 
-/// Shows the downloads and the songs being saved as files in a notification that keeps the app going, and
+/// Shows the downloads in a notification that keeps the app going, and
 /// whether they wait for Wi-Fi (`DownloadService.kt`).
 fn start_downloads(library: Library, pairing: server::Pairing) {
     let (notices, rx) = std::sync::mpsc::channel::<Notice>();
@@ -221,14 +221,10 @@ fn start_downloads(library: Library, pairing: server::Pairing) {
         let (mut status, mut net) = (library.subscribe(), pairing.subscribe());
         let mut sent = None;
         loop {
-            let now = {
-                let status = status.borrow_and_update();
-                notice(
-                    &status.downloads,
-                    &status.saves,
-                    &net.borrow_and_update().net,
-                )
-            };
+            let now = notice(
+                &status.borrow_and_update().downloads,
+                &net.borrow_and_update().net,
+            );
             if sent != Some(now) {
                 sent = Some(now);
                 let _ = notices.send(now);

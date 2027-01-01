@@ -277,15 +277,18 @@ pub trait Source: Send + Sync + 'static {
     /// The host this source is one of, told once it exists.
     fn attach(&self, _host: &Sources) {}
 
-    /// Whether its songs can be saved as files: only where the site allows it.
-    fn saves(&self) -> bool {
+    /// Whether its songs can be downloaded: only where the site allows it.
+    fn downloads(&self) -> bool {
         false
     }
 
-    /// Song `id`'s file to save, the best there is, if it
-    /// [`Source::saves`]. [`Fetch`] does the fetching.
+    /// Song `id`'s file to download, the best there is, if it
+    /// [`Source::downloads`]. [`Fetch`] does the fetching.
     fn song_file(&self, _id: &str, _secret: Option<&str>) -> Result<SongFile, String> {
-        Err(format!("{} can't save songs", self.name()))
+        Err(format!(
+            "{} doesn't let its songs be downloaded",
+            self.name()
+        ))
     }
 }
 
@@ -779,7 +782,7 @@ impl Sources {
                         user,
                         error: saved.errors.get(id).cloned(),
                         switches,
-                        saves: source.saves(),
+                        downloads: source.downloads(),
                     }
                 })
                 .collect();

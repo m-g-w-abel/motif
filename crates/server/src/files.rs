@@ -1152,6 +1152,17 @@ impl Store {
         self.0.dir.join(format!("{key}-{id}"))
     }
 
+    /// Where online song `id` of `source` is fetched to: off the library's
+    /// folders, and deleted by [`Store::prune`] if the app ends meanwhile.
+    pub(crate) fn online(&self, source: &str, id: &str, extension: &str) -> PathBuf {
+        let song = SourceSong {
+            source: source.into(),
+            id: id.into(),
+        };
+        let name = format!("online-{}.{extension}", song.local_id());
+        self.0.dir.join(name)
+    }
+
     /// Deletes what isn't being fetched for playing, nor in `keep` (the
     /// downloads still to make), as left by an engine that stopped.
     pub(crate) fn prune(&self, keep: &[(String, i64)]) {

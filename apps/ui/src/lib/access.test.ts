@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { COMMAND_SCOPES, presetOf } from './access';
-import type { Downloads } from './downloads.svelte';
 import type { EngineClient } from './engine.svelte';
 import { albumMenu, queueMenu } from './menus';
 import type { Preset } from './protocol/Preset';
@@ -22,10 +21,8 @@ const item: QueueItem = {
   track: { source: 'demo', id: 'a', keys: {} as QueueItem['track']['keys'], title: 'A', artist: 'B', album: null, duration_ms: 1000 },
   error: null,
 };
-/** No source here saves files. */
-const downloads = { saves: { items: () => [] } } as unknown as Downloads;
 const labels = (preset: Preset) => ({
-  queued: queueMenu(engineFor(preset), downloads, item, true).map((i) => i.label),
+  queued: queueMenu(engineFor(preset), item, true).map((i) => i.label),
   album: albumMenu(engineFor(preset), { title: 'X', artist: 'Y' }, () => {}, async () => []).map((i) => i.label),
 });
 
@@ -45,8 +42,8 @@ describe('presets', () => {
   it('give a jam guest Add to jam, and removing only its own songs', () => {
     const album = albumMenu(guest(1), { title: 'X', artist: 'Y' }, () => {}, async () => []).map((i) => i.label);
     expect(album).toEqual(['Add to jam', 'Copy album title', 'Copy artist – album']);
-    expect(queueMenu(guest(1), downloads, item, true).map((i) => i.label)).toEqual(['Remove my song', 'Copy title', 'Copy artist – title']);
-    expect(queueMenu(guest(2), downloads, item, true).map((i) => i.label)).toEqual(['Copy title', 'Copy artist – title']);
+    expect(queueMenu(guest(1), item, true).map((i) => i.label)).toEqual(['Remove my song', 'Copy title', 'Copy artist – title']);
+    expect(queueMenu(guest(2), item, true).map((i) => i.label)).toEqual(['Copy title', 'Copy artist – title']);
   });
 
   it('are recognised from scopes', () => {

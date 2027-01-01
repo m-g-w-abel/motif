@@ -28,6 +28,6 @@ error: string | null, status: SourceStatus,
  */
 switches: Array<SourceSwitch>, 
 /**
- * Its songs can be saved as files ([`LibraryQuery::SaveAsFiles`]).
+ * Its songs can be downloaded ([`LibraryQuery::SetDownloaded`]).
  */
-saves: boolean, };
+downloads: boolean, };

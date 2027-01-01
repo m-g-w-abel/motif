@@ -550,7 +550,7 @@ impl Source for Archive {
         Ok(Opened::Bytes(Box::new(opened?.reader())))
     }
 
-    fn saves(&self) -> bool {
+    fn downloads(&self) -> bool {
         true
     }
 
@@ -914,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn the_file_to_save_is_the_best_one_even_on_mobile_data() {
+    fn the_file_to_download_is_the_best_one_even_on_mobile_data() {
         let (archive, _, _) = archive();
         let sources = crate::Sources::offline(vec![archive.clone()]);
         sources.set_metered(true);

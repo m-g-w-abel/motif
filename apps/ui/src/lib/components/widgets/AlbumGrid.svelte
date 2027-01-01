@@ -14,7 +14,6 @@
   import type { MenuItem } from '../../contextMenu.svelte';
   import { albumMenu, playTracks, queueTracks } from '../../menus';
   import { keyPicking } from '../../picking';
-  import { streamedSong } from '../../streamed';
   import type { SortRule } from '../../protocol/SortRule';
   import type { ViewMode } from '../../viewOptions';
   import { inSelection, ordered, span, toggle, type ItemAt } from '../../selection';
@@ -180,6 +179,8 @@
     view.browse.focusAlbum = null;
   }
   /** A card as a member of the Downloaded group. */
+  /** The sources the picked albums' songs stream from. */
+  const pickedSources = () => [...picked.values()].flatMap((p) => card(p.index)?.sources ?? []);
   const memberOf = (key: string): Downloadable => (items === 'playlists' ? { kind: 'playlist', id: key } : { kind: 'album', album: key });
   /** The albums an action on `album` applies to: the selection, in grid order, if the album is part of it. */
   const keysFor = (album: Card) => (inSelection(picked, album.key) ? ordered(picked) : [album.key]);
@@ -248,7 +249,7 @@
     views.picking = keyPicking(picked, count, albumTracks, {
       toggleAll: () => (picked.size === count ? clear() : selectAll()),
       members: () => ordered(picked).map(memberOf),
-      sources: [...picked.values()].flatMap((p) => card(p.index)?.sources ?? []),
+      sources: items === 'playlists' ? undefined : pickedSources(),
       done: () => (selecting = false),
     });
     return () => (views.picking = null);
@@ -274,11 +275,10 @@
   const streamedIn = (album: Card) => (inSelection(picked, album.key) ? [...picked.values()].some((p) => card(p.index)?.streamed) : !!album.streamed);
   function menuFor(album: Card): MenuItem[] {
     const keys = keysFor(album);
-    const download = downloads.items(keys.map(memberOf));
+    const from = items === 'playlists' ? undefined : inSelection(picked, album.key) ? pickedSources() : album.sources;
+    const download = downloads.items(keys.map(memberOf), from);
     if (items !== 'playlists') {
-      const from = inSelection(picked, album.key) ? [...picked.values()].flatMap((p) => card(p.index)?.sources ?? []) : album.sources;
-      const save = downloads.saves.items(async () => (await albumTracks(keys)).map(streamedSong), from);
-      return albumMenu(engine, { ...album, streamed: streamedIn(album) }, () => playAll(album), () => albumTracks(keys), keys.length, goToArtist, [...download, ...save]);
+      return albumMenu(engine, { ...album, streamed: streamedIn(album) }, () => playAll(album), () => albumTracks(keys), keys.length, goToArtist, download);
     }
     const label = keys.length > 1 ? `${keys.length} playlists` : album.title;
     const queue: MenuItem[] = engine.guest

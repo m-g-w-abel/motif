@@ -1,4 +1,4 @@
-//! Fetching a song's file from its source's site, to save it. A source only
+//! Fetching a song's file from its source's site, to download it. A source only
 //! says which file ([`Source::song_file`](crate::Source::song_file)); a [`Fetch`] gets
 //! it, going on from what it has after a lost connection.
 
@@ -31,21 +31,23 @@ pub struct SongFile {
 /// Why a file isn't here.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotSaved {
-    /// It may come when tried again: no connection, a site out of order.
+    /// It may come when tried again: no connection, a site out of order, a full disk.
     Later(String),
-    /// It won't come.
+    /// The source won't send it: it no longer has it.
     Never(String),
     /// Told to stop.
     Stopped,
 }
 
 impl Sources {
-    /// Whether source `id` is one whose songs can be saved.
-    pub fn saves(&self, id: &str) -> bool {
-        self.find(id).is_some_and(|s| s.saves())
+    /// The sources whose songs can be downloaded now: those turned on that send files.
+    pub fn downloadable(&self) -> Vec<String> {
+        let state = self.0.state.borrow();
+        let on = state.sources.iter().filter(|s| s.enabled && s.downloads);
+        on.map(|s| s.id.clone()).collect()
     }
 
-    /// The file to save of song `id` of `source`. Blocks on the network.
+    /// The file to download of song `id` of `source`. Blocks on the network.
     pub fn file(&self, source: &str, id: &str) -> Result<SongFile, NotSaved> {
         self.call(source, |s, secret| s.song_file(id, secret))
             .map_err(|why| match self.find(source).map(|s| s.status()) {
@@ -90,9 +92,9 @@ impl Fetch {
     }
 
     /// Fetches the rest of the file, telling `go_on` how much is here in
-    /// percent; it says whether to go on. Blocks. After [`NotSaved::Later`]
+    /// percent and how many bytes just came; it says whether to go on. Blocks. After [`NotSaved::Later`]
     /// or [`NotSaved::Stopped`], a repeat goes on from what is here.
-    pub fn run(&mut self, go_on: impl Fn(u8) -> bool) -> Result<(), NotSaved> {
+    pub fn run(&mut self, go_on: impl Fn(u8, usize) -> bool) -> Result<(), NotSaved> {
         let later = |why: &str| NotSaved::Later(why.to_owned());
         let lost = || later("the connection was lost");
         let mut asked = client().map_err(NotSaved::Later)?.get(&self.file.url);
@@ -138,7 +140,7 @@ impl Fetch {
         }
         let folder = self.to.parent().unwrap_or(&self.to).display().to_string();
         let unwritten = |err: io::Error| {
-            NotSaved::Never(match err.kind() {
+            NotSaved::Later(match err.kind() {
                 io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
                     "the disk is full".into()
                 }
@@ -167,7 +169,7 @@ impl Fetch {
             to.write_all(&bytes[..read]).map_err(unwritten)?;
             self.got += read as u64;
             let percent = (self.got * 100).checked_div(self.total.unwrap_or(0));
-            if !go_on(percent.unwrap_or(0).min(100) as u8) {
+            if !go_on(percent.unwrap_or(0).min(100) as u8, read) {
                 return Err(NotSaved::Stopped);
             }
         }
@@ -259,7 +261,7 @@ mod tests {
         let mut fetch = fetch(&url);
         let told = Mutex::new(Vec::new());
         fetch
-            .run(|percent| {
+            .run(|percent, _| {
                 told.lock().unwrap().push(percent);
                 true
             })
@@ -280,8 +282,8 @@ mod tests {
             &[(200, "\"a\"", 100_000), (200, "\"a\"", usize::MAX)],
         );
         let mut fetch = fetch(&url);
-        assert!(matches!(fetch.run(|_| true), Err(NotSaved::Later(_))));
-        fetch.run(|_| true).unwrap();
+        assert!(matches!(fetch.run(|_, _| true), Err(NotSaved::Later(_))));
+        fetch.run(|_, _| true).unwrap();
         assert_eq!(std::fs::read(fetch.path()).unwrap(), body());
         let asked = asked.lock().unwrap();
         assert!(asked[1].contains("range: bytes=100000-"), "{}", asked[1]);
@@ -294,10 +296,10 @@ mod tests {
             &[(200, "\"a\"", 100_000), (200, "\"b\"", usize::MAX)],
         );
         let mut fetch = fetch(&url);
-        assert!(fetch.run(|_| true).is_err());
+        assert!(fetch.run(|_, _| true).is_err());
         // What came of the old one mustn't stay in the new.
         std::fs::write(fetch.path(), vec![9; 100_000]).unwrap();
-        fetch.run(|_| true).unwrap();
+        fetch.run(|_, _| true).unwrap();
         assert_eq!(std::fs::read(fetch.path()).unwrap(), body());
     }
 
@@ -305,10 +307,10 @@ mod tests {
     fn a_file_that_is_gone_wont_come_and_a_site_out_of_order_may() {
         let (url, _) = site(b"no", &[(404, "\"a\"", 2), (503, "\"a\"", 2)]);
         let mut fetch = fetch(&url);
-        assert!(matches!(fetch.run(|_| true), Err(NotSaved::Never(_))));
-        assert!(matches!(fetch.run(|_| true), Err(NotSaved::Later(_))));
+        assert!(matches!(fetch.run(|_, _| true), Err(NotSaved::Never(_))));
+        assert!(matches!(fetch.run(|_, _| true), Err(NotSaved::Later(_))));
         let mut nowhere = self::fetch("http://127.0.0.1:9/song.flac");
-        assert!(matches!(nowhere.run(|_| true), Err(NotSaved::Later(_))));
+        assert!(matches!(nowhere.run(|_, _| true), Err(NotSaved::Later(_))));
     }
 
     #[test]
@@ -318,9 +320,9 @@ mod tests {
             &[(200, "\"a\"", usize::MAX), (200, "\"a\"", usize::MAX)],
         );
         let mut fetch = fetch(&url);
-        assert_eq!(fetch.run(|_| false), Err(NotSaved::Stopped));
+        assert_eq!(fetch.run(|_, _| false), Err(NotSaved::Stopped));
         assert!(std::fs::metadata(fetch.path()).unwrap().len() < 300_000);
-        fetch.run(|_| true).unwrap();
+        fetch.run(|_, _| true).unwrap();
         assert_eq!(std::fs::read(fetch.path()).unwrap(), body());
     }
 
@@ -329,7 +331,7 @@ mod tests {
         let (url, _) = site(&body(), &[(200, "\"a\"", usize::MAX)]);
         let mut fetch = fetch(&url);
         fetch.to = "/nowhere/at/all/song.part".into();
-        let Err(NotSaved::Never(why)) = fetch.run(|_| true) else {
+        let Err(NotSaved::Later(why)) = fetch.run(|_, _| true) else {
             panic!("it can't be written");
         };
         assert!(why.contains("/nowhere/at/all"), "{why}");

@@ -15,7 +15,7 @@
   import { dragValue, gesture, mapped, slide } from '../../gestures';
   import { albumMenu, playTracks, queueTracks } from '../../menus';
   import type { TrackRef } from '../../protocol/TrackRef';
-  import { streamedFrom, streamedSong } from '../../streamed';
+  import { streamedFrom } from '../../streamed';
   import { viewSort } from '../../sort.svelte';
   import type { LibraryTrack } from '../../protocol/LibraryTrack';
   import type { TrackImage } from '../../protocol/TrackImage';
@@ -52,14 +52,14 @@
     return result.type === 'tracks' ? result.tracks.map((x) => x.track) : [];
   }
   /** The shown album if the library has it. Asked for ahead: a menu opens at once, and a file's album can hold streamed songs too. */
-  let held = $state.raw<{ key: string; streamed: TrackRef[] } | null>(null);
+  let held = $state.raw<{ key: string; sources: string[] } | null>(null);
   $effect(() => {
     void engine.library?.revision;
     const key = shownKey;
     if (!key || engine.status !== 'open' || !engine.can('library')) return;
     let current = true;
     albumTracks(key).then(
-      (tracks) => current && (held = tracks.length ? { key, streamed: tracks.filter((t) => streamedFrom(t) !== null) } : null),
+      (tracks) => current && (held = tracks.length ? { key, sources: tracks.flatMap((t) => streamedFrom(t) ?? []) } : null),
       () => {},
     );
     return () => (current = false);
@@ -71,12 +71,12 @@
     const mine = held?.key === key ? held : null;
     return albumMenu(
       engine,
-      { title: t.album, artist: t.artist ?? '', streamed: !!mine?.streamed.length },
+      { title: t.album, artist: t.artist ?? '', streamed: !!mine?.sources.length },
       () => albumTracks(key).then((tracks) => playTracks(engine, tracks)).catch((e: Error) => (engine.error = e.message)),
       () => albumTracks(key),
       1,
       goToArtist,
-      mine ? [...downloads.items([{ kind: 'album', album: key }]), ...downloads.saves.items(mine.streamed.map(streamedSong))] : [],
+      mine ? downloads.items([{ kind: 'album', album: key }], mine.sources) : [],
     );
   };
 

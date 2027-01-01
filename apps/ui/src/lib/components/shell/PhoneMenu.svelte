@@ -6,8 +6,9 @@
   import { deviceRows, REACH_LABELS } from '../../devices';
   import { HELP_URL, openUrl } from '../../openUrl';
   import { runItem, type MenuItem } from '../../contextMenu.svelte';
-  import { pickActions, runPick, toSave, type PickAction, type Picking } from '../../picking';
+  import { pickActions, runPick, type PickAction, type Picking } from '../../picking';
   import { removeItems } from '../../streamed';
+  import type { StreamedSong } from '../../protocol/StreamedSong';
   import type { TrackRef } from '../../protocol/TrackRef';
   import { markActions, type MarkAction } from '../../ratings';
   import Icon from '../Icon.svelte';
@@ -41,13 +42,15 @@
   const more = $derived(shown?.mode === 'select' ? pickActions(shown.picking, { playback: false, queue: engine.canAdd, playlist: false, guest: engine.guest }).more : null);
   // The songs the select bar acts on, to offer Love, Unlove or Clear rating by what they show.
   let picked = $state.raw<TrackRef[]>([]);
+  /** Those of them the library lacks, as sources stream them. */
+  let online = $state.raw<StreamedSong[]>([]);
   $effect(() => {
     const on = shown?.mode === 'select' ? shown.picking : null;
     if (!on) return;
     let current = true;
-    Promise.resolve(on.tracks())
-      .then((tracks) => current && (picked = tracks))
-      .catch(() => current && (picked = []));
+    Promise.all([on.tracks(), on.adds?.() ?? []])
+      .then(([tracks, adds]) => current && ((picked = tracks), (online = adds)))
+      .catch(() => current && ((picked = []), (online = [])));
     return () => (current = false);
   });
   const marks = $derived.by(() => {
@@ -60,7 +63,7 @@
     if (!more || !shown) return [];
     const on = shown.picking;
     const done = (item: MenuItem): MenuItem => ({ ...item, items: item.items?.map(done), run: () => (item.run(), on.done()) });
-    return [...(on.members ? downloads.items(on.members()) : downloads.songItems(picked)), ...downloads.saves.items(() => toSave(on), on.sources), ...removeItems(engine, picked)].map(done);
+    return [...(on.members ? downloads.items(on.members(), on.sources) : downloads.songItems(picked, online)), ...removeItems(engine, downloads.removable(picked))].map(done);
   });
   const MARK_LABELS: Record<MarkAction, string> = { love: 'Love', unlove: 'Unlove', clear: 'Clear rating' };
 

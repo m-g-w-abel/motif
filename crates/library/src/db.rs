@@ -121,7 +121,6 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     conn.execute_batch(crate::downloads::SCHEMA)?;
     conn.execute_batch(crate::matches::SCHEMA)?;
     conn.execute_batch(crate::artists::SCHEMA)?;
-    conn.execute_batch(crate::saves::SCHEMA)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS roots (path TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

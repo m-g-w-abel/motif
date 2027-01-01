@@ -16,7 +16,7 @@ use crate::{
 pub(crate) const STREAM: &str = "stream";
 
 /// The path of the library song streamed from `at`.
-pub(crate) fn path(at: &Where) -> String {
+fn path(at: &Where) -> String {
     format!("{STREAM}:{}:{}", at.source.as_str(), at.id.as_str())
 }
 
@@ -70,13 +70,11 @@ fn stamp_key(at: &Where) -> String {
 }
 
 /// Applies an [`Op::Streamed`]; whether it changed anything. Last writer wins.
-/// `here` is the file that takes a retired song's place, if this engine retired it.
 pub(crate) fn apply(
     conn: &Connection,
     at: &Where,
     track: Option<&CatalogTrack>,
     stamp: &sync::Stamp,
-    here: Option<&str>,
 ) -> Result<bool> {
     let key = stamp_key(at);
     if !sync::wins(conn, &key, stamp)? {
@@ -87,16 +85,22 @@ pub(crate) fn apply(
     Ok(match track {
         Some(track) => {
             crate::catalog::upsert(conn, &path, STREAM, track)?;
+            // Its copy here still goes by it (downloads.rs).
+            conn.execute(
+                "UPDATE tracks SET audio_hash = path
+                 WHERE path = ?1 AND path IN (SELECT source FROM downloads)",
+                [&path],
+            )?;
             true
         }
         None => {
             // Its plays become those of the file or copy that took its place, if any.
-            let track = sync::track_at(conn, &path)?;
-            let held =
-                track.and_then(|t| here.map(Into::into).or_else(|| sync::locate_held(conn, &t)));
-            if let Some(held) = held {
+            if let Some(held) =
+                sync::track_at(conn, &path)?.and_then(|t| sync::locate_held(conn, &t))
+            {
                 conn.execute(
-                    "UPDATE OR IGNORE plays SET track_path = ?2, hash = ?3 WHERE track_path = ?1",
+                    "UPDATE OR IGNORE plays SET track_path = ?2, hash = ?3
+                     WHERE track_path = ?1 OR hash = ?1",
                     rusqlite::params![path, held, sync::hash_of(conn, &held)?],
                 )?;
             }
@@ -117,13 +121,8 @@ fn held_item(item: &str) -> String {
 /// Retires every streamed song that a file here or a linked engine's copy
 /// now holds (a scan or a sync found it): its favourite, rating and
 /// playlist entries go to that song, through synced ops, and its plays with
-/// it. Safe to repeat. `saved` is a streamed song and the file made of it,
-/// which takes its place even if its length turned out another.
-pub(crate) fn retire(
-    conn: &Connection,
-    shared: &crate::Shared,
-    saved: Option<(&str, &str)>,
-) -> Result<()> {
+/// it. Safe to repeat.
+pub(crate) fn retire(conn: &Connection, shared: &crate::Shared) -> Result<()> {
     let device = shared.device.lock().unwrap().clone();
     let mut retired = false;
     {
@@ -136,8 +135,7 @@ pub(crate) fn retire(
             let (Some(at), Some(track)) = (at(&path), sync::track_at(&tx, &path)?) else {
                 continue;
             };
-            let file = saved.filter(|(of, _)| *of == path).map(|(_, f)| f.into());
-            let Some(held) = file.or_else(|| sync::locate_held(&tx, &track)) else {
+            let Some(held) = sync::locate_held(&tx, &track) else {
                 continue;
             };
             let Some(found) = sync::track_at(&tx, &held)? else {
@@ -146,7 +144,9 @@ pub(crate) fn retire(
             let marks = crate::ratings::marks(&tx, &path)?;
             let theirs = crate::ratings::marks(&tx, found.hash.as_deref().unwrap_or(&held))?;
             let entries: Vec<(String, String, f64)> = tx
-                .prepare("SELECT playlist, item, pos FROM playlist_items WHERE file = ?1")?
+                .prepare(
+                    "SELECT playlist, item, pos FROM playlist_items WHERE file = ?1 OR hash = ?1",
+                )?
                 .query_map([&path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             let mut ops = vec![Op::Streamed { at, track: None }];
@@ -174,6 +174,7 @@ pub(crate) fn retire(
             for op in ops {
                 sync::record(&tx, &device, op, Some(&held))?;
             }
+            crate::downloads::source_retired(&tx, &path, &held, found.hash.as_deref())?;
             retired = true;
         }
         tx.commit()?;
@@ -278,7 +279,7 @@ impl Library {
     /// Retires every streamed song that a file here or a linked engine's copy
     /// now holds ([`retire`]). Safe to repeat.
     pub(crate) fn retire_streamed(&self) -> Result<()> {
-        retire(&self.db(), &self.shared, None)
+        retire(&self.db(), &self.shared)
     }
 
     /// The streamed songs of `source` in the library, as (id, title, artist,
@@ -308,7 +309,8 @@ impl Library {
     }
 
     /// Takes the streamed songs at `paths` out of the library; other paths
-    /// are left alone. Safe to repeat.
+    /// are left alone, and so are songs with a download here till that is
+    /// removed. Safe to repeat.
     pub fn remove_streamed(&self, paths: &[String]) -> Result<()> {
         let device = self.device();
         let mut removed = false;
@@ -318,7 +320,8 @@ impl Library {
             for at in paths.iter().filter_map(|p| at(p)) {
                 let held = tx
                     .query_row(
-                        "SELECT 1 FROM tracks WHERE path = ?1 AND device = ?2",
+                        "SELECT 1 FROM tracks WHERE path = ?1 AND device = ?2
+                         AND path NOT IN (SELECT source FROM downloads)",
                         [&path(&at), STREAM],
                         |_| Ok(()),
                     )

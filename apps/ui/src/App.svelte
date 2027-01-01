@@ -89,7 +89,6 @@
   // The lists are wanted everywhere: Add to playlist and Download menus, the Playlists and Downloaded views.
   $effect(() => playlists.sync());
   $effect(() => downloads.sync());
-  $effect(() => downloads.saves.sync());
   // All Songs is the layout-arranged view on desktop, where it also stands in for the Library home (the left
   // panel); phones use no layouts and show it as a song view.
   const allSongs = $derived(!views.phone && (views.top.kind === 'songs' || views.top.kind === 'home'));

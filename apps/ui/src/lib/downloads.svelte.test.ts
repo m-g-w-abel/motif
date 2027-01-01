@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Downloads, memberLabel, onlyCopies, progress } from './downloads.svelte';
+import { Downloads, keyOf, memberLabel, onlyCopies, progress } from './downloads.svelte';
 import type { EngineClient } from './engine.svelte';
 import type { Downloadable } from './protocol/Downloadable';
 import type { LibraryQuery } from './protocol/LibraryQuery';
@@ -7,7 +7,7 @@ import type { LibraryTrack } from './protocol/LibraryTrack';
 import type { Quality } from './protocol/Quality';
 import type { TrackRef } from './protocol/TrackRef';
 
-const album: Downloadable = { kind: 'album', album: 'Low\u001fBlue' };
+const album = { kind: 'album', album: 'Low\u001fBlue' } satisfies Downloadable;
 /** A member as the engine lists it, at `quality` (null: the setting). */
 const inAt = (member: Downloadable, quality: Quality | null = null) => ({ member, quality });
 
@@ -257,5 +257,94 @@ describe('downloads', () => {
     expect(downloads.songItems([linked])[0].label).toBe('Remove download');
     expect(downloads.song(out)).toBeNull();
     expect(downloads.songItems([out])[0].label).toBe('Download');
+  });
+
+  describe('of online songs', () => {
+    const ref = (source: string, id: string, hash: string | null = null) => ({ source, id, title: id, artist: 'Low', album: 'Blue', keys: { audio_hash: hash } }) as unknown as TrackRef;
+    const row = (track: TrackRef) => ({ track, devices: [], track_no: null }) as unknown as LibraryTrack;
+    const online = (source: string, id: string) => ({ track: ref(source, id), album_artist: null, track_no: null });
+    const labels = (items: { label: string }[]) => items.map((i) => i.label);
+
+    /** An engine with no device linked, whose archive can be downloaded from and YouTube can't; `rows` are the album's. */
+    function at(members: Downloadable[], rows: LibraryTrack[], more: { added?: string[]; only?: string[]; enabled?: boolean } = {}) {
+      const { e, sent } = engine();
+      Object.assign(e, {
+        pairing: { devices: [], net: { links: [], quality: {} } },
+        sources: { sources: [{ id: 'archive', enabled: more.enabled ?? true, downloads: true }, { id: 'youtube', enabled: true, downloads: false }] },
+        query: vi.fn(async (q: LibraryQuery) => {
+          sent.push(q);
+          if (q.type === 'downloaded') return { type: 'downloaded', members: members.map((m) => inAt(m)) };
+          if (q.type === 'album_tracks') return { type: 'tracks', total: rows.length, offset: 0, tracks: rows };
+          if (q.type === 'lookup') return { type: 'tracks', total: 1, offset: 0, tracks: [row(ref('local', q.paths[0]))] };
+          if (q.type === 'add_streamed') return { type: 'added', paths: more.added ?? [] };
+          return q.type === 'only_here' ? { type: 'only_here', paths: more.only ?? [] } : { type: 'done' };
+        }),
+      });
+      return { e, sent };
+    }
+
+    it('are offered where their source allows it, with no device linked', () => {
+      const downloads = new Downloads(at([], []).e);
+      const names = ['Download', 'Download quality…'];
+      expect(labels(downloads.songItems([ref('local', 'stream:archive:1')]))).toEqual(names);
+      expect(labels(downloads.songItems([], [online('archive', '1')]))).toEqual(names);
+      expect(labels(downloads.items([album], ['archive', 'youtube']))).toEqual(names);
+      expect(downloads.songItems([ref('local', 'stream:youtube:1')])).toEqual([]);
+      expect(downloads.songItems([ref('local', '/music/a.flac')])).toEqual([]);
+      expect(downloads.items([album], ['youtube'])).toEqual([]);
+      const off = new Downloads(at([], [], { enabled: false }).e);
+      expect(off.songItems([], [online('archive', '1')])).toEqual([]);
+    });
+
+    it('join the library first, and only what has no file is downloaded', async () => {
+      const { e, sent } = at([], [], { added: ['stream:archive:1', '/music/2.flac'] });
+      const downloads = new Downloads(e);
+      const songs = [online('archive', '1'), online('archive', '2'), online('youtube', '3')];
+      downloads.songItems([ref('local', 'stream:archive:0')], songs)[0].run();
+      await vi.waitFor(() => expect(sent.filter((q) => q.type === 'set_downloaded')).toHaveLength(2));
+      expect(sent[0]).toEqual({ type: 'add_streamed', songs: songs.slice(0, 2) });
+      expect(downloads.members).toEqual(['stream:archive:0', 'stream:archive:1'].map((path) => ({ kind: 'track', path })));
+    });
+
+    it('of an album join it first', async () => {
+      const { e, sent } = at([], []);
+      const songs = [online('archive', '1')];
+      new Downloads(e).albumItems(album.album, ['archive'], { key: album.album, songs: async () => songs })[0].run();
+      await vi.waitFor(() => expect(sent.map((q) => q.type)).toEqual(['add_streamed', 'set_downloaded']));
+      expect(sent[1]).toMatchObject({ member: album });
+    });
+
+    it('count until they are here, but not those that can never come', async () => {
+      const copy = ref('local', '/music/Motif/2.mp3', 'stream:archive:2');
+      const rows = [ref('local', 'stream:archive:1'), copy, ref('local', 'stream:youtube:3'), ref('local', 'stream:archive:4')].map(row);
+      const { e } = at([album], rows);
+      e.library!.downloads.unavailable = ['stream:archive:4'];
+      const downloads = new Downloads(e);
+      downloads.sync();
+      await vi.waitFor(() => expect(downloads.progress.get(keyOf(album))).toEqual({ here: 1, total: 2, out: 2 }));
+      expect(downloads.song(rows[0].track)).toEqual({ kind: 'downloading', share: 0 });
+      expect(downloads.song(rows[2].track)).toBeNull();
+      expect(downloads.song(rows[3].track)).toBeNull();
+      // As a playlist and a page online have it.
+      for (const track of [ref('local', 'stream:archive:2', 'stream:archive:2'), ref('archive', '2')]) {
+        expect(downloads.song(track)).toEqual({ kind: 'here' });
+        expect(downloads.removable([track])).toEqual([]);
+      }
+      expect(labels(downloads.songItems([], [online('archive', '2')]))[0]).toBe('Remove download');
+    });
+
+    it('are asked about before the last copy goes', async () => {
+      const copy = ref('local', '/music/Motif/2.mp3', 'stream:archive:2');
+      const confirm = vi.fn(async () => false);
+      const still = at([album], [row(copy)]);
+      const downloads = new Downloads(still.e, confirm);
+      await downloads.remove([album]);
+      expect(still.sent).toContainEqual({ type: 'only_here', paths: [copy.id] });
+      expect(confirm).not.toHaveBeenCalled();
+      const gone = at([album], [row(copy)], { only: [copy.id] });
+      await new Downloads(gone.e, confirm).remove([album]);
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(gone.sent.some((q) => q.type === 'set_downloaded')).toBe(false);
+    });
   });
 });

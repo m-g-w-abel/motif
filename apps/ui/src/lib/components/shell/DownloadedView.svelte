@@ -90,7 +90,7 @@
           </span>
           <span class="lines">
             <span class="title">{row.title}</span>
-            <span class="line">{row.line}</span>
+            <span class="line">{row.line}{#if counted?.out}{` · ${counted.out} can’t be downloaded`}{/if}</span>
           </span>
           {#if counted}
             <span class="progress" title="{counted.here} of {counted.total} songs on this device">
@@ -107,7 +107,7 @@
         {/if}
       </li>
     {:else}
-      <li class="empty">Nothing downloaded yet. Download songs, albums, artists or playlists from linked devices from their menus, and they play here offline.</li>
+      <li class="empty">Nothing downloaded yet. Download songs, albums, artists or playlists from linked devices, or from online sources that allow it, from their menus, and they play here offline.</li>
     {/each}
   </ul>
 </div>

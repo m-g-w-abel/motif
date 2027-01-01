@@ -20,7 +20,6 @@ mod loudness;
 mod lyrics;
 mod matches;
 mod playlists;
-pub mod saves;
 mod scan;
 mod servers;
 mod streamed;
@@ -92,6 +91,11 @@ pub(crate) struct Shared {
     measured: AtomicBool,
     /// When LRCLIB last failed (see [`lyrics::BACKOFF`]).
     lrclib_failed: Mutex<Option<std::time::Instant>>,
+    /// Files on their way into the download folder, which the scanner leaves
+    /// till they are noted as copies ([`Library::landing`]).
+    landing: Mutex<HashSet<PathBuf>>,
+    /// The streaming sources whose songs can be downloaded ([`Library::set_downloadable`]).
+    downloadable: Mutex<HashSet<String>>,
     /// The log changes here go to ([`Library::set_device`]).
     pub(crate) device: Mutex<String>,
 }
@@ -155,6 +159,8 @@ impl Library {
             decoding: Mutex::default(),
             measured: AtomicBool::new(false),
             lrclib_failed: Mutex::default(),
+            landing: Mutex::default(),
+            downloadable: Mutex::default(),
             device: Mutex::default(),
         });
         let (scanner, requests) = mpsc::channel();
@@ -169,7 +175,6 @@ impl Library {
             scanner,
         };
         library.set_download_status(0, None);
-        library.saves_changed(&library.db())?;
         Ok(library)
     }
 
@@ -548,18 +553,9 @@ impl Library {
                     "the sources look albums and artists up".into(),
                 ));
             }
-            LibraryQuery::SaveAsFiles { songs } => {
-                drop(conn);
-                self.save_as_files(&songs)?
+            LibraryQuery::OnlyHere { .. } => {
+                return Err(Error::Other("the sources say what they still have".into()));
             }
-            LibraryQuery::CancelSaves { paths } => {
-                drop(conn);
-                self.cancel_saves(&paths)?;
-                QueryResult::Done
-            }
-            LibraryQuery::Saves => QueryResult::Saves {
-                saves: saves::list(&conn)?,
-            },
             LibraryQuery::SetArtistId { name, musicbrainz } => {
                 drop(conn);
                 self.set_artist_id(&name, musicbrainz.as_deref())?;
@@ -734,9 +730,25 @@ impl Library {
     /// hash, MusicBrainz recording, ISRC) or, failing those, by artist, title
     /// and duration. Used for references queued on other devices.
     pub fn find(&self, track: &TrackRef) -> Option<PathBuf> {
-        let path = sync::locate(&self.db(), &track.into())?;
-        let path = PathBuf::from(path);
-        path.is_file().then_some(path)
+        // An online song's download by what it is of: its length can be off
+        // what the source says.
+        let online = match track.source.as_str() {
+            "local" => track.id.clone(),
+            source => format!("stream:{source}:{}", track.id),
+        };
+        let conn = self.db();
+        let copy = conn
+            .prepare_cached(
+                "SELECT path FROM downloads WHERE source = ?1 AND source GLOB 'stream:*'",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_row([online], |r| r.get::<_, String>(0))
+                    .optional()
+            })
+            .ok()
+            .flatten();
+        let there = |path: String| Some(PathBuf::from(path)).filter(|path| path.is_file());
+        (copy.and_then(there)).or_else(|| there(sync::locate(&conn, &track.into())?))
     }
 
     /// `track` as the library has it, if it does: a file here, a linked

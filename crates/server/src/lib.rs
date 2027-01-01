@@ -20,11 +20,11 @@ mod links;
 mod listen;
 mod live;
 mod mpd;
+mod online;
 mod online_art;
 mod pairing;
 pub mod playback;
 mod resolver;
-mod saves;
 mod servers;
 pub mod settings;
 mod sync;
@@ -129,8 +129,7 @@ pub async fn bind(
     let app = app(live, config);
     let (tunnels, tunnelled) = tunnel::serve(app.clone());
     if let Some(library) = &library {
-        tokio::spawn(downloads::run(library.clone(), pairing.clone()));
-        tokio::spawn(saves::run(
+        tokio::spawn(downloads::run(
             library.clone(),
             pairing.clone(),
             sources.clone(),
@@ -620,15 +619,17 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         });
     }
     let library = state.library.clone().ok_or("this engine has no library")?;
-    if let LibraryQuery::SaveAsFiles { songs } = &query {
-        let mut from = songs.iter().filter_map(library::saves::stream_of);
-        if let Some((source, _)) = from.find(|(source, _)| !state.sources.saves(source)) {
-            return Err(format!("songs from {source} can't be saved as files"));
-        }
+    if let LibraryQuery::OnlyHere { paths } = query {
+        let sources = state.sources.clone();
+        let asked =
+            tokio::task::spawn_blocking(move || online::only_here(&library, &sources, &paths));
+        let paths = asked.await.map_err(|e| e.to_string())?;
+        return Ok(QueryResult::OnlyHere {
+            paths: paths.map_err(|e| e.to_string())?,
+        });
     }
     // Covers found online are known only till the engine stops: keep added songs' now.
     let added: Vec<_> = match &query {
-        LibraryQuery::SaveAsFiles { songs } => songs.iter().map(|s| &s.track).collect(),
         LibraryQuery::AddStreamed { songs } => songs.iter().map(|s| &s.track).collect(),
         LibraryQuery::ImportPlaylist { songs, .. } => songs.iter().map(|s| &s.track).collect(),
         _ => Vec::new(),
@@ -752,7 +753,6 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::Playlists
             | LibraryQuery::PlaylistTracks { .. }
             | LibraryQuery::Downloaded
-            | LibraryQuery::Saves
             | LibraryQuery::Heard => None,
             // The host looks it up on the web, as it would play the songs.
             LibraryQuery::AlbumOnline { .. }
@@ -774,8 +774,7 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::WrongMatch { .. }
             | LibraryQuery::AddStreamed { .. }
             | LibraryQuery::RemoveStreamed { .. }
-            | LibraryQuery::SaveAsFiles { .. }
-            | LibraryQuery::CancelSaves { .. }
+            | LibraryQuery::OnlyHere { .. }
             | LibraryQuery::ImportPlaylist { .. }
             | LibraryQuery::CreatePlaylist { .. }
             | LibraryQuery::RenamePlaylist { .. }

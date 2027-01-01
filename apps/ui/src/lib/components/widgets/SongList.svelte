@@ -15,8 +15,7 @@
   import { menu, runItem } from '../../contextMenu.svelte';
   import { playTracks, queueTracks, trackMenu } from '../../menus';
   import { starsLabel, starsOf } from '../../ratings';
-  import { joinPicking, toSave, type AlsoPicked, type Picking } from '../../picking';
-  import { sourcesOf } from '../../saves.svelte';
+  import { joinPicking, type AlsoPicked, type Picking } from '../../picking';
   import { addPicked, pickedStreams } from '../../streamed';
   import type { StreamedSong } from '../../protocol/StreamedSong';
   import type { TrackRef } from '../../protocol/TrackRef';
@@ -208,7 +207,6 @@
       tracks: chosen,
       toggleAll,
       adds: streams.length ? () => streams : undefined,
-      sources: sourcesOf(chosen()),
       remove: onremove && remove,
       done: () => (selecting = false),
     };
@@ -457,7 +455,7 @@
         {#if playlists.canAdd(chosen()) || (also?.count && engine.can('library'))}
           <button aria-haspopup="menu" onclick={addToPlaylist}>Add to playlist…</button>
         {/if}
-        {#each [...(also?.count ? [] : downloads.songItems(chosen())), ...downloads.saves.items(() => toSave(picking), picking.sources)] as item (item.label)}
+        {#each also?.count ? [] : downloads.songItems(chosen(), streams) as item (item.label)}
           <button disabled={!picked.size} aria-haspopup={item.items ? 'menu' : undefined} onclick={(e) => (runItem(item, e), item.items || (selecting = false))}>{item.label}</button>
         {/each}
         {#if onremove}

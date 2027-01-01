@@ -13,10 +13,11 @@
   import { launcherItems } from '../../launcher';
   import { NO_FILTER, type LibraryTracks, type Shown } from '../../library.svelte';
   import { libraryMenu, playRowsFrom } from '../../menus';
+  import { albumOf } from '../../downloads.svelte';
   import type { Downloadable } from '../../protocol/Downloadable';
   import type { TrackFilter } from '../../protocol/TrackFilter';
   import { albumLine, matches } from '../../songs';
-  import { addStreamed, removeItems, removeStreamed, streamedSong, withMissing, type AlbumRow } from '../../streamed';
+  import { addStreamed, removeItems, removeStreamed, streamedFrom, withMissing, type AlbumRow } from '../../streamed';
   import { addedNote, editionLabel, releaseRemovable, releaseRows } from '../../albumPage';
   import { plain } from '../../artistPage';
   import type { AlbumPage } from '../../protocol/AlbumPage';
@@ -273,20 +274,28 @@
   const first = $derived(rows[0]);
   const pageCloud = $derived(page ? pageMark(rows.map((r) => r.details), engine.linked) : null);
   /** The page's album or playlist as a member of the Downloaded group, and, with songs elsewhere or in the group, its Download or Remove download. */
-  // An album online's is the library album its songs join once added (album artist and title, as the library keys it).
+  // An album online's is the library's it has songs of, else the one its songs join once added (as the library keys it).
+  const joins = $derived(release ? `${release.artist}\u001f${release.title}` : '');
+  const owned = $derived(rows.find((r) => r.details)?.details);
   const member: Downloadable | null = $derived(
     view.kind === 'album'
       ? { kind: 'album', album: view.key }
       : view.kind === 'playlist'
         ? { kind: 'playlist', id: view.id }
         : view.kind === 'release' && release
-          ? { kind: 'album', album: `${release.artist}\u001f${release.title}` }
+          ? { kind: 'album', album: owned ? albumOf(owned) : joins }
           : null,
   );
-  /** Whether the page offers Download: an album online's would add the album first, then download it. */
-  // shortcut: an album online offers no Download, since downloads skip streamed songs; offer it once #384 saves them.
-  const downloadable = $derived(!!member && view.kind !== 'release' && (!!pageCloud || downloads.has(member)));
-  const download = $derived(member && downloadable ? downloads.items([member])[0] : undefined);
+  const from = $derived(rows.flatMap((r) => r.streamed?.track.source ?? streamedFrom(r.track) ?? []));
+  const downloadable = $derived(!!member && (!!pageCloud || downloads.has(member) || downloads.can(from)));
+  /** Download and its quality: an album online's songs join the library first, so the album is there to download. */
+  const downloadItems = $derived.by(() => {
+    if (!member || !downloadable) return [];
+    if (member.kind !== 'album') return downloads.items([member], from);
+    const adds = releaseMissing.length ? { key: joins, songs: async () => releaseMissing } : undefined;
+    return downloads.albumItems(member.album, from, adds);
+  });
+  const download = $derived(downloadItems[0]);
   /** Add to library on an album online: the songs a source streams, saying which no source has. */
   async function addRelease() {
     const nowhere = rows.filter((r) => r.error).length;
@@ -295,19 +304,13 @@
   /** Remove from library on an album online: the streamed songs Add put there (a repeat finds none left). */
   const releaseAdded = $derived(view.kind === 'release' ? releaseRemovable(rows) : []);
   const removeRelease = () => removeStreamed(engine, rows.flatMap((r) => (releaseAdded.includes(r.track.id) ? [r.track] : [])));
-  /** Download: an album online's songs join the library first, so the album is there to download. */
-  async function runDownload() {
-    if (view.kind === 'release' && releaseMissing.length && !(await addRelease())) return;
-    download?.run();
-  }
   // An album's or playlist's ⋮ sheet also holds the page's own actions.
   const pageItems = $derived<MenuItem[]>([
     ...(playlist
       ? playlists.menu(playlist, () => views.back()).filter((item) => item.label !== 'Play')
       : []),
     // Download quality (Download itself is the page's button).
-    ...(member && downloadable ? downloads.items([member]).slice(1) : []),
-    ...(view.kind === 'album' || view.kind === 'release' ? downloads.saves.items(all.map((r) => r.streamed ?? streamedSong(r.track))) : []),
+    ...downloadItems.slice(1),
     // An album's songs in the library (not the missing ones a source shows), the streamed of them to remove.
     ...(view.kind === 'album' ? removeItems(engine, rows.flatMap((r) => (r.details ? [r.track] : []))) : []),
   ]);
@@ -358,7 +361,7 @@
     {/if}
     {#if download && member}
       {@const on = downloads.has(member)}
-      <button class="tool" class:active={on} aria-pressed={on} aria-label="Download" title={download.label} onclick={runDownload}>
+      <button class="tool" class:active={on} aria-pressed={on} aria-label="Download" title={download.label} onclick={download.run}>
         <DownloadMark {member} />
       </button>
     {:else if pageCloud}

@@ -64,7 +64,7 @@ pub fn run(
                 shared.update(|s| s.error = Some(err.to_string()));
             }
             // A file scanned in may hold a song added from a stream.
-            if let Err(err) = crate::streamed::retire(&conn, &shared, None) {
+            if let Err(err) = crate::streamed::retire(&conn, &shared) {
                 tracing::warn!(%err, "can't retire streamed songs");
             }
             thumbs = missing_bar_thumbs(&shared, &conn);
@@ -126,12 +126,7 @@ fn rewatch(
     }
     let tx = tx.clone();
     let made = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        // A song being saved is written to all the while; its rename into place names the song too.
-        // An event without paths may stand for any that were lost.
-        let saving = |e: &notify::Event| {
-            !e.paths.is_empty() && e.paths.iter().all(|path| crate::saves::is_part(path))
-        };
-        if event.is_ok_and(|e| !e.kind.is_access() && !saving(&e)) {
+        if event.is_ok_and(|e| !e.kind.is_access()) {
             let _ = tx.send(Request::Changed);
         }
     });
@@ -147,7 +142,7 @@ fn rewatch(
     *watcher = Some(new);
 }
 
-pub(crate) fn mtime(meta: &fs::Metadata) -> i64 {
+fn mtime(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -222,6 +217,10 @@ pub(crate) fn scan(shared: &Shared, conn: &mut Connection) -> crate::Result<()> 
             let Some(path_str) = path.to_str().map(str::to_string) else {
                 continue;
             };
+            if shared.landing.lock().unwrap().contains(path) {
+                seen.insert(path_str);
+                continue;
+            }
             let Ok(meta) = entry.metadata() else { continue };
             let (size, mtime) = (meta.len() as i64, mtime(&meta));
             seen.insert(path_str.clone());
@@ -290,7 +289,7 @@ pub(crate) fn scan(shared: &Shared, conn: &mut Connection) -> crate::Result<()> 
     Ok(())
 }
 
-pub(crate) fn store(
+fn store(
     tx: &rusqlite::Transaction<'_>,
     path: &Path,
     path_str: &str,
@@ -433,7 +432,7 @@ fn set_hash(conn: &Connection, id: i64, path: &str, hash: &str) -> crate::Result
 /// is nothing left to do, or when a file has vanished (its drive was
 /// probably unplugged): hashing then waits for the next scan to sort out
 /// what is really missing.
-fn hash_next(shared: &Shared, conn: &Connection) -> bool {
+pub(crate) fn hash_next(shared: &Shared, conn: &Connection) -> bool {
     let next: Option<(i64, String)> = conn
         .query_row(
             "SELECT id, path FROM tracks WHERE audio_hash IS NULL AND missing = 0 AND device = '' ORDER BY id LIMIT 1",

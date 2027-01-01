@@ -828,9 +828,9 @@ pub struct SourceInfo {
     /// What it lets the user turn on and off.
     #[serde(default)]
     pub switches: Vec<SourceSwitch>,
-    /// Its songs can be saved as files ([`LibraryQuery::SaveAsFiles`]).
+    /// Its songs can be downloaded ([`LibraryQuery::SetDownloaded`]).
     #[serde(default)]
-    pub saves: bool,
+    pub downloads: bool,
 }
 
 /// How a source signs in ([`SourceChange::sign_in`]).
@@ -1528,24 +1528,12 @@ pub enum LibraryQuery {
     RemoveStreamed {
         paths: Vec<String>,
     },
-    /// Saves songs a source streams as files in a library folder, in the
-    /// background ([`LibraryStatus::saves`]): each is the library's like any
-    /// other file, in the place of its streamed song. Songs `local` with a path
-    /// `stream:<source>:<id>` are saved as the library has them; other library
-    /// songs, and those a file here holds, are left out. Safe to repeat: one
-    /// being saved goes on, one that failed is tried again. Answered by
-    /// [`QueryResult::Saving`].
-    SaveAsFiles {
-        songs: Vec<StreamedSong>,
-    },
-    /// Stops saving the songs at `paths` ([`Saving::path`]), and forgets those
-    /// that failed. Safe to repeat.
-    CancelSaves {
+    /// Which of the downloaded copies at `paths` are of online songs that can't
+    /// go back to streaming once deleted: no longer in the library, or no longer
+    /// at their source. Answered by [`QueryResult::OnlyHere`].
+    OnlyHere {
         paths: Vec<String>,
     },
-    /// The songs being saved and those that failed. Answered by
-    /// [`QueryResult::Saves`].
-    Saves,
     /// The songs of album `title` by `artist` as a source streams them, in
     /// album order; empty if no source has it, an error if none was found and
     /// a source couldn't be asked. `on` is where it is known to be
@@ -1655,9 +1643,9 @@ pub enum LibraryQuery {
     Downloaded,
     /// What the listener hears this moment, to the millisecond (#333).
     Heard,
-    /// Adds to or removes from the Downloaded group: linked engines' tracks
-    /// it takes in are downloaded here, and copies no member needs any more
-    /// deleted. Safe to repeat.
+    /// Adds to or removes from the Downloaded group: the linked engines' tracks
+    /// and online songs ([`SourceInfo::downloads`]) it takes in are downloaded
+    /// here, and copies no member needs any more deleted. Safe to repeat.
     /// Adding one already in sets its download quality: `None` follows the
     /// download quality setting. Where members overlap, a song comes at the
     /// highest any of them asks for; one already here at another quality is
@@ -1715,6 +1703,11 @@ pub struct DownloadStatus {
     pub folder: String,
     /// Tracks still to download.
     pub waiting: u32,
+    /// The online songs (`stream:<source>:<id>`) whose source said it can't
+    /// send them (it no longer has them): not waited for, though asked for
+    /// again now and then.
+    #[serde(default)]
+    pub unavailable: Vec<String>,
     /// The auto-fill's cap in megabytes ([`LibraryQuery::SetDownloadAuto`]);
     /// `None`: off.
     #[serde(default)]
@@ -1734,39 +1727,11 @@ pub struct DownloadStatus {
     pub sent: u64,
 }
 
-/// How saving songs as files is going ([`LibraryQuery::SaveAsFiles`]).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct SaveStatus {
-    /// Songs still to save.
-    pub waiting: u32,
-    /// Songs that couldn't be saved, till tried again or cancelled.
-    pub failed: u32,
-    /// The one being fetched now.
-    pub fetching: Vec<Fetching>,
-    /// Why it is waiting to try again (no connection).
-    pub error: Option<String>,
-    /// Bumped whenever what [`LibraryQuery::Saves`] lists changes.
-    #[ts(type = "number")]
-    pub revision: u64,
-}
-
-/// A song being saved as a file, or that couldn't be.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct Saving {
-    /// `stream:<source>:<id>`, whether or not the library has it as a streamed song.
-    pub path: String,
-    pub song: StreamedSong,
-    /// Why it couldn't be saved.
-    pub error: Option<String>,
-}
-
-/// A track downloading or being saved now and how far it is.
+/// A track downloading now and how far it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Fetching {
-    /// Its path: `remote:<engine>:<id>`, or [`Saving::path`].
+    /// Its row's path, `remote:<engine>:<id>` or `stream:<source>:<id>`.
     pub source: String,
     /// How much of it is here, in percent.
     pub percent: u8,
@@ -1779,14 +1744,9 @@ pub enum QueryResult {
     Status {
         status: LibraryStatus,
     },
-    /// [`LibraryQuery::SaveAsFiles`]: how many of the songs are to be saved,
-    /// and the folder they go in.
-    Saving {
-        songs: u32,
-        folder: String,
-    },
-    Saves {
-        saves: Vec<Saving>,
+    /// Those of the paths asked about ([`LibraryQuery::OnlyHere`]).
+    OnlyHere {
+        paths: Vec<String>,
     },
     Downloaded {
         members: Vec<DownloadMember>,
@@ -2005,8 +1965,6 @@ pub struct LibraryStatus {
     pub error: Option<String>,
     #[serde(default)]
     pub downloads: DownloadStatus,
-    #[serde(default)]
-    pub saves: SaveStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -16,7 +16,7 @@ import type { Playlists } from './playlists.svelte';
 import type { RatingStyle } from './ratings';
 import type { SongListData } from './sources.svelte';
 import { sourcesItem } from './songSources';
-import { addStreamed, pickedOnline, pickedStreams, removeItems, skippedNote, streamedFrom, streamedSong, type AlbumRow } from './streamed';
+import { addStreamed, pickedStreams, removeItems, skippedNote, streamedFrom, type AlbumRow } from './streamed';
 import { toasts } from './toast.svelte';
 
 async function copy(text: string) {
@@ -154,17 +154,16 @@ export function trackMenu(
       ...playItem(engine, () => playTracks(engine, tracks)),
       ...queueItems(engine, tracks),
       ...playlists.addItems(tracks, pickedStreams(data.streamed, view.browse.picked)),
-      ...downloads.songItems(tracks),
-      ...downloads.saves.items(pickedOnline(data.streamed, view.browse.picked)),
+      ...downloads.songItems(tracks, pickedStreams(data.streamed, view.browse.picked)),
       ...markItems(engine, library, style, tracks),
-      ...removeItems(engine, tracks),
+      ...removeItems(engine, downloads.removable(tracks)),
     ];
   }
   // A song its album lacks, which a source streams (#376): not the library's till added.
   const online = data.streamed?.(i);
   if (online) {
     const add = engine.can('library') ? [{ label: 'Add to library', run: () => addStreamed(engine, [online]) }] : [];
-    return [...playItem(engine, () => data.play(i)), ...queueItems(engine, [track]), ...add, ...downloads.saves.items([online]), ...playlists.addItems([track], [online]), ...copyItems(track)];
+    return [...playItem(engine, () => data.play(i)), ...queueItems(engine, [track]), ...add, ...downloads.songItems([], [online]), ...playlists.addItems([track], [online]), ...copyItems(track)];
   }
   // A song nothing plays (an album page online's): only its name to copy.
   if (data.error?.(i) && !data.details?.(i)) return copyItems(track);
@@ -173,11 +172,10 @@ export function trackMenu(
     ...playItem(engine, () => data.play(i)),
     ...queueItems(engine, [track]),
     ...playlists.addItems([track]),
-    // Streamed songs have no file to copy.
-    ...(streamed ? downloads.saves.items([streamedSong(track)]) : downloads.songItems([track])),
+    ...downloads.songItems([track]),
     ...markItems(engine, library, style, [track], data.details?.(i)),
   ];
-  items.push(...removeItems(engine, [track]));
+  items.push(...removeItems(engine, downloads.removable([track])));
   if (track.album) {
     const artist = data.details?.(i)?.album_artist ?? track.artist ?? '';
     const key = albumKey({ ...track, artist });
@@ -191,13 +189,12 @@ export function trackMenu(
 }
 
 /** The menu of an entry under Up next: one in the queue (`queued`) or coming from the context. */
-export function queueMenu(engine: EngineClient, downloads: Downloads, item: QueueItem, queued: boolean, openArtist?: (name: string) => void): MenuItem[] {
+export function queueMenu(engine: EngineClient, item: QueueItem, queued: boolean, openArtist?: (name: string) => void): MenuItem[] {
   const { track } = item;
   const items = playItem(engine, () => engine.run({ type: 'play_item', item_id: item.id }));
   if (queued && engine.can('queue')) items.push({ label: 'Remove from queue', run: () => engine.run({ type: 'remove_item', item_id: item.id }) });
   else if (engine.owns(item.id)) items.push({ label: 'Remove my song', run: () => void engine.jam({ type: 'remove_own', item_id: item.id }) });
   else if (!engine.guest) items.push(...queueItems(engine, [track]));
-  items.push(...downloads.saves.items([streamedSong(track)]));
   items.push(...artistItem(openArtist, track.artist));
   if (track.source === 'local' && !streamedFrom(track) && inDesktop()) items.push({ label: 'Show in folder', run: () => showInFolder(track.id) });
   const sources = sourcesItem(engine, track);
@@ -208,7 +205,7 @@ export function queueMenu(engine: EngineClient, downloads: Downloads, item: Queu
 /**
  * The menu of an album card, or of `count` picked albums. `tracks` fetches
  * the tracks the menu acts on, `streamed` says some of them are streamed, and
- * `download` is the albums' items from `Downloads` and its `saves`.
+ * `download` is the albums' items from `Downloads`.
  */
 export function albumMenu(
   engine: EngineClient,
