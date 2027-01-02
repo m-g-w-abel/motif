@@ -217,6 +217,10 @@ pub(crate) fn scan(shared: &Shared, conn: &mut Connection) -> crate::Result<()> 
             let Some(path_str) = path.to_str().map(str::to_string) else {
                 continue;
             };
+            if shared.landing.lock().unwrap().contains(path) {
+                seen.insert(path_str);
+                continue;
+            }
             let Ok(meta) = entry.metadata() else { continue };
             let (size, mtime) = (meta.len() as i64, mtime(&meta));
             seen.insert(path_str.clone());
@@ -428,7 +432,7 @@ fn set_hash(conn: &Connection, id: i64, path: &str, hash: &str) -> crate::Result
 /// is nothing left to do, or when a file has vanished (its drive was
 /// probably unplugged): hashing then waits for the next scan to sort out
 /// what is really missing.
-fn hash_next(shared: &Shared, conn: &Connection) -> bool {
+pub(crate) fn hash_next(shared: &Shared, conn: &Connection) -> bool {
     let next: Option<(i64, String)> = conn
         .query_row(
             "SELECT id, path FROM tracks WHERE audio_hash IS NULL AND missing = 0 AND device = '' ORDER BY id LIMIT 1",

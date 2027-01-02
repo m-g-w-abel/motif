@@ -200,6 +200,12 @@
     if (!songs.length && failed.length) throw failed[0];
     return songs;
   }
+  /** An album's Download: what it lacks as `release` streams it joins the library first. */
+  function downloadCard({ album, release, ...card }: AlbumPick) {
+    const online = `${artistName}\u001f${card.title}`;
+    const from = [...(album?.sources ?? []), ...(release?.on.map((at) => at.source) ?? [])];
+    return downloads.albumItems(album?.key ?? online, from, release && { key: online, songs: () => streamsOf({ ...card, release }) });
+  }
   const also = $derived.by((): AlsoPicked => {
     const picks = ordered(pickedAlbums);
     const skipped = new Set<AlbumPick>();
@@ -244,10 +250,10 @@
     const card = releaseCard(release, mark);
     const mine = mark.kind === 'owned' || mark.kind === 'partly' ? mark.album : null;
     const remove = mine ? removeItems(engine, () => songsOf([albumCard(mine)]), mine.streamed) : [];
-    if (!card?.release) return [...open, ...remove];
+    if (!card?.release) return [...open, ...(card ? downloadCard(card) : []), ...remove];
     const items: MenuItem[] = [{ label: 'Play', run: () => void playCard(card) }, ...open];
     if (engine.can('library')) items.push({ label: 'Add to library', run: () => void addPicked(engine, streamsOf(card)) });
-    return [...items, ...remove];
+    return [...items, ...downloadCard(card), ...remove];
   }
   const markLabel = (mark: Mark) =>
     mark.kind === 'owned' ? 'In your library' : mark.kind === 'partly' ? `${mark.have}/${mark.of} in your library` : mark.kind === 'streamable' ? 'Streams' : 'Nowhere to play';
@@ -350,7 +356,7 @@
                   title: album.title || 'Unknown album',
                   line: `${album.tracks} ${album.tracks === 1 ? 'song' : 'songs'}${album.year ? ` · ${album.year}` : ''}`,
                   art: album.art,
-                  items: () => albumMenu(engine, album, () => void playCard(albumCard(album)), () => songsOf([albumCard(album)]), 1, undefined, downloads.items([{ kind: 'album', album: album.key }])),
+                  items: () => albumMenu(engine, album, () => void playCard(albumCard(album)), () => songsOf([albumCard(album)]), 1, undefined, downloadCard(albumCard(album))),
                   onclick: () => openMine(album),
                 })}
               </li>

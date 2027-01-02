@@ -21,6 +21,8 @@ export interface Picking {
   toggleAll: () => void;
   /** The picks as members of the Downloaded group, when they aren't songs (picked albums or playlists). */
   members?: () => Downloadable[];
+  /** The sources the songs of `members` stream from, where known: some can be downloaded. */
+  sources?: string[];
   /** Add to library: the picks' songs the library lacks, which a source streams; absent when it has them all. */
   adds?: () => StreamedSong[] | Promise<StreamedSong[]>;
   /** The titles of picked albums no songs were found for online; known once `tracks` or `adds` have come. */
@@ -80,7 +82,7 @@ export function keyPicking(
   picked: Selection<string>,
   count: number,
   songs: (keys: string[]) => Promise<TrackRef[]>,
-  rest: Pick<Picking, 'toggleAll' | 'done' | 'members'>,
+  rest: Pick<Picking, 'toggleAll' | 'done' | 'members' | 'sources'>,
 ): Picking {
   return { count: picked.size, all: !!count && picked.size === count, tracks: () => songs(ordered(picked)), ...rest };
 }

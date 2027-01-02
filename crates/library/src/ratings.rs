@@ -89,7 +89,7 @@ impl Library {
                 let Some(track) = sync::track_at(&tx, path)? else {
                     continue;
                 };
-                let key = track.hash.clone().unwrap_or_else(|| path.clone());
+                let key = sync::hash_of(&tx, path)?.unwrap_or_else(|| path.clone());
                 let (op, old) = (op(track), marks(&tx, &key)?);
                 if sync::marked(&op, old) != old {
                     changed |= sync::record(&tx, &device, op, Some(path))?;

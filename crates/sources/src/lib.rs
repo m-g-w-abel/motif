@@ -13,6 +13,7 @@ mod links;
 mod online;
 mod radio;
 mod ranged;
+mod save;
 mod servers;
 mod tone;
 mod youtube;
@@ -39,6 +40,7 @@ pub use addon::{COMPANION_PAGE, Companion, set_companion};
 pub use artist::ArtistFound;
 pub use links::Links;
 pub use online::{MusicBrainz, NoPicture, is_link};
+pub use save::{Fetch, NotSaved, SongFile};
 pub use servers::ID as SERVER;
 pub use tone::Tone;
 pub use youtube::YouTube;
@@ -275,9 +277,18 @@ pub trait Source: Send + Sync + 'static {
     /// The host this source is one of, told once it exists.
     fn attach(&self, _host: &Sources) {}
 
-    /// Saves song `id` as a file at `to`, where the site allows it.
-    fn save(&self, _id: &str, _to: &Path, _secret: Option<&str>) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+    /// Whether its songs can be downloaded: only where the site allows it.
+    fn downloads(&self) -> bool {
+        false
+    }
+
+    /// Song `id`'s file to download, the best there is, if it
+    /// [`Source::downloads`]. [`Fetch`] does the fetching.
+    fn song_file(&self, _id: &str, _secret: Option<&str>) -> Result<SongFile, String> {
+        Err(format!(
+            "{} doesn't let its songs be downloaded",
+            self.name()
+        ))
     }
 }
 
@@ -771,6 +782,7 @@ impl Sources {
                         user,
                         error: saved.errors.get(id).cloned(),
                         switches,
+                        downloads: source.downloads(),
                     }
                 })
                 .collect();

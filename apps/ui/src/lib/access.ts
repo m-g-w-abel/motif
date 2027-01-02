@@ -82,6 +82,7 @@ const QUERY_SCOPES: Record<LibraryQuery['type'], Scope | null> = {
   set_downloaded: 'library',
   set_download_folder: 'library',
   set_download_auto: 'library',
+  only_here: 'library',
 };
 
 export const queryScope = (query: LibraryQuery): Scope | null => QUERY_SCOPES[query.type];

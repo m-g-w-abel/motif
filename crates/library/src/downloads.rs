@@ -3,17 +3,33 @@
 //! copies Motif downloaded, in `downloads`. The group is this device's own
 //! and isn't synced. Members are matched against the library each time, so
 //! a playlist's edits and an artist's later albums follow; the server
-//! fetches the linked engines' tracks they take in ([`Library::download_plan`])
-//! and deletes copies no member needs any more. Only copies listed in
-//! `downloads` are ever deleted, never the user's own files.
+//! fetches the linked engines' tracks and online songs they take in
+//! ([`Library::download_plan`]) and deletes copies no member needs any more.
+//! Only copies listed in `downloads` are ever deleted, never the user's own files.
+//!
+//! A linked engine's track and its copy are one song by their audio hash. An
+//! online song (streamed.rs) has no audio to hash, so once downloaded it and
+//! its copy go by its path in that place: marks, plays and playlist entries
+//! stay with it as the copy comes and goes. That hash means nothing to other
+//! engines, and never leaves this one (`sync::track_at`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use lofty::{
+    config::WriteOptions,
+    file::{AudioFile, TaggedFileExt},
+    prelude::{Accessor, ItemKey},
+    probe::Probe,
+    tag::{Tag, TagType},
+};
 use protocol::{DownloadMember, DownloadStatus, Downloadable, Fetching, Quality, QueryResult};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{Error, Library, Result, db};
+use crate::{
+    Error, Library, Result, db,
+    streamed::{self, STREAM},
+};
 
 pub(crate) const SCHEMA: &str = "
     -- `key`: a playlist's id, an album key, an artist's name, a track's
@@ -21,18 +37,20 @@ pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS download_members (
         kind TEXT NOT NULL, key TEXT NOT NULL, hash TEXT, PRIMARY KEY (kind, key)
     );
-    -- A copy Motif downloaded: its file here, the catalog row it came from
-    -- (`remote:<engine>:<id>`) and that track's audio hash, which the copy
-    -- takes (an Opus copy hashes differently).
+    -- A copy Motif downloaded: its file here, the row it came from
+    -- (`remote:<engine>:<id>` or `stream:<source>:<id>`) and that track's audio
+    -- hash, which the copy takes (an Opus copy hashes differently).
     CREATE TABLE IF NOT EXISTS downloads (path TEXT PRIMARY KEY, source TEXT NOT NULL, hash TEXT);
+    -- What a streamed song's file is at its source, known once it was downloaded.
+    CREATE TABLE IF NOT EXISTS stream_files (path TEXT PRIMARY KEY, codec TEXT, bitrate INTEGER);
     -- A song taken out of a member that takes it in: its catalog row and audio.
     CREATE TABLE IF NOT EXISTS download_excluded (path TEXT PRIMARY KEY, hash TEXT);
 ";
 
-/// A linked engine's track to download.
+/// A linked engine's track or an online song to download.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wanted {
-    /// Its catalog row's path, `remote:<engine>:<id>`.
+    /// Its row's path, `remote:<engine>:<id>` or `stream:<source>:<id>`.
     pub source: String,
     pub hash: Option<String>,
     /// Where to save it in the download folder, without an extension:
@@ -44,7 +62,8 @@ pub struct Wanted {
     pub bitrate: Option<u32>,
     pub length: Option<std::time::Duration>,
     /// What to fetch it as: the highest its members ask for, or the
-    /// original where encoding it would gain nothing.
+    /// original where encoding it would gain nothing. An online song's format
+    /// is only known once it was downloaded: until then, what is asked for.
     pub quality: Quality,
 }
 
@@ -95,6 +114,12 @@ impl Transfers {
 }
 
 impl Wanted {
+    /// The source an online song is at, and its id there.
+    pub fn online(&self) -> Option<(String, String)> {
+        let at = streamed::at(&self.source)?;
+        Some((at.source.as_str().into(), at.id.as_str().into()))
+    }
+
     /// The extension of a copy of the original file.
     pub fn extension(&self) -> String {
         let codec = self.codec.as_deref().unwrap_or_default();
@@ -110,6 +135,9 @@ impl Wanted {
         }
     }
 }
+
+/// A copy's path, and the source and id of the online song it is of ([`Library::online_copies`]).
+pub type OnlineCopy = (String, Option<(String, String)>);
 
 /// What downloading the Downloaded group takes now.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -132,7 +160,9 @@ struct Matched {
 }
 
 const MATCHED: &str = "tracks.path, tracks.device, nullif(tracks.audio_hash, ''), tracks.missing,
-    coalesce(album_artist, artist), album, disc_no, track_no, title, codec, bitrate, duration_ms";
+    coalesce(album_artist, artist), album, disc_no, track_no, title,
+    coalesce(codec, (SELECT f.codec FROM stream_files f WHERE f.path = tracks.path)),
+    coalesce(bitrate, (SELECT f.bitrate FROM stream_files f WHERE f.path = tracks.path)), duration_ms";
 
 fn matched(r: &Row) -> rusqlite::Result<Matched> {
     let part = |i: usize| -> rusqlite::Result<String> {
@@ -236,6 +266,9 @@ fn higher(a: Quality, b: Quality) -> Quality {
 
 /// What `track` comes as at `quality`: the original if encoding it gains nothing.
 fn effective(track: &Matched, quality: Quality) -> Quality {
+    if track.device == STREAM && track.codec.is_none() {
+        return quality;
+    }
     match crate::transcode::plan(track.codec.as_deref(), track.bitrate, quality) {
         Some(_) => quality,
         None => Quality::Original,
@@ -329,7 +362,7 @@ fn tracks_of(conn: &Connection, member: &Downloadable, hash: Option<&str>) -> Re
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// The linked engines' most played tracks that fit in `cap` bytes, most
+/// The linked engines' (not online) most played tracks that fit in `cap` bytes, most
 /// played first: none a member takes in (`manual`), nor one the user has a
 /// file of. Copies already downloaded count against the cap, those whose
 /// engine is gone too.
@@ -344,6 +377,7 @@ fn auto_fill(
         "WITH counts AS (SELECT hash, count(*) AS n FROM plays WHERE hash != '' GROUP BY hash)
          SELECT {MATCHED}, duration_ms, size FROM counts JOIN tracks ON tracks.audio_hash = counts.hash
          WHERE (tracks.device != '' OR tracks.path IN (SELECT path FROM downloads))
+         AND counts.hash NOT GLOB 'stream:*'
          AND tracks.missing = 0 AND NOT EXISTS (
              SELECT 1 FROM tracks mine WHERE mine.audio_hash = counts.hash AND mine.device = ''
              AND mine.missing = 0 AND mine.path NOT IN (SELECT path FROM downloads))
@@ -535,7 +569,8 @@ impl Library {
         Ok(())
     }
 
-    /// The linked engines' tracks the Downloaded group takes in that aren't
+    /// The linked engines' tracks and online songs (of sources that can send
+    /// them, [`Library::set_downloadable`]) the Downloaded group takes in that aren't
     /// here at the quality asked for, and the copies Motif downloaded that no
     /// member needs any more. `default` is the download quality setting: the
     /// auto-fill's and that of members without their own. A song several
@@ -589,13 +624,16 @@ impl Library {
             }
             Ok(false)
         };
+        let downloadable = self.shared.downloadable.lock().unwrap().clone();
+        let can_be_had = |path: &str| {
+            streamed::at(path).is_none_or(|at| downloadable.contains(at.source.as_str()))
+        };
         let mut plan = Plan::default();
         let mut taken = std::collections::HashSet::new();
         for track in &all {
-            // Streamed songs aren't another engine's to copy.
             if track.device.is_empty()
-                || track.device == crate::streamed::STREAM
                 || track.missing
+                || !can_be_had(&track.path)
                 || !taken.insert(key(track))
             {
                 continue;
@@ -625,11 +663,39 @@ impl Library {
         })?;
         for copy in copies {
             let (path, source, hash) = copy?;
-            if !needed(&path, &source, &hash) {
+            // The user has their own file of an online song's now ([`source_retired`]).
+            let own = conn
+                .prepare_cached(
+                    "SELECT 1 FROM tracks WHERE path = ?1 AND device = '' AND missing = 0
+                     AND path NOT IN (SELECT path FROM downloads)",
+                )?
+                .exists([&source])?;
+            if own || !needed(&path, &source, &hash) {
                 plan.remove.push(path.into());
             }
         }
         Ok(plan)
+    }
+
+    /// Those of `paths` that are downloaded copies of online songs, each with
+    /// the source and the song's id there; `None`: the library no longer has
+    /// the song, so it can't go back to streaming.
+    pub fn online_copies(&self, paths: &[String]) -> Result<Vec<OnlineCopy>> {
+        let conn = self.db();
+        let mut copies = conn.prepare(
+            "SELECT source, EXISTS (SELECT 1 FROM tracks WHERE tracks.path = source AND device = 'stream')
+             FROM downloads WHERE path = ?1 AND source GLOB 'stream:*'",
+        )?;
+        let mut found = Vec::new();
+        for path in paths {
+            let of = |r: &Row| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?));
+            if let Some((source, there)) = copies.query_row([path], of).optional()? {
+                let at = streamed::at(&source).filter(|_| there);
+                let at = at.map(|at| (at.source.as_str().into(), at.id.as_str().into()));
+                found.push((path.clone(), at));
+            }
+        }
+        Ok(found)
     }
 
     /// The artwork key of the catalog row `source`, if it shows any.
@@ -708,14 +774,33 @@ impl Library {
         let text = path
             .to_str()
             .ok_or_else(|| Error::Other("file name is not UTF-8".into()))?;
+        let mut hash = wanted.hash.clone();
+        if streamed::at(&wanted.source).is_some() {
+            let tx = db::write_tx(&conn)?;
+            // It goes by its path from now on, as its copy does.
+            let there = tx.execute(
+                "UPDATE tracks SET audio_hash = path WHERE path = ?1 AND device = ?2",
+                [&wanted.source, STREAM],
+            )?;
+            if there == 0 {
+                let _ = std::fs::remove_file(path);
+                return Err(Error::Other("it is no longer in the library".into()));
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO stream_files (path, codec, bitrate) VALUES (?1, ?2, ?3)",
+                params![wanted.source, wanted.codec, wanted.bitrate],
+            )?;
+            tx.commit()?;
+            hash = Some(wanted.source.clone());
+        }
         conn.execute(
             "INSERT OR REPLACE INTO downloads (path, source, hash, quality) VALUES (?1, ?2, ?3, ?4)",
-            params![text, wanted.source, wanted.hash, quality_text(wanted.quality)],
+            params![text, wanted.source, hash, quality_text(wanted.quality)],
         )?;
         // The copies it replaces (at another quality), kept playing until now.
         let replaced: Vec<String> = conn
             .prepare("SELECT path FROM downloads WHERE (source = ?1 OR hash = ?2) AND path != ?3")?
-            .query_map(params![wanted.source, wanted.hash, text], |r| r.get(0))?
+            .query_map(params![wanted.source, hash, text], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let roots = db::roots(&conn)?;
         if !roots.iter().any(|root| path.starts_with(root)) {
@@ -788,6 +873,30 @@ impl Library {
         Ok(())
     }
 
+    /// The online songs the source can't send, as [`DownloadStatus::unavailable`] has them.
+    pub fn set_download_unavailable(&self, sources: Vec<String>) {
+        self.shared.status.send_if_modified(|s| {
+            let changed = s.downloads.unavailable != sources;
+            s.downloads.unavailable = sources;
+            changed
+        });
+    }
+
+    /// The streaming sources whose songs can be downloaded now; those of
+    /// others are left out of every plan.
+    pub fn set_downloadable(&self, sources: impl IntoIterator<Item = String>) {
+        *self.shared.downloadable.lock().unwrap() = sources.into_iter().collect();
+    }
+
+    /// Keeps the scanner off the file about to be put at `path` while the
+    /// answer lives, which is till [`Library::add_download`] has noted it: a
+    /// copy of an online song scanned before would pass for the user's own
+    /// file and end the song's streaming, here and on every linked engine.
+    pub fn landing(&self, path: &Path) -> Landing {
+        self.shared.landing.lock().unwrap().insert(path.into());
+        Landing(self.clone(), path.into())
+    }
+
     /// Says how downloading is going.
     pub fn set_download_status(&self, waiting: u32, error: Option<String>) {
         let folder = folder_as_set(&self.db()).to_string_lossy().into_owned();
@@ -797,11 +906,13 @@ impl Library {
             error,
             auto_mb: self.download_auto(),
             fetching: Vec::new(),
+            unavailable: Vec::new(),
             received: 0,
             sent: 0,
         };
         self.shared.status.send_if_modified(|s| {
             now.fetching = std::mem::take(&mut s.downloads.fetching);
+            now.unavailable = std::mem::take(&mut s.downloads.unavailable);
             (now.received, now.sent) = (s.downloads.received, s.downloads.sent);
             let changed = s.downloads != now;
             s.downloads = now;
@@ -844,6 +955,55 @@ impl Library {
             true
         });
     }
+}
+
+/// A file on its way into the download folder ([`Library::landing`]).
+pub struct Landing(Library, PathBuf);
+
+impl Drop for Landing {
+    fn drop(&mut self) {
+        self.0.shared.landing.lock().unwrap().remove(&self.1);
+    }
+}
+
+/// The codec and bitrate (kb/s) of `file`, going by its contents.
+pub fn format_of(file: &Path) -> (Option<String>, Option<u32>) {
+    let tags = crate::tags::read(file);
+    (tags.codec, tags.bitrate)
+}
+
+/// Writes `tags` (Vorbis comments, as [`Library::download_tags`] gives them)
+/// into `file` over what it says itself, whatever its format: the copy goes
+/// in the album its song is in. Its other tags, and a picture it has, stay.
+pub fn write_tags(file: &Path, tags: &[(String, String)]) -> Result<()> {
+    let failed = |err: &dyn std::fmt::Display| Error::Other(format!("can't write its tags: {err}"));
+    // By its contents: a file on its way may have no extension to go by.
+    let probe = Probe::open(file)
+        .and_then(|probe| Ok(probe.guess_file_type()?))
+        .map_err(|e| failed(&e))?;
+    let mut tagged = probe.read().map_err(|e| failed(&e))?;
+    let kind = tagged.primary_tag_type();
+    if tagged.primary_tag().is_none() {
+        tagged.insert_tag(Tag::new(kind));
+    }
+    let tag = tagged
+        .primary_tag_mut()
+        .ok_or_else(|| failed(&"this format has none"))?;
+    // Left as the file has them, they'd put it in another album than the song's.
+    tag.remove_key(ItemKey::AlbumTitle);
+    tag.remove_key(ItemKey::AlbumArtist);
+    for (name, value) in tags {
+        if name == "DATE" {
+            if let Ok(date) = value.parse() {
+                tag.set_date(date);
+            }
+        } else if let Some(key) = ItemKey::from_key(TagType::VorbisComments, name) {
+            tag.insert_text(key, value.clone());
+        }
+    }
+    tagged
+        .save_to_path(file, WriteOptions::default())
+        .map_err(|e| failed(&e))
 }
 
 /// An Opus file in the download folder that no download is noted for.
@@ -1081,6 +1241,47 @@ pub(crate) fn repoint_by_case(conn: &Connection) -> rusqlite::Result<usize> {
     Ok(moved)
 }
 
+/// The streamed song at `path` ended, as `held` (a linked engine's track or
+/// the user's own file, with audio `hash`) is the same song: its copies are
+/// that one's from now on, and so is its place in the group. A file of the
+/// user's needs neither; the next plan deletes the copies.
+pub(crate) fn source_retired(
+    conn: &Connection,
+    path: &str,
+    held: &str,
+    hash: Option<&str>,
+) -> Result<()> {
+    let own = conn
+        .prepare_cached("SELECT 1 FROM tracks WHERE path = ?1 AND device = ''")?
+        .exists([held])?;
+    if !own {
+        conn.execute(
+            "INSERT OR IGNORE INTO download_members (kind, key, hash, quality)
+             SELECT kind, ?2, ?3, quality FROM download_members WHERE kind = 'track' AND key = ?1",
+            params![path, held, hash],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO download_excluded (path, hash)
+             SELECT ?2, ?3 FROM download_excluded WHERE path = ?1",
+            params![path, held, hash],
+        )?;
+    }
+    conn.execute(
+        "DELETE FROM download_members WHERE kind = 'track' AND key = ?1",
+        [path],
+    )?;
+    conn.execute("DELETE FROM download_excluded WHERE path = ?1", [path])?;
+    conn.execute("DELETE FROM stream_files WHERE path = ?1", [path])?;
+    conn.execute(
+        "UPDATE downloads SET source = ?2, hash = NULL WHERE source = ?1",
+        [path, held],
+    )?;
+    match hash {
+        Some(hash) => source_hashed(conn, held, hash),
+        None => Ok(()),
+    }
+}
+
 /// Once the linked engine's row `source` has its audio `hash`, the copies
 /// downloaded from it before it had one take it too, in place of their own,
 /// so they stand in for it.
@@ -1101,13 +1302,14 @@ pub(crate) fn source_hashed(conn: &Connection, source: &str, hash: &str) -> Resu
 
 /// Copies scanned with their own audio hash, though their source has one (it
 /// may have come after the download, or the copy was scanned by an older
-/// version), take the source's. Returns how many.
+/// version), take the source's; so do those scanned just now, which would
+/// show next to their source's row till hashed. Returns how many.
 pub(crate) fn adopt_source_hashes(conn: &Connection) -> Result<usize> {
     let copies: Vec<(String, String)> = conn
         .prepare_cached(&format!(
             "SELECT d.path, {SOURCE_HASH} FROM downloads d JOIN tracks t ON t.path = d.path AND t.device = ''
-             WHERE {SOURCE_HASH} IS NOT NULL AND coalesce(t.audio_hash, '') != ''
-             AND t.audio_hash != {SOURCE_HASH}"
+             WHERE {SOURCE_HASH} IS NOT NULL AND t.audio_hash IS NOT ''
+             AND t.audio_hash IS NOT {SOURCE_HASH}"
         ))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -2580,6 +2782,406 @@ mod tests {
             qualities(&library, Quality::Opus256),
             [(a1, Quality::Original)]
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Online songs (#376) in the group.
+
+    const SONG: &str = "stream:archive:bh/01";
+
+    fn streamed(id: &str, title: &str) -> protocol::StreamedSong {
+        protocol::StreamedSong {
+            track: protocol::TrackRef {
+                source: "archive".into(),
+                id: id.into(),
+                title: Some(title.into()),
+                artist: Some("Taper Band".into()),
+                album: Some("Barton Hall".into()),
+                // Not the fixture's (1 s): what a source says can be off.
+                duration_ms: Some(60_000),
+                ..Default::default()
+            },
+            album_artist: None,
+            track_no: Some(3),
+        }
+    }
+
+    /// A library with streamed songs "One" ([`SONG`]) and "Two", whose source can send them.
+    fn online(name: &str) -> (Library, PathBuf) {
+        let (library, dir) = library(name);
+        library.set_downloadable(["archive".to_string()]);
+        let songs = [streamed("bh/01", "One"), streamed("bh/02", "Two")];
+        library.add_streamed(&songs).unwrap();
+        (library, dir)
+    }
+
+    fn song(path: &str) -> Downloadable {
+        Downloadable::Track { path: path.into() }
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        fixtures.join(name)
+    }
+
+    /// Downloads what is planned at `default` as the server does, each from `from`: the copies.
+    fn land(library: &Library, from: &str, default: Quality) -> Vec<PathBuf> {
+        let folder = library.download_folder();
+        let mut saved = Vec::new();
+        for mut wanted in library.download_plan(default).unwrap().fetch {
+            let to = folder.join(&wanted.name).with_extension("flac");
+            let _landing = library.landing(&to);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(fixture(from), &to).unwrap();
+            write_tags(&to, &library.download_tags(&wanted.source)).unwrap();
+            (wanted.codec, wanted.bitrate) = format_of(&to);
+            let plan = crate::transcode::plan(wanted.codec.as_deref(), wanted.bitrate, default);
+            if plan.is_none() {
+                wanted.quality = Quality::Original;
+            }
+            library.add_download(&to, &wanted).unwrap();
+            saved.push(to);
+        }
+        rescanned(library);
+        saved
+    }
+
+    const FLAC: &str = "Artist A/First Album/01 Opening.flac";
+
+    /// Scans, hashes and retires, as the scanner does.
+    fn rescanned(library: &Library) {
+        scan_now(library);
+        while crate::scan::hash_next(&library.shared, &library.db()) {}
+        library.retire_streamed().unwrap();
+    }
+
+    fn shown(library: &Library) -> Vec<protocol::LibraryTrack> {
+        let query = protocol::LibraryQuery::Tracks {
+            search: None,
+            sort: vec![],
+            filter: Default::default(),
+            offset: 0,
+            limit: 100,
+        };
+        match library.query(query).unwrap() {
+            QueryResult::Tracks { tracks, .. } => tracks,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn ids(library: &Library) -> Vec<String> {
+        shown(library).into_iter().map(|t| t.track.id).collect()
+    }
+
+    fn entries(library: &Library) -> Vec<protocol::LibraryTrack> {
+        let query = protocol::LibraryQuery::PlaylistTracks { id: "p".into() };
+        match library.query(query).unwrap() {
+            QueryResult::PlaylistTracks { entries } => {
+                entries.into_iter().map(|e| e.track).collect()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn playlist(library: &Library, paths: &[&str]) {
+        let paths = paths.iter().map(|p| p.to_string()).collect();
+        let (id, name) = ("p".into(), "p".into());
+        let made = protocol::LibraryQuery::CreatePlaylist { id, name, paths };
+        library.query(made).unwrap();
+    }
+
+    #[test]
+    fn a_downloaded_online_song_plays_from_its_file_and_streams_again_once_removed() {
+        let (library, dir) = online("online");
+        let one = vec![SONG.to_string()];
+        library.set_rating(&one, Some(8)).unwrap();
+        playlist(&library, &[SONG]);
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        // Safe to repeat.
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        let plan = library.download_plan(Quality::Original).unwrap();
+        assert_eq!(
+            plan.fetch[0].name,
+            Path::new("Taper Band/Barton Hall/03 One")
+        );
+        let copy = land(&library, FLAC, Quality::Original).remove(0);
+        let file = copy.to_str().unwrap();
+
+        let now = shown(&library);
+        assert_eq!(now.len(), 2, "listed once, in the streamed one's place");
+        let here = now.iter().find(|t| t.track.id == file).unwrap();
+        assert_eq!(here.track.title.as_deref(), Some("One"));
+        assert_eq!(here.rating, Some(8));
+        // However it is asked for: as the playlist has it, or a page online.
+        let as_listed = entries(&library).remove(0).track;
+        for track in [&as_listed, &streamed("bh/01", "One").track] {
+            assert_eq!(library.find(track).as_deref(), Some(copy.as_path()));
+        }
+        assert!(fetched(&library).is_empty(), "downloaded twice");
+        assert!(removed(&library).is_empty());
+
+        // What is done to it while it is here stays with the song.
+        library.set_rating(&[file.to_string()], Some(4)).unwrap();
+        library
+            .query(protocol::LibraryQuery::AddToPlaylist {
+                id: "p".into(),
+                op: "again".into(),
+                paths: vec![file.into()],
+            })
+            .unwrap();
+        library.record_play(&here.track, 5_000).unwrap();
+
+        library.set_downloaded(&song(file), false, None).unwrap();
+        assert_eq!(removed(&library), std::slice::from_ref(&copy));
+        assert!(!copy.exists());
+        rescanned(&library);
+        let now = shown(&library);
+        assert_eq!(now.len(), 2);
+        let back = now.iter().find(|t| t.track.id == SONG).unwrap();
+        assert_eq!(back.rating, Some(4));
+        let listed: Vec<_> = entries(&library).into_iter().map(|t| t.track.id).collect();
+        assert_eq!(listed, [SONG, SONG]);
+        let played = library.recently_played(0, 10).unwrap();
+        let QueryResult::Played { plays, .. } = played else {
+            panic!()
+        };
+        assert_eq!(plays[0].track.track.id, SONG);
+        assert!(fetched(&library).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn members_take_in_the_online_songs_whose_source_can_send_them() {
+        let (library, dir) = online("online-members");
+        let mut other = streamed("v1", "Three");
+        other.track.source = "elsewhere".into();
+        library.add_streamed(&[other]).unwrap();
+        playlist(&library, &["stream:archive:bh/02", "stream:elsewhere:v1"]);
+        let list = Downloadable::Playlist { id: "p".into() };
+        library.set_downloaded(&list, true, None).unwrap();
+        assert_eq!(fetched(&library), ["stream:archive:bh/02"]);
+        library.set_downloaded(&list, false, None).unwrap();
+        let artist = Downloadable::Artist {
+            name: "Taper Band".into(),
+        };
+        let album = Downloadable::Album {
+            album: "Taper Band\u{1f}Barton Hall".into(),
+        };
+        for member in [artist, album] {
+            library.set_downloaded(&member, true, None).unwrap();
+            assert_eq!(fetched(&library), [SONG, "stream:archive:bh/02"]);
+            library.set_downloaded(&member, false, None).unwrap();
+        }
+        // Turned off in Settings.
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        library.set_downloadable([]);
+        assert!(fetched(&library).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_online_songs_quality_goes_by_the_file_its_source_sent() {
+        let (library, dir) = online("online-quality");
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        // Not known before: what it is asked for at.
+        assert_eq!(
+            qualities(&library, Quality::Opus192),
+            [(SONG.to_string(), Quality::Opus192)]
+        );
+        // Lossless, so it was encoded, and is again at another quality.
+        land(&library, FLAC, Quality::Opus192);
+        assert!(qualities(&library, Quality::Opus192).is_empty());
+        let other = qualities(&library, Quality::Opus96);
+        assert_eq!(other, [(SONG.to_string(), Quality::Opus96)]);
+        // A low MP3 came as it is, and no quality changes that.
+        let two = "stream:archive:bh/02";
+        library.set_downloaded(&song(SONG), false, None).unwrap();
+        removed(&library);
+        library.set_downloaded(&song(two), true, None).unwrap();
+        land(
+            &library,
+            "Artist B/Second Album/01 Beginning.mp3",
+            Quality::Opus256,
+        );
+        for quality in [Quality::Opus256, Quality::Original] {
+            assert!(qualities(&library, quality).is_empty(), "{quality:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_users_own_file_of_a_downloaded_online_song_stays_and_the_copy_goes() {
+        let (library, dir) = online("online-own");
+        playlist(&library, &[SONG]);
+        let album = Downloadable::Album {
+            album: "Taper Band\u{1f}Barton Hall".into(),
+        };
+        library.set_downloaded(&album, true, None).unwrap();
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        let copies = land(&library, FLAC, Quality::Original);
+        assert_eq!(copies.len(), 2);
+        // Bought since: the same song in a folder of the user's.
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let music = std::fs::canonicalize(music).unwrap();
+        let own = music.join("one.flac");
+        std::fs::copy(fixture("Artist A/First Album/02 Closing.flac"), &own).unwrap();
+        write_tags(&own, &library.download_tags(SONG)).unwrap();
+        // As long as the streamed song was said to be.
+        library
+            .db()
+            .execute(
+                "UPDATE tracks SET duration_ms = 1000 WHERE path = ?1",
+                [SONG],
+            )
+            .unwrap();
+        let root = music.to_string_lossy().into_owned();
+        run(
+            &library,
+            &format!("INSERT INTO roots (path) VALUES ('{root}')"),
+        );
+        rescanned(&library);
+        let one = copies.iter().find(|c| c.ends_with("03 One.flac")).unwrap();
+        assert_eq!(removed(&library), std::slice::from_ref(one));
+        assert!(own.exists());
+        let own = own.to_str().unwrap();
+        assert!(ids(&library).contains(&own.to_string()));
+        assert_eq!(entries(&library)[0].track.id, own);
+        // Nor does taking the group apart touch it.
+        library.set_downloaded(&album, false, None).unwrap();
+        removed(&library);
+        assert!(Path::new(own).exists());
+        assert!(!copies.iter().any(|c| c.exists()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_linked_engines_copy_takes_over_from_the_source_without_another_download() {
+        let (library, dir) = online("online-linked");
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        let copy = land(&library, FLAC, Quality::Original).remove(0);
+        run(
+            &library,
+            "INSERT INTO tracks (path, size, mtime, title, artist, album, track_no, duration_ms, codec, audio_hash, device)
+             VALUES ('remote:e:1', 0, 0, 'One', 'Taper Band', 'Barton Hall', 3, 60000, 'FLAC', 'h1', 'e')",
+        );
+        library.retire_streamed().unwrap();
+        assert!(fetched(&library).is_empty());
+        assert!(removed(&library).is_empty());
+        assert_eq!(hash_at(&library, &copy), "h1");
+        assert_eq!(held(&library).len(), 1);
+        library
+            .set_downloaded(&song("remote:e:1"), false, None)
+            .unwrap();
+        assert_eq!(removed(&library), [copy]);
+        assert!(ids(&library).contains(&"remote:e:1".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_on_its_way_into_the_folder_is_left_by_the_scanner_till_it_is_noted() {
+        let (library, dir) = online("online-landing");
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        // The folder is scanned already.
+        land(&library, FLAC, Quality::Original);
+        let two = "stream:archive:bh/02";
+        library.set_downloaded(&song(two), true, None).unwrap();
+        let wanted = library.download_plan(Quality::Original).unwrap().fetch;
+        let folder = library.download_folder();
+        let to = folder.join(&wanted[0].name).with_extension("flac");
+        let landing = library.landing(&to);
+        std::fs::copy(fixture(FLAC), &to).unwrap();
+        write_tags(&to, &library.download_tags(two)).unwrap();
+        let text = to.to_string_lossy().into_owned();
+        rescanned(&library);
+        assert!(!ids(&library).contains(&text));
+        library.add_download(&to, &wanted[0]).unwrap();
+        drop(landing);
+        // Listed once from the scan on, before its audio is looked at.
+        scan_now(&library);
+        assert_eq!(ids(&library).len(), 2);
+        assert!(ids(&library).contains(&text));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn linked_engines_arent_told_of_an_online_songs_copy_and_keep_streaming_it() {
+        let (library, dir) = online("online-catalog");
+        let offered = || {
+            let page = library.catalog_page(&Default::default(), 100).unwrap();
+            page.changes.iter().filter(|c| c.track.is_some()).count()
+        };
+        remote(&library, 1, "Theirs", "Alpha", "h1");
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        library.set_downloaded(&album("Alpha"), true, None).unwrap();
+        land(&library, FLAC, Quality::Original);
+        assert_eq!(offered(), 1, "the linked engine's song, as before");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_song_removed_from_the_library_stays_while_its_download_does() {
+        let (library, dir) = online("online-removed");
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        let copy = land(&library, FLAC, Quality::Original).remove(0);
+        let both = [SONG.to_string(), "stream:archive:bh/02".to_string()];
+        library.remove_streamed(&both).unwrap();
+        assert_eq!(ids(&library), [copy.to_string_lossy()]);
+        library.set_downloaded(&song(SONG), false, None).unwrap();
+        removed(&library);
+        assert_eq!(ids(&library), [SONG]);
+        // Removed while it was on its way: no copy is left with no song to go back to.
+        library.set_downloaded(&song(SONG), true, None).unwrap();
+        let wanted = library.download_plan(Quality::Original).unwrap().fetch;
+        library.remove_streamed(&both).unwrap();
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::copy(fixture(FLAC), &copy).unwrap();
+        assert!(library.add_download(&copy, &wanted[0]).is_err());
+        assert!(!copy.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_format_takes_the_songs_tags_and_keeps_the_picture_it_has() {
+        let dir = crate::test_dir("download-tags");
+        let tags = [
+            ("TITLE", "Mexicali: Blues?"),
+            ("ARTIST", "Taper Band"),
+            ("ALBUM", "Barton Hall"),
+            ("TRACKNUMBER", "3"),
+            ("DATE", "1977-05-08"),
+            (
+                "MUSICBRAINZ_TRACKID",
+                "0b0b0b0b-0000-4000-8000-000000000001",
+            ),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+        let mut wav = b"RIFF\x24\x08\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        wav.extend([0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0]);
+        wav.extend(b"data\0\x08\0\0");
+        wav.extend([0; 2048]);
+        std::fs::write(dir.join("w.wav"), wav).unwrap();
+        for from in [
+            fixture(FLAC),
+            fixture("Artist B/Second Album/01 Beginning.mp3"),
+            fixture("Artist B/Second Album/02 Ending.ogg"),
+            dir.join("w.wav"),
+        ] {
+            // Named as a file on its way.
+            let file = dir.join("x.part");
+            std::fs::copy(&from, &file).unwrap();
+            let had = crate::tags::read(&file).picture;
+            write_tags(&file, &tags).unwrap();
+            let t = crate::tags::read(&file);
+            let from = from.display();
+            assert_eq!(t.title.as_deref(), Some("Mexicali: Blues?"), "{from}");
+            assert_eq!(t.artist.as_deref(), Some("Taper Band"), "{from}");
+            assert_eq!(t.album.as_deref(), Some("Barton Hall"), "{from}");
+            assert_eq!(t.album_artist, None, "{from}");
+            assert_eq!((t.track_no, t.year), (Some(3), Some(1977)), "{from}");
+            assert!(t.musicbrainz_recording.is_some(), "{from}");
+            assert!(t.picture == had, "{from}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

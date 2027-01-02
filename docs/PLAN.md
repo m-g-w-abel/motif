@@ -566,11 +566,25 @@ Tickets #371–#390 (milestone "Phase 8"); the spike #371 comes first and blocks
     steps land. It also asks for the rest where the archive hung up, as it
     does on a song paused for two minutes. A concert's FLAC then starts after
     3.7 s and seeks in 0.9 s (8 and 12.5 before).
-  - **Saving as files isn't built:** nothing calls `Source::save` yet. It needs
-    a command and menu item, a job with progress and retries (the Downloaded
-    group's downloader only fetches from linked engines), tags and the cover
-    written into the file, and a place in a library folder, where the scan then
-    retires the streamed song by itself.
+- **Downloading online songs (2027-01-01):** part of the Downloaded group, not
+  a feature of its own: the same action, folder, quality, mobile data rule and
+  three at a time as songs of linked engines, built once for every source, the
+  Internet Archive first. `Source::downloads` says whether a source allows it
+  and `Source::song_file` which file to fetch (`crates/sources/src/save.rs`,
+  `crates/library/src/downloads.rs`, `crates/server/src/online.rs`).
+  - A streamed song has no audio hash, so once downloaded it and its copy both
+    go by its path (`stream:<source>:<id>`) in the hash's place. Rating, plays
+    and playlist entries so stay with it as the copy comes and goes. That hash
+    stays on this engine, and linked engines aren't offered the copy: they
+    would take it for a file and end the song's streaming everywhere.
+  - Its format is only known once it is fetched: a lossless file is encoded at
+    the download quality, a lossy one that gains nothing is kept. The file gets
+    the library's tags, and the album folder its cover.
+  - Songs of sources that don't allow it are left out of a member's count. One
+    its source no longer has is named in the status, left out too, and asked
+    for again after an hour or a restart.
+  - The user's own file of the song, found later, ends its streaming and the
+    copy goes. Auto-fill takes linked engines' songs only.
 
 ## UI rework decisions (2026-11-08)
 
@@ -629,7 +643,7 @@ language for phone and desktop, not a separate mobile UI.
 - [x] iroh transport between linked engines (#236): `crates/net`, notes below
 - [x] Jam spike: browser iroh, browser Opus, clock sync, rate correction (#328, results below; go, with an own relay for big internet jams)
 - [x] Streaming spike: rustypipe, yt-dlp, MusicBrainz matching, KHinsider (#371, results below; rustypipe search only, yt-dlp go, KHinsider blocked)
-- [x] Source host (#373): one `Source` trait in `crates/sources` (search, song/album/artist lookup, open a stream, optional save as file, sign-in, status: working, needs sign-in / add-on / JS runtime, blocked by the site, broken), used by the server's resolver after local, downloaded and linked copies; Settings → Sources (on/off, sign-in, status); sign-ins in the OS keyring (Android Keystore). Dev builds list a test tone source.
+- [x] Source host (#373): one `Source` trait in `crates/sources` (search, song/album/artist lookup, open a stream, optional download, sign-in, status: working, needs sign-in / add-on / JS runtime, blocked by the site, broken), used by the server's resolver after local, downloaded and linked copies; Settings → Sources (on/off, sign-in, status); sign-ins in the OS keyring (Android Keystore). Dev builds list a test tone source.
 
 ### Webview stress test (2026-10-24)
 

@@ -1,5 +1,6 @@
 //! Downloads the Downloaded group (#245): fetches the linked engines'
-//! tracks its members take in ([`Library::download_plan`]) whole into the
+//! tracks and online songs (online.rs) its members take in
+//! ([`Library::download_plan`]) whole into the
 //! [`files::Store`] at the download quality, moves each into the download
 //! folder, where the library scans it in, and deletes the copies no member
 //! needs any more. Waits for an unmetered network unless mobile data is
@@ -21,7 +22,10 @@ use library::{
 };
 use protocol::{TrackKeys, TrackRef};
 
-use crate::{Pairing, files};
+use crate::{
+    Pairing, files,
+    online::{self, Online},
+};
 
 /// The biggest cover kept with a download, unless the setting wants it whole.
 const COVER_SIZE: u32 = 500;
@@ -32,7 +36,8 @@ const AT_ONCE: usize = 3;
 /// How long a failed download waits to be tried again.
 const RETRY: Duration = Duration::from_secs(60);
 
-pub(crate) async fn run(library: Library, pairing: Pairing) {
+pub(crate) async fn run(library: Library, pairing: Pairing, sources: sources::Sources) {
+    let online = Online::new(sources);
     let remote = crate::art::Remote::new();
     let covers = Covers::default();
     let mut status = library.subscribe();
@@ -49,6 +54,7 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
         let planned = {
             let library = library.clone();
             let quality = pairing.download_quality();
+            library.set_downloadable(online.sources.downloadable());
             // Not while songs download: a file just saved isn't noted as a copy yet.
             let idle = flying.is_empty();
             tokio::task::spawn_blocking(move || {
@@ -59,7 +65,7 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
             })
             .await
         };
-        let plan = match planned {
+        let mut plan = match planned {
             Ok(Ok(plan)) => plan,
             Ok(Err(err)) => {
                 library.set_download_status(0, Some(err.to_string()));
@@ -84,18 +90,22 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
             pairing.store().prune(&keep);
             pruned = true;
         }
-        let total = plan.fetch.len();
+        online.keep(&plan.fetch);
+        // Why the source won't send one of them, while nothing else fails.
+        let (gone, why) = online.take_refused(&mut plan.fetch);
+        library.set_download_unavailable(gone);
+        let mut total = plan.fetch.len();
         let mut next: VecDeque<_> = (plan.fetch.into_iter())
             .filter(|w| !busy.contains(&w.source))
             .collect();
-        let (mut error, mut more) = (None, true);
+        let mut error = why;
         loop {
-            while more && flying.len() < AT_ONCE {
+            while flying.len() < AT_ONCE {
                 let Some(wanted) = next.pop_front() else {
                     break;
                 };
                 busy.insert(wanted.source.clone());
-                flying.push(fetch(&library, &pairing, &remote, &covers, wanted));
+                flying.push(fetch(&library, &pairing, &remote, &covers, &online, wanted));
             }
             // Not the plan's total less those done: one from the plan before may finish
             // now, and counting it would show 0 while another is still coming.
@@ -106,11 +116,24 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
             busy.remove(&wanted.source);
             match downloaded {
                 Ok(path) => tracing::info!(path = %path.display(), "downloaded"),
-                Err(err) => {
+                Err(failed) => {
+                    let err = failed.why;
                     tracing::info!(%err, source = wanted.source, "not downloaded");
                     error = Some(err);
                     // Every other one fails the same way; a link coming up plans again.
-                    more &= pairing.net().is_some();
+                    match (wanted.online(), failed.refused) {
+                        (Some(_), true) => {
+                            total = total.saturating_sub(1);
+                            library.set_download_unavailable(online.refused());
+                        }
+                        (Some((site, _)), false) => {
+                            next.retain(|w| w.online().is_none_or(|(s, _)| s != site));
+                        }
+                        (None, _) if pairing.net().is_none() => {
+                            next.retain(|w| w.online().is_some());
+                        }
+                        (None, _) => {}
+                    }
                 }
             }
             // Its members changed meanwhile (or it was scanned in): plan again.
@@ -145,7 +168,7 @@ pub(crate) async fn run(library: Library, pairing: Pairing) {
 
 /// Waits until downloads are `allowed` on this network: not metered, or
 /// mobile data is allowed ([`protocol::NetState::downloads_on_metered`]).
-async fn network(pairing: &Pairing, allowed: bool) {
+pub(crate) async fn network(pairing: &Pairing, allowed: bool) {
     let mut state = pairing.subscribe();
     let _ = state
         .wait_for(|p| (!p.net.metered || p.net.downloads_on_metered) == allowed)
@@ -159,7 +182,21 @@ fn source(source: &str) -> Option<(String, i64)> {
 }
 
 /// The album folders whose cover a song downloading now fetches: by folder, its source.
-type Covers = Mutex<HashMap<PathBuf, String>>;
+pub(crate) type Covers = Mutex<HashMap<PathBuf, String>>;
+
+/// Why a song wasn't downloaded.
+pub(crate) struct Failed {
+    pub why: String,
+    /// Its source won't send it, rather than can't now.
+    pub refused: bool,
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        let refused = false;
+        Self { why, refused }
+    }
+}
 
 /// Downloads `wanted`, paused while the network is metered (unless mobile
 /// data is allowed), carrying on from what it has when that ends.
@@ -168,14 +205,22 @@ async fn fetch(
     pairing: &Pairing,
     remote: &crate::art::Remote,
     covers: &Covers,
+    online: &Online,
     wanted: Wanted,
-) -> (Wanted, Result<PathBuf, String>) {
-    let downloaded = loop {
-        network(pairing, true).await;
-        tokio::select! {
-            result = download(library, pairing, remote, covers, &wanted) => break result,
-            () = network(pairing, false) => library.set_download_fetching(&wanted.source, None),
-        }
+) -> (Wanted, Result<PathBuf, Failed>) {
+    let downloaded = match wanted.online() {
+        Some(at) => online::download(library, pairing, remote, covers, online, &wanted, at).await,
+        None => loop {
+            network(pairing, true).await;
+            tokio::select! {
+                result = download(library, pairing, remote, covers, &wanted) => {
+                    break result.map_err(Into::into);
+                }
+                () = network(pairing, false) => {
+                    library.set_download_fetching(&wanted.source, None);
+                }
+            }
+        },
     };
     // Its album's cover is saved with it, or another song may fetch it.
     let mut covers = covers.lock().unwrap_or_else(|e| e.into_inner());
@@ -211,20 +256,7 @@ async fn download(
     // stream of the original being fetched is shared.
     let quality = wanted.quality;
     let tags = library.download_tags(&wanted.source);
-    // The album's art as its owner shows it (embedded or a folder image),
-    // kept as the folder's image: whatever the copy was encoded as, and no
-    // matter how big, never inside each file.
-    // Only one song of an album fetches it (the same again if it was paused).
-    let album = library.download_folder().join(&wanted.name);
-    let first = album.parent().is_some_and(|dir| {
-        let mut covers = covers.lock().unwrap_or_else(|e| e.into_inner());
-        let by = covers.entry(dir.to_path_buf());
-        !downloads::has_image(dir) && *by.or_insert_with(|| wanted.source.clone()) == wanted.source
-    });
-    let cover = match first {
-        true => cover(library, pairing, remote, &wanted.source).await,
-        false => None,
-    };
+    let cover = cover(library, pairing, remote, covers, None, wanted).await;
     let (source, told) = (wanted.source.clone(), library.clone());
     let tell = move |share: f32| told.set_download_fetching(&source, Some((share * 100.0) as u8));
     tell(0.0);
@@ -238,41 +270,60 @@ async fn download(
     let folder = library.download_folder();
     let (library, wanted, store) = (library.clone(), wanted.clone(), pairing.store());
     tokio::task::spawn_blocking(move || {
-        let to =
-            save(&fetched, &folder, &wanted.name, &ext, encoded).map_err(|(to, err)| match err
-                .kind()
-            {
-                std::io::ErrorKind::StorageFull => "the disk is full".to_string(),
-                _ => format!("can't save {}: {err}", to.display()),
-            })?;
+        let landing = |to: &Path| library.landing(to);
+        let (to, _landing) = save(&fetched, &folder, &wanted.name, &ext, encoded, landing)?;
         match encoded {
             true => {
                 let _ = std::fs::remove_file(fetched.with_extension("have"));
             }
             false => store.release(&fetched),
         }
-        if let Some(image) = &cover
-            && let Err(err) = library::downloads::put_cover(&to, image)
-        {
-            tracing::debug!(%err, "can't save the cover");
-        }
-        library
-            .add_download(&to, &wanted)
-            .map_err(|e| e.to_string())?;
+        note(&library, &to, cover.as_deref(), &wanted)?;
         Ok(to)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// The cover of the catalog row `source`: fetched from its owner if not here
-/// yet, at most [`COVER_SIZE`] unless the setting wants the original.
-async fn cover(
+/// Takes the copy of `wanted` saved at `to` into the library, with its album's cover.
+pub(crate) fn note(
+    library: &Library,
+    to: &Path,
+    cover: Option<&[u8]>,
+    wanted: &Wanted,
+) -> Result<(), String> {
+    if let Some(image) = cover
+        && let Err(err) = library::downloads::put_cover(to, image)
+    {
+        tracing::debug!(%err, "can't save the cover");
+    }
+    library.add_download(to, wanted).map_err(|e| e.to_string())
+}
+
+/// The cover to keep as the image of `wanted`'s album folder: its art as its
+/// owner shows it (embedded or a folder image), whatever the copy was encoded
+/// as, and no matter how big, never inside each file. Fetched from its owner,
+/// or for an online song from its site (`online`), if not here yet; at most
+/// [`COVER_SIZE`] unless the setting wants the original. Only one song of an
+/// album fetches it (the same again if it was paused).
+pub(crate) async fn cover(
     library: &Library,
     pairing: &Pairing,
     remote: &crate::art::Remote,
-    source: &str,
+    covers: &Covers,
+    online: Option<&sources::Sources>,
+    wanted: &Wanted,
 ) -> Option<Vec<u8>> {
+    let source = &wanted.source;
+    let album = library.download_folder().join(&wanted.name);
+    let first = album.parent().is_some_and(|dir| {
+        let mut covers = covers.lock().unwrap_or_else(|e| e.into_inner());
+        let by = covers.entry(dir.to_path_buf());
+        !downloads::has_image(dir) && *by.or_insert_with(|| source.clone()) == *source
+    });
+    if !first {
+        return None;
+    }
     let Some(key) = library.download_art(source) else {
         tracing::warn!(
             source,
@@ -280,8 +331,15 @@ async fn cover(
         );
         return None;
     };
+    if let Some(sources) = online {
+        let (sources, library, key) = (sources.clone(), library.clone(), key.clone());
+        let fetch = move || crate::online_art::fetch(&sources, &library, &key);
+        let _ = tokio::task::spawn_blocking(fetch).await;
+    }
     let mut image = None;
-    if pairing.full_size_covers() {
+    // An online song's is kept here as its site has it.
+    let size = (online.is_none() || !pairing.full_size_covers()).then_some(COVER_SIZE);
+    if pairing.full_size_covers() && online.is_none() {
         // The original (the art route's copy is the small one); the small
         // one below if the owner can't send it.
         match remote.full_cover(pairing, library, &key).await {
@@ -295,7 +353,7 @@ async fn cover(
         }
         let library = library.clone();
         let small = tokio::task::spawn_blocking(move || {
-            let small = library.art_image(&key, Some(COVER_SIZE));
+            let small = library.art_image(&key, size);
             small.inspect_err(|err| tracing::warn!(%err, key, "no cover for a download: not read"))
         });
         image = small.await.ok()?.ok().map(|(bytes, _)| bytes);
@@ -304,25 +362,33 @@ async fn cover(
 }
 
 /// Saves `fetched` as `folder/name.ext`, or under the next [`free`] name:
-/// where it went, or where it failed to.
-fn save(
+/// where it went, with what `landing` answered for that before it was there.
+pub(crate) fn save<T>(
     fetched: &Path,
     folder: &Path,
     name: &Path,
     ext: &str,
     encoded: bool,
-) -> Result<PathBuf, (PathBuf, std::io::Error)> {
+    landing: impl FnOnce(&Path) -> T,
+) -> Result<(PathBuf, T), String> {
     // Songs downloading together may share a name (#361): one picks it and
     // writes it at a time, so none takes the path another just picked.
     static SAVING: Mutex<()> = Mutex::new(());
     let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     let to = free(&in_folders_there(folder, name), ext);
+    let landing = landing(&to);
     let saved = match encoded {
         true => place(fetched, &to),
         // The original's file may be open for playing too: it stays for that.
         false => share(fetched, &to),
     };
-    saved.map(|()| to.clone()).map_err(|err| (to, err))
+    match saved {
+        Ok(()) => Ok((to, landing)),
+        Err(err) => Err(match err.kind() {
+            std::io::ErrorKind::StorageFull => "the disk is full".to_string(),
+            _ => format!("can't save {}: {err}", to.display()),
+        }),
+    }
 }
 
 /// `folder/name`, each folder of `name` spelt as one already there that
@@ -469,7 +535,8 @@ mod tests {
             })
             .unwrap();
         }
-        tokio::spawn(run(library_b.clone(), b.clone()));
+        let sources = sources::Sources::offline(vec![]);
+        tokio::spawn(run(library_b.clone(), b.clone(), sources));
         (library_b, b, vec![dir_a, dir_b])
     }
 
@@ -836,6 +903,7 @@ mod tests {
                             Path::new("Album/01 Song"),
                             "opus",
                             n % 2 == 0,
+                            |_| (),
                         )
                         .unwrap();
                     });
@@ -869,8 +937,10 @@ mod tests {
             Path::new("my band/Album/01 Song"),
             "opus",
             true,
+            |_| (),
         )
-        .unwrap();
+        .unwrap()
+        .0;
         assert_eq!(to, dir.join("My Band/Album/01 Song.opus"));
         // Listed, not `exists()`: that is true either way where case is ignored (Windows, macOS).
         let bands: Vec<_> = (std::fs::read_dir(&dir).unwrap().flatten())

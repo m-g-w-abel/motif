@@ -455,7 +455,7 @@
         {#if playlists.canAdd(chosen()) || (also?.count && engine.can('library'))}
           <button aria-haspopup="menu" onclick={addToPlaylist}>Add to playlist…</button>
         {/if}
-        {#each also?.count ? [] : downloads.songItems(chosen()) as item (item.label)}
+        {#each also?.count ? [] : downloads.songItems(chosen(), streams) as item (item.label)}
           <button disabled={!picked.size} aria-haspopup={item.items ? 'menu' : undefined} onclick={(e) => (runItem(item, e), item.items || (selecting = false))}>{item.label}</button>
         {/each}
         {#if onremove}

@@ -828,6 +828,9 @@ pub struct SourceInfo {
     /// What it lets the user turn on and off.
     #[serde(default)]
     pub switches: Vec<SourceSwitch>,
+    /// Its songs can be downloaded ([`LibraryQuery::SetDownloaded`]).
+    #[serde(default)]
+    pub downloads: bool,
 }
 
 /// How a source signs in ([`SourceChange::sign_in`]).
@@ -1525,6 +1528,12 @@ pub enum LibraryQuery {
     RemoveStreamed {
         paths: Vec<String>,
     },
+    /// Which of the downloaded copies at `paths` are of online songs that can't
+    /// go back to streaming once deleted: no longer in the library, or no longer
+    /// at their source. Answered by [`QueryResult::OnlyHere`].
+    OnlyHere {
+        paths: Vec<String>,
+    },
     /// The songs of album `title` by `artist` as a source streams them, in
     /// album order; empty if no source has it, an error if none was found and
     /// a source couldn't be asked. `on` is where it is known to be
@@ -1634,9 +1643,9 @@ pub enum LibraryQuery {
     Downloaded,
     /// What the listener hears this moment, to the millisecond (#333).
     Heard,
-    /// Adds to or removes from the Downloaded group: linked engines' tracks
-    /// it takes in are downloaded here, and copies no member needs any more
-    /// deleted. Safe to repeat.
+    /// Adds to or removes from the Downloaded group: the linked engines' tracks
+    /// and online songs ([`SourceInfo::downloads`]) it takes in are downloaded
+    /// here, and copies no member needs any more deleted. Safe to repeat.
     /// Adding one already in sets its download quality: `None` follows the
     /// download quality setting. Where members overlap, a song comes at the
     /// highest any of them asks for; one already here at another quality is
@@ -1694,6 +1703,11 @@ pub struct DownloadStatus {
     pub folder: String,
     /// Tracks still to download.
     pub waiting: u32,
+    /// The online songs (`stream:<source>:<id>`) whose source said it can't
+    /// send them (it no longer has them): not waited for, though asked for
+    /// again now and then.
+    #[serde(default)]
+    pub unavailable: Vec<String>,
     /// The auto-fill's cap in megabytes ([`LibraryQuery::SetDownloadAuto`]);
     /// `None`: off.
     #[serde(default)]
@@ -1717,7 +1731,7 @@ pub struct DownloadStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Fetching {
-    /// Its catalog row's path, `remote:<engine>:<id>`.
+    /// Its row's path, `remote:<engine>:<id>` or `stream:<source>:<id>`.
     pub source: String,
     /// How much of it is here, in percent.
     pub percent: u8,
@@ -1729,6 +1743,10 @@ pub struct Fetching {
 pub enum QueryResult {
     Status {
         status: LibraryStatus,
+    },
+    /// Those of the paths asked about ([`LibraryQuery::OnlyHere`]).
+    OnlyHere {
+        paths: Vec<String>,
     },
     Downloaded {
         members: Vec<DownloadMember>,
@@ -2035,6 +2053,9 @@ pub struct LibraryAlbum {
     /// Some of its songs are streamed from a source, not files (#376).
     #[serde(default)]
     pub streamed: bool,
+    /// The sources those stream from ([`SourceInfo::id`]).
+    #[serde(default)]
+    pub sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

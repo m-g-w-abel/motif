@@ -14,6 +14,12 @@ folder: string,
  */
 waiting: number, 
 /**
+ * The online songs (`stream:<source>:<id>`) whose source said it can't
+ * send them (it no longer has them): not waited for, though asked for
+ * again now and then.
+ */
+unavailable: Array<string>, 
+/**
  * The auto-fill's cap in megabytes ([`LibraryQuery::SetDownloadAuto`]);
  * `None`: off.
  */

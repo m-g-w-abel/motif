@@ -85,6 +85,8 @@
     here?: boolean;
     /** Some of its songs are streamed (#376). */
     streamed?: boolean;
+    /** The sources those stream from. */
+    sources?: string[];
     art?: string | null;
     /** For the placeholder artwork when there is no real artwork. */
     track?: TrackRef;
@@ -177,6 +179,8 @@
     view.browse.focusAlbum = null;
   }
   /** A card as a member of the Downloaded group. */
+  /** The sources the picked albums' songs stream from. */
+  const pickedSources = () => [...picked.values()].flatMap((p) => card(p.index)?.sources ?? []);
   const memberOf = (key: string): Downloadable => (items === 'playlists' ? { kind: 'playlist', id: key } : { kind: 'album', album: key });
   /** The albums an action on `album` applies to: the selection, in grid order, if the album is part of it. */
   const keysFor = (album: Card) => (inSelection(picked, album.key) ? ordered(picked) : [album.key]);
@@ -245,6 +249,7 @@
     views.picking = keyPicking(picked, count, albumTracks, {
       toggleAll: () => (picked.size === count ? clear() : selectAll()),
       members: () => ordered(picked).map(memberOf),
+      sources: items === 'playlists' ? undefined : pickedSources(),
       done: () => (selecting = false),
     });
     return () => (views.picking = null);
@@ -270,7 +275,8 @@
   const streamedIn = (album: Card) => (inSelection(picked, album.key) ? [...picked.values()].some((p) => card(p.index)?.streamed) : !!album.streamed);
   function menuFor(album: Card): MenuItem[] {
     const keys = keysFor(album);
-    const download = downloads.items(keys.map(memberOf));
+    const from = items === 'playlists' ? undefined : inSelection(picked, album.key) ? pickedSources() : album.sources;
+    const download = downloads.items(keys.map(memberOf), from);
     if (items !== 'playlists') {
       return albumMenu(engine, { ...album, streamed: streamedIn(album) }, () => playAll(album), () => albumTracks(keys), keys.length, goToArtist, download);
     }

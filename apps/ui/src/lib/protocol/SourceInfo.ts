@@ -26,4 +26,8 @@ error: string | null, status: SourceStatus,
 /**
  * What it lets the user turn on and off.
  */
-switches: Array<SourceSwitch>, };
+switches: Array<SourceSwitch>, 
+/**
+ * Its songs can be downloaded ([`LibraryQuery::SetDownloaded`]).
+ */
+downloads: boolean, };

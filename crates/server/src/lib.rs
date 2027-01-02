@@ -20,6 +20,7 @@ mod links;
 mod listen;
 mod live;
 mod mpd;
+mod online;
 mod online_art;
 mod pairing;
 pub mod playback;
@@ -128,7 +129,11 @@ pub async fn bind(
     let app = app(live, config);
     let (tunnels, tunnelled) = tunnel::serve(app.clone());
     if let Some(library) = &library {
-        tokio::spawn(downloads::run(library.clone(), pairing.clone()));
+        tokio::spawn(downloads::run(
+            library.clone(),
+            pairing.clone(),
+            sources.clone(),
+        ));
         tokio::spawn(servers::run(sources, library.clone()));
     }
     tokio::spawn(listen::run(engine.clone(), pairing.clone()));
@@ -614,6 +619,15 @@ async fn query(state: &AppState, query: LibraryQuery) -> Result<QueryResult, Str
         });
     }
     let library = state.library.clone().ok_or("this engine has no library")?;
+    if let LibraryQuery::OnlyHere { paths } = query {
+        let sources = state.sources.clone();
+        let asked =
+            tokio::task::spawn_blocking(move || online::only_here(&library, &sources, &paths));
+        let paths = asked.await.map_err(|e| e.to_string())?;
+        return Ok(QueryResult::OnlyHere {
+            paths: paths.map_err(|e| e.to_string())?,
+        });
+    }
     // Covers found online are known only till the engine stops: keep added songs' now.
     let added: Vec<_> = match &query {
         LibraryQuery::AddStreamed { songs } => songs.iter().map(|s| &s.track).collect(),
@@ -760,6 +774,7 @@ fn required_scope(message: &ClientMessage) -> Option<Scope> {
             | LibraryQuery::WrongMatch { .. }
             | LibraryQuery::AddStreamed { .. }
             | LibraryQuery::RemoveStreamed { .. }
+            | LibraryQuery::OnlyHere { .. }
             | LibraryQuery::ImportPlaylist { .. }
             | LibraryQuery::CreatePlaylist { .. }
             | LibraryQuery::RenamePlaylist { .. }

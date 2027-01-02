@@ -51,7 +51,7 @@ pub struct Track {
 impl From<&TrackRef> for Track {
     fn from(track: &TrackRef) -> Self {
         Self {
-            hash: track.keys.audio_hash.clone(),
+            hash: (track.keys.audio_hash.clone()).filter(|h| !h.starts_with("stream:")),
             musicbrainz: track.keys.musicbrainz_recording.clone(),
             isrc: track.keys.isrc.clone(),
             title: track.title.clone(),
@@ -489,12 +489,16 @@ pub(crate) fn hash_of(conn: &Connection, path: &str) -> Result<Option<String>> {
     Ok(hash.flatten())
 }
 
-/// The track at `path` as other engines can find it, if it is in the library.
+/// The track at `path` as other engines can find it, if it is in the library:
+/// the copy of an online song as that song, which they have.
 pub(crate) fn track_at(conn: &Connection, path: &str) -> Result<Option<Track>> {
     let track = conn
         .query_row(
-            "SELECT nullif(audio_hash, ''), musicbrainz_recording, isrc, title, artist, album, duration_ms
-             FROM tracks WHERE path = ?1",
+            "SELECT CASE WHEN audio_hash NOT GLOB 'stream:*' THEN nullif(audio_hash, '') END,
+                    musicbrainz_recording, isrc, title, artist, album, duration_ms
+             FROM tracks WHERE path = coalesce((
+                 SELECT s.path FROM downloads d JOIN tracks s ON s.path = d.source
+                 WHERE d.path = ?1 AND s.device = 'stream'), ?1)",
             [path],
             |r| {
                 Ok(Track {
@@ -520,9 +524,14 @@ pub(crate) fn locate(conn: &Connection, track: &Track) -> Option<String> {
     locate_in(conn, track, "1")
 }
 
-/// [`locate`] among files and linked engines' copies only: not streamed songs.
+/// [`locate`] among files and linked engines' copies only: not streamed songs,
+/// nor their downloaded copies, which come and go.
 pub(crate) fn locate_held(conn: &Connection, track: &Track) -> Option<String> {
-    locate_in(conn, track, "device != 'stream'")
+    locate_in(
+        conn,
+        track,
+        "device != 'stream' AND path NOT IN (SELECT path FROM downloads WHERE source GLOB 'stream:*')",
+    )
 }
 
 pub(crate) fn locate_in(conn: &Connection, track: &Track, rows: &str) -> Option<String> {
@@ -732,10 +741,15 @@ fn seed(conn: &Connection, device: &str) -> Result<()> {
     };
     // A file no longer here still has its audio, if it was hashed.
     let track = |path: &str, hash: Option<String>| -> Result<Option<Track>> {
-        Ok(track_at(conn, path)?.or(hash.map(|hash| Track {
-            hash: Some(hash),
-            ..Default::default()
-        })))
+        Ok(match (track_at(conn, path)?, hash) {
+            (Some(track), _) => Some(track),
+            // An online song's, whose copy went.
+            (None, Some(hash)) if hash.starts_with("stream:") => track_at(conn, &hash)?,
+            (None, hash) => hash.map(|hash| Track {
+                hash: Some(hash),
+                ..Default::default()
+            }),
+        })
     };
     let playlists = strings("SELECT id, name, NULL FROM playlists ORDER BY rowid", &[])?;
     for (playlist, name, _) in playlists {

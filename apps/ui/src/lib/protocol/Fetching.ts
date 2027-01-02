@@ -5,7 +5,7 @@
  */
 export type Fetching = { 
 /**
- * Its catalog row's path, `remote:<engine>:<id>`.
+ * Its row's path, `remote:<engine>:<id>` or `stream:<source>:<id>`.
  */
 source: string, 
 /**

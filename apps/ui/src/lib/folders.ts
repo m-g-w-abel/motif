@@ -26,6 +26,15 @@ export function treeUriToPath(uri: string): string | null {
   return rest ? `${root}/${rest}` : root;
 }
 
+/** Whether the engine may use the phone's files; else says that it needs to, `to` do what, and opens Android's setting for it. */
+export function filesAllowed(engine: EngineClient, to: string): boolean {
+  const storage = androidStorage();
+  if (!storage || storage.hasAllFilesAccess()) return true;
+  engine.error = `Motif needs All files access to ${to}`;
+  storage.openAllFilesSettings();
+  return false;
+}
+
 function pickAndroidFolder(android: AndroidBridge): Promise<string | null> {
   return new Promise((resolve) => {
     (window as { motifFolderPicked?: (uri: string | null) => void }).motifFolderPicked = resolve;
@@ -42,11 +51,7 @@ async function pickFolder(engine: EngineClient, title: string): Promise<string |
   let path: string | null;
   const storage = androidStorage();
   if (storage) {
-    if (!storage.hasAllFilesAccess()) {
-      engine.error = 'Motif needs All files access to read your music. Allow it, then pick the folder again.';
-      storage.openAllFilesSettings();
-      return null;
-    }
+    if (!filesAllowed(engine, 'read your music. Allow it, then pick the folder again.')) return null;
     const uri = await pickAndroidFolder(storage);
     if (!uri) return null;
     path = treeUriToPath(uri);

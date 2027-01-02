@@ -18,7 +18,7 @@ import type { Station } from "./Station";
 import type { StreamedSong } from "./StreamedSong";
 import type { TrackGroup } from "./TrackGroup";
 
-export type QueryResult = { "type": "status", status: LibraryStatus, } | { "type": "downloaded", members: Array<DownloadMember>, 
+export type QueryResult = { "type": "status", status: LibraryStatus, } | { "type": "only_here", paths: Array<string>, } | { "type": "downloaded", members: Array<DownloadMember>, 
 /**
  * The linked engines' rows of songs taken out of a member that
  * takes them in (Remove download on the song), so they stay out.

@@ -15,7 +15,7 @@ use protocol::{SourceKind, SourceStatus};
 use serde_json::Value;
 
 use crate::{
-    Album, Item, Source, Track,
+    Album, Item, SongFile, Source, Track,
     online::{MAX_REST, client, list, retry_after, text},
     ranged::Ranged,
 };
@@ -68,6 +68,8 @@ struct Release {
     title: String,
     artist: String,
     year: Option<u16>,
+    /// Its date as written into its songs' files.
+    date: Option<String>,
     /// Its picture's file, if one is named as a cover.
     cover: Option<String>,
     songs: Vec<Song>,
@@ -252,6 +254,19 @@ fn names(found: &Value) -> (String, String) {
     }
 }
 
+/// `text` as far as it is a date: "1977-05-08T00:00:00Z" is "1977-05-08",
+/// "1977-05-XX" and "1977-05-00" are "1977".
+fn date(text: &str) -> Option<String> {
+    let number = |at: std::ops::Range<usize>| text.get(at)?.parse::<u16>().ok().filter(|n| *n > 0);
+    let year = number(0..4)?;
+    let day = || {
+        let (month, day) = (number(5..7)?, number(8..10)?);
+        let dashes = [4, 7].iter().all(|at| text.as_bytes()[*at] == b'-');
+        (dashes && month <= 12 && day <= 31).then(|| format!("{year:04}-{month:02}-{day:02}"))
+    };
+    Some(day().unwrap_or_else(|| format!("{year:04}")))
+}
+
 fn year(found: &Value) -> Option<u16> {
     text(found, "date").get(..4)?.parse().ok()
 }
@@ -368,6 +383,7 @@ fn read_item(found: &Value) -> Result<Release, No> {
         title,
         artist,
         year: year(about),
+        date: date(&text(about, "date")),
         cover: cover.map(Into::into),
         songs: numbered.into_iter().map(|(_, song)| song).collect(),
     })
@@ -532,6 +548,21 @@ impl Source for Archive {
             lock(&self.items).remove(item);
         }
         Ok(Opened::Bytes(Box::new(opened?.reader())))
+    }
+
+    fn downloads(&self) -> bool {
+        true
+    }
+
+    fn song_file(&self, id: &str, _: Option<&str>) -> Result<SongFile, String> {
+        let (item, release, at) = self.song(id)?;
+        let file = release.songs[at].files.first().ok_or(NOTHING)?;
+        Ok(SongFile {
+            url: self.file_url(item, &file.name),
+            extension: extension(&file.name),
+            track_no: Some(at as u32 + 1),
+            date: release.date.clone(),
+        })
     }
 }
 
@@ -880,6 +911,42 @@ mod tests {
         assert_eq!(file(true, LowestQuality), "64kb.mp3");
         assert_eq!(file(false, LowestQuality), "192kb.mp3");
         assert_eq!(file(true, Stream), "192kb.mp3");
+    }
+
+    #[test]
+    fn the_file_to_download_is_the_best_one_even_on_mobile_data() {
+        let (archive, _, _) = archive();
+        let sources = crate::Sources::offline(vec![archive.clone()]);
+        sources.set_metered(true);
+        sources.set_ranking(protocol::Ranking {
+            mobile_data: protocol::MobileData::LowestQuality,
+            ..Default::default()
+        });
+        let file = |id| archive.song_file(id, None).unwrap();
+        // The .wav is bigger, not better.
+        let lossless = file("20210528cactusjack/02 She Got Me");
+        assert!((lossless.url).ends_with("/download/20210528cactusjack/02%20She%20Got%20Me.flac"));
+        assert_eq!(lossless.extension, "flac");
+        assert_eq!(lossless.track_no, Some(2));
+        let lossy = file("BSCOMP0018/01-BradSucks-YoureNotGoingAnywhere_192kb");
+        assert!(lossy.url.ends_with("_192kb.mp3"));
+        assert_eq!(lossy.extension, "mp3");
+        assert!(archive.song_file("20210528cactusjack/gone", None).is_err());
+    }
+
+    #[test]
+    fn a_date_is_written_as_far_as_it_is_known() {
+        for (given, written) in [
+            ("1977-05-08", Some("1977-05-08")),
+            ("1977-05-08T00:00:00Z", Some("1977-05-08")),
+            ("1977-05-XX", Some("1977")),
+            ("1977-00-00", Some("1977")),
+            ("2008", Some("2008")),
+            ("ca. 1950", None),
+            ("", None),
+        ] {
+            assert_eq!(date(given).as_deref(), written, "{given}");
+        }
     }
 
     #[test]

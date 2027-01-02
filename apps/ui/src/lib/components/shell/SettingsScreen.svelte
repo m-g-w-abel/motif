@@ -830,8 +830,8 @@
           <div class="row">
             <span class="label">Downloads</span>
             <p class="status">
-              Songs, albums, artists and playlists you download from linked devices are kept here to play offline. Choose
-              Download in their menus; they're listed under Downloaded.
+              Songs, albums, artists and playlists you download, from linked devices or from online sources that allow
+              it, are kept here to play offline. Choose Download in their menus; they're listed under Downloaded.
             </p>
             <!-- One of the music folders, so downloads are scanned in; a new one joins them. -->
             <div class="actions">
